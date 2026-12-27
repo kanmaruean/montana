@@ -210,7 +210,7 @@ impl OutputSummary {
                     entry.face_count += s.face_count;
                     entry.edge_count += s.edge_count;
                     entry.vertex_count += s.vertex_count;
-                    if let Ok(m) = b.to_mesh(DEFAULT_BREP_TESSELLATION_TOL) {
+                    if let Ok(m) = b.to_mesh(default_tolerance(b)) {
                         meshes.push(m);
                     }
                 }
@@ -298,6 +298,17 @@ fn clip_text(text: &str, budget: &mut usize) -> String {
 
 /// Default chord-error tolerance when auto-tessellating B-Rep solids for export, preview, or metrics.
 pub const DEFAULT_BREP_TESSELLATION_TOL: f64 = 0.02;
+
+/// The finest default tolerance, as a part of a solid's size. The triangles of a curved solid go up
+/// with its size over the tolerance: this takes a ball some 12 s and 1.2 GB, and a solid as big as
+/// a town would never be done at 0.02.
+const FINEST_RELATIVE_TOL: f64 = 2e-6;
+
+/// The chord tolerance a solid is meshed at when none is given: [`DEFAULT_BREP_TESSELLATION_TOL`],
+/// or coarser when it is more than 10,000 units across.
+pub fn default_tolerance(brep: &Brep) -> f64 {
+    (brep.vertex_diagonal() * FINEST_RELATIVE_TOL).max(DEFAULT_BREP_TESSELLATION_TOL)
+}
 
 impl EvalOutput {
     /// Collect all exact NURBS `Brep` solids from resolved outputs (declared `outputs` or sink nodes).
@@ -399,7 +410,7 @@ impl EvalOutput {
                     Value::Mesh(m) => owned_meshes.push(m.clone()),
                     Value::Brep(b) => {
                         owned_meshes.push(
-                            b.to_mesh(DEFAULT_BREP_TESSELLATION_TOL)
+                            b.to_mesh(default_tolerance(b))
                                 .map_err(|e| e.to_string())?,
                         );
                     }
