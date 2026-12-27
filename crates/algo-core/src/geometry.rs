@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, TAU};
 
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
@@ -734,7 +734,8 @@ impl Mesh {
     }
 
     /// Loft a sequence of curves with matching point counts into a triangle mesh.
-    /// If `cap` is true and the curves are closed, adds centroid-fan caps at both ends.
+    /// If `cap` is true and the curves are closed, both ends are closed too: by a fan around the
+    /// middle where that covers the end just once, and otherwise by triangles between its points.
     pub fn loft(curves: &[Polyline], cap: bool) -> Result<Self> {
         if curves.len() < 2 {
             return Err(CoreError::InvalidParameter(format!(
@@ -744,7 +745,7 @@ impl Mesh {
         }
 
         let closed = curves[0].is_closed();
-        let n_pts = curves[0].points().len();
+        let mut n_pts = curves[0].points().len();
         for (idx, c) in curves.iter().enumerate().skip(1) {
             if c.is_closed() != closed {
                 return Err(CoreError::InvalidParameter(format!(
@@ -760,9 +761,20 @@ impl Mesh {
             }
         }
 
+        // A point that comes twice in a row, such as a first one repeated to close the curve,
+        // would leave sides without width, and a solid that isn't closed.
+        let mut kept: Vec<usize> = (0..n_pts).collect();
+        if cap && closed {
+            kept.retain(|&i| curves.iter().any(|c| c.points()[i] != c.points()[(i + 1) % n_pts]));
+            if kept.len() < 3 {
+                kept = (0..n_pts).collect();
+            }
+        }
+        n_pts = kept.len();
+
         let mut vertices = Vec::with_capacity(curves.len() * n_pts + if cap && closed { 2 } else { 0 });
         for c in curves {
-            vertices.extend_from_slice(c.points());
+            vertices.extend(kept.iter().map(|&i| c.points()[i]));
         }
 
         let mut faces = Vec::new();
@@ -784,24 +796,19 @@ impl Mesh {
 
         if cap && closed {
             // Start cap: reverse winding relative to side strip bottom edge (a -> b).
-            let start_center = vertices.len() as u32;
-            vertices.push(curves[0].centroid());
-            for i in 0..n_pts {
-                let next_i = (i + 1) % n_pts;
-                faces.push([start_center, next_i as u32, i as u32]);
-            }
-
             // End cap: forward winding relative to top edge (d -> c).
-            let last_offset = (curves.len() - 1) * n_pts;
-            let end_center = vertices.len() as u32;
-            vertices.push(curves[curves.len() - 1].centroid());
-            for i in 0..n_pts {
-                let next_i = (i + 1) % n_pts;
-                faces.push([
-                    end_center,
-                    (last_offset + i) as u32,
-                    (last_offset + next_i) as u32,
-                ]);
+            for (first, forward) in [(0, false), ((curves.len() - 1) * n_pts, true)] {
+                let end = &vertices[first..first + n_pts];
+                let middle = end.iter().copied().sum::<DVec3>() / n_pts as f64;
+                let triangles = end_triangles(end, middle).unwrap_or_else(|| {
+                    vertices.push(middle);
+                    let middle = (vertices.len() - 1 - first) as u32;
+                    (0..n_pts).map(|i| [middle, i as u32, ((i + 1) % n_pts) as u32]).collect()
+                });
+                faces.extend(triangles.into_iter().map(|t| {
+                    let [a, b, c] = t.map(|i| i + first as u32);
+                    if forward { [a, b, c] } else { [a, c, b] }
+                }));
             }
 
             // Ensure outward-facing winding regardless of curve orientation or loft direction
@@ -1203,6 +1210,24 @@ fn loop_subdivide_once(mesh: &Mesh) -> Result<Mesh> {
     Mesh::new(new_verts, new_faces)
 }
 
+/// Triangles between the points of a closed outline, wound the way it runs. None where a fan
+/// around `middle` covers it just once, as it does any convex outline, and where the outline
+/// crosses itself seen square to it.
+fn end_triangles(outline: &[DVec3], middle: DVec3) -> Option<Vec<[u32; 3]>> {
+    let around: Vec<DVec3> = outline.iter().map(|&p| p - middle).collect();
+    // Twice the area of each triangle of the fan, as a vector square to it.
+    let fan: Vec<DVec3> = (0..around.len()).map(|i| around[i].cross(around[(i + 1) % around.len()])).collect();
+    let normal = fan.iter().copied().sum::<DVec3>().try_normalize()?;
+    let size = around.iter().map(|p| p.length_squared()).fold(0.0, f64::max);
+    if fan.iter().all(|t| t.dot(normal) > 1e-12 * size) {
+        return None;
+    }
+    let u = normal.any_orthonormal_vector();
+    let v = normal.cross(u);
+    let flat: Vec<DVec2> = around.iter().map(|p| DVec2::new(p.dot(u), p.dot(v))).collect();
+    crate::ring_fill::fill_ring(&flat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,6 +1272,124 @@ mod tests {
             })
             .sum();
         assert!(signed_vol > 0.0, "expected positive signed volume, got {signed_vol}");
+    }
+
+    fn volume(mesh: &Mesh) -> f64 {
+        let v = mesh.vertices();
+        let o = v[0];
+        mesh.faces()
+            .iter()
+            .map(|f| f.map(|i| v[i as usize] - o))
+            .map(|[a, b, c]| a.dot(b.cross(c)) / 6.0)
+            .sum()
+    }
+
+    /// Corners of a flat outline of any shape, and its area.
+    fn hollow_outlines() -> Vec<(&'static str, Vec<[f64; 2]>, f64)> {
+        let comb: Vec<[f64; 2]> = (0..9)
+            .flat_map(|i| [[0.0, 0.0], [0.0, 3.0], [0.4, 3.0], [0.4, 0.0]].map(|[x, y]| [i as f64 + x, y]))
+            .chain([[8.4, -1.0], [0.0, -1.0]])
+            .collect();
+        let arm = |r: f64| (0..=40).map(move |i| i as f64 * 0.3).map(move |t| [(r + t) * t.cos(), (r + t) * t.sin()]);
+        let spiral: Vec<[f64; 2]> = arm(1.0).chain(arm(2.0).collect::<Vec<_>>().into_iter().rev()).collect();
+        let around = |p: &[[f64; 2]]| {
+            (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| 0.5 * (a[0] * b[1] - a[1] * b[0])).sum::<f64>().abs()
+        };
+        let turns = around(&spiral);
+        vec![
+            ("L", vec![[0.0, 0.0], [10.0, 0.0], [10.0, 2.0], [2.0, 2.0], [2.0, 10.0], [0.0, 10.0]], 36.0),
+            (
+                "U",
+                vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [8.0, 10.0], [8.0, 2.0], [2.0, 2.0], [2.0, 10.0], [0.0, 10.0]],
+                52.0,
+            ),
+            ("comb", comb, 9.0 * 0.4 * 3.0 + 8.4),
+            ("spiral", spiral, turns),
+        ]
+    }
+
+    #[test]
+    fn hollow_ends_are_covered_once() {
+        // A fan around the middle of an L runs across the empty corner and back.
+        for (name, corners, area) in hollow_outlines() {
+            for (turn, height, backwards) in [(0.0, 1.0, false), (0.0, -3.0, true), (0.7, 2.0, true), (2.1, -5.0, false)] {
+                let q = glam::DQuat::from_euler(glam::EulerRot::XYZ, turn, 2.0 * turn, -turn);
+                let place = |z: f64| {
+                    let mut points: Vec<DVec3> =
+                        corners.iter().map(|&[x, y]| q * DVec3::new(x, y, z) + DVec3::splat(200.0 * turn)).collect();
+                    if backwards {
+                        points.reverse();
+                    }
+                    Polyline::new(points, true).unwrap()
+                };
+                let round = place(0.0).length().unwrap();
+                let extruded = Mesh::extrude(&place(0.0), q * DVec3::Z * height, true).unwrap();
+                let lofted = Mesh::loft(&[place(0.0), place(0.5 * height), place(height)], true).unwrap();
+                for (mesh, rows) in [(extruded, 1), (lofted, 2)] {
+                    let stats = mesh.stats();
+                    assert!(stats.is_watertight, "{name}: {stats:?}");
+                    let want = 2.0 * area + round * height.abs();
+                    assert!((stats.surface_area - want).abs() < 1e-9 * want, "{name}: {} for {want}", stats.surface_area);
+                    let want = area * height.abs();
+                    assert!((volume(&mesh) - want).abs() < 1e-9 * want, "{name}: {} for {want}", volume(&mesh));
+                    assert_eq!(stats.face_count, 2 * rows * corners.len() + 2 * (corners.len() - 2), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_post_in_the_gap_of_a_hollow_shape_misses_it() {
+        use crate::csg::CsgOp;
+        for (name, corners, area) in hollow_outlines().into_iter().take(2) {
+            let points = corners.iter().map(|&[x, y]| DVec3::new(x, y, 0.0)).collect();
+            let shape = Mesh::extrude(&Polyline::new(points, true).unwrap(), DVec3::Z, true).unwrap();
+            let post = |x: f64, y: f64| Mesh::box_centered(DVec3::new(x, y, 0.5), DVec3::new(1.0, 1.0, 3.0)).unwrap();
+            for (at, op, want) in [
+                ((5.0, 5.0), CsgOp::Difference, area),
+                ((5.0, 5.0), CsgOp::Union, area + 3.0),
+                ((5.0, 1.0), CsgOp::Difference, area - 1.0),
+                ((5.0, 1.0), CsgOp::Union, area + 2.0),
+            ] {
+                let mesh = crate::csg::boolean(&shape, &post(at.0, at.1), op).unwrap();
+                assert!(mesh.stats().is_watertight, "{name}, {op:?} at {at:?}");
+                assert!((volume(&mesh) - want).abs() < 1e-9, "{name}, {op:?} at {at:?}: {}", volume(&mesh));
+            }
+        }
+    }
+
+    #[test]
+    fn ends_a_fan_covers_keep_it() {
+        // Convex or not, such an end stays as it was: a fan around a point in the middle.
+        let star = Polyline::new(
+            (0..10)
+                .map(|i| (if i % 2 == 0 { 5.0 } else { 2.0 }, i as f64 * std::f64::consts::PI / 5.0))
+                .map(|(r, t)| DVec3::new(r * t.cos(), r * t.sin(), 0.0))
+                .collect(),
+            true,
+        )
+        .unwrap();
+        for outline in [Polyline::polygon(DVec3::ZERO, 2.0, 6).unwrap(), star] {
+            let n = outline.points().len();
+            let mesh = Mesh::extrude(&outline, DVec3::Z, true).unwrap();
+            assert_eq!((mesh.vertices().len(), mesh.faces().len()), (2 * n + 2, 4 * n));
+            assert_eq!(mesh.faces()[2 * n], [2 * n as u32, 1, 0]);
+        }
+    }
+
+    #[test]
+    fn a_first_point_repeated_to_close_the_outline_does_no_harm() {
+        for (name, corners, area) in
+            hollow_outlines().into_iter().chain([("square", vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], 16.0)])
+        {
+            let mut points: Vec<DVec3> = corners.iter().map(|&[x, y]| DVec3::new(x, y, 0.0)).collect();
+            let plain = Mesh::extrude(&Polyline::new(points.clone(), true).unwrap(), DVec3::Z, true).unwrap();
+            points.push(points[0]);
+            let closed = Mesh::extrude(&Polyline::new(points, true).unwrap(), DVec3::Z, true).unwrap();
+            assert!(closed.stats().is_watertight, "{name}");
+            assert!((volume(&closed) - area).abs() < 1e-9 * area, "{name}");
+            assert_eq!(closed.faces().len(), plain.faces().len(), "{name}");
+        }
     }
 
     #[test]
