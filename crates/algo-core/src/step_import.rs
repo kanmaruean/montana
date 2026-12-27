@@ -15,8 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use glam::DVec3;
 use ruststep::ast::{EntityInstance, Name, Parameter, Record};
-use truck_geometry::prelude::{TrimmedCurve, UnitHyperbola, UnitParabola};
-use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape};
+use truck_meshalgo::prelude::PolygonMesh;
 use truck_modeling::{
     BSplineCurve, BSplineSurface, BoundedCurve, Curve, Cut, EuclideanSpace, InnerSpace, Invertible,
     KnotVec, Line, Matrix4, MetricSpace, NurbsCurve, NurbsSurface, ParametricCurve,
@@ -25,7 +24,7 @@ use truck_modeling::{
     Vector3, Vector4,
 };
 use truck_stepio::r#in::alias::{
-    Conic3D, Curve3D as StepCurve, ElementarySurface, Surface as StepSurface, SweptCurve,
+    Curve3D as StepCurve, ElementarySurface, Surface as StepSurface, SweptCurve,
 };
 use truck_stepio::r#in::{ShellHolder, Table};
 use truck_topology::compress::{
@@ -36,9 +35,12 @@ use crate::brep::Brep;
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
 use crate::import::triangulate_polygon;
+use crate::limited_mesh::{can_mesh, mesh_face};
 use crate::step_revolution::{as_nurbs, widest_gap};
-use crate::surface_search::search_nearest_parameter;
+use crate::surface_search::{distance_off, search_nearest_parameter};
 
+mod faulty;
+mod open_conics;
 mod round_faces;
 
 /// Deepest nesting of brackets accepted: the parser recurses on each level, so a hostile file
@@ -64,6 +66,17 @@ pub struct StepImport {
     /// What happened, one line per point worth knowing (fallbacks, approximations, skipped parts).
     pub notes: Vec<String>,
 }
+
+/// How far a solid's edges may lie off the surfaces they bound, as a part of its size. With wider
+/// gaps the numbers are wrong, and the kernel can go on without end looking for such an edge.
+const LOOSEST: f64 = 1e-2;
+
+/// How far a face's outline may be off its surface for the face to be meshed, as a part of the
+/// distance between the shell's farthest corners.
+const FARTHEST_OFF: f64 = 0.25;
+
+/// How much coarser than usual a face is meshed that would take too much otherwise.
+const COARSER: f64 = 10.0;
 
 /// The largest length, in mm, a file may grow to before its solids are built: a few times
 /// farther out truck starts to lose faces, and then to stall.
@@ -137,6 +150,8 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
     let (mm, unit_name) = Entities::new(&data.entities).length_unit(&mut out.notes);
     out.mm_per_unit = mm;
     out.unit_name = unit_name;
+    out.notes.extend(faulty::take_out(&mut data.entities, mm));
+    faulty::unit_directions(&mut data.entities);
     let radians = Entities::new(&data.entities).angle_unit(&mut out.notes);
     if radians != 1.0 {
         for_each_angle(&mut data.entities, |x| *x *= radians);
@@ -145,12 +160,17 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
     // mm before truck reads it, as far as its size allows. The rest of the scale, and one below
     // 1, waits until the solids are built.
     let mut reach = 0.0f64;
-    for_each_length(&mut data.entities, |x| reach = reach.max(x.abs()));
+    for_each_length(&mut data.entities, |x| {
+        if x.abs() * mm < crate::brep::MAX_BREP_COORD {
+            reach = reach.max(x.abs());
+        }
+    });
     let grow = (mm * scale).min(BUILD_REACH / reach).max(1.0);
     if grow > 1.0 {
         for_each_length(&mut data.entities, |x| *x *= grow);
     }
     let factor = mm * scale / grow;
+    open_conics::as_splines(&mut data.entities);
     let ents = Entities::new(&data.entities);
 
     let kinds = ents.shell_kinds();
@@ -237,11 +257,11 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
             )
         }));
         match res {
-            Ok(Ok(Imported::Solid(breps, approx))) => {
+            Ok(Ok(Imported::Solid(breps, approx, gap))) => {
                 if approx > 0 {
                     out.notes.push(format!("shell #{id}: {approx} curves had no exact form here and were fitted within 1e-6 of the file's"));
                 }
-                if let Some(gap) = breps.first().and_then(loose_edges) {
+                if let Some(gap) = gap {
                     out.notes.push(format!(
                         "shell #{id}: the file's edges are up to {gap:.1e} mm off the surfaces they bound, \
                          so its faces meet only that closely"
@@ -965,8 +985,9 @@ impl<'a> Entities<'a> {
 // ------------------------------------------------------------------------------------------------
 
 enum Imported {
-    /// The solid (once per placed copy), and how many curves were fitted rather than converted exactly.
-    Solid(Vec<Brep>, usize),
+    /// The solid (once per placed copy), how many curves were fitted rather than converted exactly,
+    /// and how far its edges lie off its surfaces, if they do.
+    Solid(Vec<Brep>, usize, Option<f64>),
     /// A mesh (once per placed copy), and why it is not a solid (`None` for an open shell, which
     /// is never a solid).
     Mesh(Vec<Mesh>, Option<String>),
@@ -1120,7 +1141,7 @@ fn import_shell(
             .map(|m| Some(whole_sphere(&face.surface, m)?.0))
             .collect::<Option<Vec<_>>>()
     {
-        return Ok(Imported::Solid(breps, 0));
+        return Ok(Imported::Solid(breps, 0, None));
     }
     let mut approximated = 0;
     let mut boundaries = Vec::new();
@@ -1142,10 +1163,24 @@ fn import_shell(
     };
     let mut breps = Vec::with_capacity(maps.len());
     let mut flipped = false;
+    let mut gap = None;
     for (k, m) in maps.iter().enumerate() {
         let brep = Brep::from_solid(truck_modeling::builder::transformed(&solid, *m));
         if k == 0 {
             // Copies are moved rigidly, so the first one speaks for all.
+            gap = loose_edges(&brep);
+            if let Some(gap) = gap.filter(|gap| *gap > LOOSEST * brep.vertex_diagonal()) {
+                return why_mesh(format!(
+                    "its edges are up to {gap:.1e} mm off the surfaces they bound"
+                ));
+            }
+            let shells = brep.solid().boundaries();
+            if !shells
+                .iter()
+                .all(|shell| can_mesh(shell, brep.auto_tolerance()))
+            {
+                return why_mesh("its faces take too many triangles".into());
+            }
             match brep.check_imported() {
                 Ok(f) => flipped = f,
                 Err(e) => return why_mesh(e),
@@ -1153,7 +1188,7 @@ fn import_shell(
         }
         breps.push(if flipped { brep.inverted() } else { brep });
     }
-    Ok(Imported::Solid(breps, approximated))
+    Ok(Imported::Solid(breps, approximated, gap))
 }
 
 /// The shell with its splines cut to the range they are defined on. The knots of a periodic
@@ -1232,47 +1267,41 @@ fn surface_in_domain<S>(
     surface
 }
 
-/// The shell with its curves ending at their edges' vertices. Truck's reader leaves splines whole,
-/// mixes up a hyperbola's parameters when it trims one, so that the edge can run far past its
-/// end, and reads a parabola as a hyperbola of the same placement.
+/// The shell with its splines ending at their edges' vertices, as truck's reader leaves them whole.
 fn trim_edges(mut cs: StepShell) -> StepShell {
     for e in &mut cs.edges {
         let [p, q] = [e.vertices.0, e.vertices.1].map(|v| cs.vertices[v]);
-        let line = StepCurve::Line(Line(p, q));
-        let read = match &e.curve {
-            StepCurve::Conic(Conic3D::Hyperbola(read)) => read,
-            StepCurve::BSplineCurve(b) => {
-                e.curve = trim(b.clone(), p, q, join).map_or(line, StepCurve::BSplineCurve);
-                continue;
-            }
+        let trimmed = match &e.curve {
+            StepCurve::BSplineCurve(b) => trim(b.clone(), p, q, join).map(StepCurve::BSplineCurve),
             StepCurve::NurbsCurve(n) => {
-                e.curve = trim(n.clone(), p, q, join_rational).map_or(line, StepCurve::NurbsCurve);
-                continue;
+                trim(n.clone(), p, q, join_rational).map(StepCurve::NurbsCurve)
             }
             StepCurve::Polyline(pl) if pl.len() > 1 => {
                 let spline = polyline_bspline(&pl.iter().copied().collect::<Vec<_>>());
-                e.curve = trim(spline, p, q, join).map_or(line, StepCurve::BSplineCurve);
-                continue;
+                trim(spline, p, q, join).map(StepCurve::BSplineCurve)
             }
             _ => continue,
         };
-        let placed = *read.transform();
-        let Some(back) = placed.invert() else {
-            continue;
-        };
-        let ends = [p, q].map(|p| back.transform_point(p));
-        // The unit hyperbola is (cosh t, sinh t) and the unit parabola (t², 2t).
-        let off = |x_at: fn(f64) -> f64| ends.iter().map(|p| (p.x - x_at(p.y)).abs()).sum::<f64>();
-        let conic = if off(|y| y.hypot(1.0)) <= off(|y| y * y / 4.0) {
-            let range = ends.map(|p| p.y.asinh());
-            Conic3D::Hyperbola(placed_arc(UnitHyperbola::new(), range, placed))
-        } else {
-            let range = ends.map(|p| p.y / 2.0);
-            Conic3D::Parabola(placed_arc(UnitParabola::new(), range, placed))
-        };
-        e.curve = StepCurve::Conic(conic);
+        e.curve = trimmed.unwrap_or(StepCurve::Line(Line(p, q)));
     }
     cs
+}
+
+/// Places all along a curve, with one between any two knots of a spline, as it can go anywhere
+/// there.
+fn places_along(curve: &Curve) -> Vec<f64> {
+    let (t0, t1) = curve.range_tuple();
+    let even = (0..=EDGE_SAMPLES).map(|k| t0 + (t1 - t0) * (k as f64 / EDGE_SAMPLES as f64));
+    let mut places: Vec<f64> = even.collect();
+    let knots = match curve {
+        Curve::BSplineCurve(b) => b.knot_vec(),
+        Curve::NurbsCurve(n) => n.knot_vec(),
+        _ => return places,
+    };
+    let spans = knots.windows(2).filter(|k| k[1] - k[0] > TOLERANCE);
+    places.extend(spans.map(|k| 0.5 * (k[0] + k[1])));
+    places.sort_by(f64::total_cmp);
+    places
 }
 
 /// How far, in mm, a solid's edges lie off the surfaces they bound, when that is more than the
@@ -1290,14 +1319,15 @@ fn loose_edges(brep: &Brep) -> Option<f64> {
         let mut hint = None;
         for edge in face.edge_iter() {
             let curve = edge.curve();
-            let (t0, t1) = curve.range_tuple();
-            for k in 0..=EDGE_SAMPLES {
-                let part = k as f64 / EDGE_SAMPLES as f64;
-                let part = if edge.orientation() { part } else { 1.0 - part };
-                let p = curve.subs(t0 + (t1 - t0) * part);
+            let mut places = places_along(&curve);
+            if !edge.orientation() {
+                places.reverse();
+            }
+            for t in places {
+                let p = curve.subs(t);
                 let from = |start: Option<(f64, f64)>| {
                     let at = search_nearest_parameter(&surface, p, start, 100)?;
-                    Some((at, surface.subs(at.0, at.1).distance(p)))
+                    Some((at, distance_off(&surface, at, p)))
                 };
                 // From a poor start the search can end on another part of the surface.
                 let found = from(hint).filter(|found| found.1 <= limit);
@@ -1312,23 +1342,6 @@ fn loose_edges(brep: &Brep) -> Option<f64> {
         }
     }
     (widest > limit).then_some(widest)
-}
-
-/// The part of a unit curve from one parameter to another, either way along it, moved into place.
-fn placed_arc<C>(
-    unit: C,
-    [from, to]: [f64; 2],
-    placed: Matrix4,
-) -> Processor<TrimmedCurve<C>, Matrix4>
-where
-    C: ParametricCurve<Point = Point3, Vector = Vector3>,
-{
-    let arc = TrimmedCurve::new(unit, (from.min(to), from.max(to)));
-    let mut arc = Processor::new(arc).transformed(placed);
-    if from > to {
-        arc.invert();
-    }
-    arc
 }
 
 /// The shell with every edge that starts and ends at one vertex (a full circle, a closed
@@ -1603,6 +1616,15 @@ fn tessellate_step_shell(cs: &StepShell, factor: f64) -> Result<(Mesh, usize)> {
     } else {
         1e-2
     };
+    let corners = cs.vertices.iter().map(|p| DVec3::new(p.x, p.y, p.z));
+    let (from, to) = corners.fold((lo.max(hi), lo.min(hi)), |(from, to), p| {
+        (from.min(p), to.max(p))
+    });
+    let loosest = if from.cmplt(to).any() {
+        (to - from).length() * FARTHEST_OFF
+    } else {
+        diag
+    };
     let has_edges = !cs.edges.is_empty() && diag.is_finite() && diag > 0.0;
     let (lo, hi) = (
         lo - DVec3::splat(diag * 0.25),
@@ -1611,8 +1633,12 @@ fn tessellate_step_shell(cs: &StepShell, factor: f64) -> Result<(Mesh, usize)> {
     let mut parts = Vec::new();
     let mut dropped = 0;
     for face in standalone_faces(cs) {
-        let one: truck_topology::Shell<_, _, _> = vec![face].into();
-        let poly = one.robust_triangulation(tol).to_polygon();
+        // A face that takes too much at the usual tolerance gets a coarse mesh, if it has one.
+        let mesh = |tol: f64| mesh_face(face.clone(), tol, loosest);
+        let Some(poly) = mesh(tol).or_else(|| mesh(tol * COARSER)) else {
+            dropped += 1;
+            continue;
+        };
         let inside = poly.positions().iter().all(|p| {
             let p = DVec3::new(p.x, p.y, p.z);
             p.is_finite() && (!has_edges || (p.cmpge(lo).all() && p.cmple(hi).all()))
@@ -3309,5 +3335,181 @@ mod tests {
         );
         let _ = read_step(&huge, 1.0);
         let _ = read_step(&plate, 1e300);
+    }
+
+    /// What `f` gives, if it is done within two minutes; the old reader never came back.
+    fn in_time<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(f()));
+        let limit = std::time::Duration::from_secs(120);
+        done.recv_timeout(limit)
+            .unwrap_or_else(|_| panic!("{what}: no answer"))
+    }
+
+    /// A test file with one piece of its text changed.
+    fn damaged(name: &str, from: &str, to: &str) -> String {
+        let text = fixture(name);
+        assert_eq!(text.matches(from).count(), 1, "{name}: {from}");
+        text.replace(from, to)
+    }
+
+    #[test]
+    fn faces_with_impossible_numbers_are_left_out_and_the_rest_is_read() {
+        let knots = "#66),.UNSPECIFIED.,.T.,.F.,(1,14,14,1),(-1.,";
+        for (name, from, to, why) in [
+            (
+                "folded_loft.step",
+                knots,
+                &*knots.replace("(1,14", "(1000,14"),
+                "knots, where it needs",
+            ),
+            (
+                "folded_loft.step",
+                "#94 = CARTESIAN_POINT('',(11.22605332431,",
+                "#94 = CARTESIAN_POINT('',(-1.E18,",
+                "#94 is a point at -1e18, too far away",
+            ),
+            (
+                "hollow.step",
+                "#103 = DIRECTION('',(-0.40263124838,0.869903838435,0.284877850499))",
+                "#103 = DIRECTION('',(0.,0.,0.))",
+                "#103 is a direction that points nowhere",
+            ),
+            (
+                "blind_hole.step",
+                "#35 = DIRECTION('',(1.,0.,-0.))",
+                "#35 = DIRECTION('',(1.,0.,1.E300))",
+                "is a placement whose two directions are the same",
+            ),
+            (
+                "spline_ball.step",
+                "((\n    (1.,0.707106781187,",
+                "((\n    (1.,0.,",
+                "a spline whose weights are not all more than zero",
+            ),
+        ] {
+            let text = damaged(name, from, to);
+            let said = match in_time(to, move || read_step(&text, 1.0)) {
+                Ok(r) => {
+                    assert!(r.breps.len() + r.meshes.len() > 0, "{to}: {:?}", r.notes);
+                    r.notes.join("; ")
+                }
+                // The ball has one face alone.
+                Err(e) if name == "spline_ball.step" => e.to_string(),
+                Err(e) => panic!("{to}: {e}"),
+            };
+            assert!(said.contains(why), "{to}: {said}");
+        }
+    }
+
+    #[test]
+    fn edges_far_off_their_surfaces_are_given_up_on() {
+        for (name, from, to) in [
+            (
+                "revolve_spline.step",
+                "#35 = CARTESIAN_POINT('',(13.971440498317,0.,9.560071844653))",
+                "#35 = CARTESIAN_POINT('',(13.971440498317,0.,1.E9))",
+            ),
+            (
+                "loft_to_a_tip.step",
+                "#80 = CARTESIAN_POINT('',(-26.67873784629,0.382557783186,",
+                "#80 = CARTESIAN_POINT('',(-26.67873784629,1.E9,",
+            ),
+            // The outline of one face runs back over itself.
+            (
+                "oval_ring_part.step",
+                "#89 = CARTESIAN_POINT('',(-12.63785243863,0.,",
+                "#89 = CARTESIAN_POINT('',(-12.63785243863,1.E9,",
+            ),
+            // Off the surface between two knots only, or along the formula of the spline past
+            // the end of the surface.
+            (
+                "oval_ring_part.step",
+                "#130 = CARTESIAN_POINT('',(-19.96447027123,0.,",
+                "#130 = CARTESIAN_POINT('',(1.E-9,0.,",
+            ),
+            (
+                "spline_ring_part.step",
+                "#273 = CARTESIAN_POINT('',(16.,27.712812921102,-6.928203230276))",
+                "#273 = CARTESIAN_POINT('',(16.,27.712812921102,1.E9))",
+            ),
+        ] {
+            let text = damaged(name, from, to);
+            let r = in_time(to, move || read_step(&text, 1.0)).unwrap();
+            assert_eq!(r.breps.len(), 0, "{to}: {:?}", r.notes);
+        }
+    }
+
+    #[test]
+    fn only_the_ratios_of_a_direction_count() {
+        let text = fixture("sliver.step");
+        let long = damaged(
+            "sliver.step",
+            "#105 = DIRECTION('',(-0.,1.,0.))",
+            "#105 = DIRECTION('',(-0.,1.E-9,0.))",
+        );
+        let [whole, long] = [text, long].map(|text| in_time("sliver", move || only_solid(&text)));
+        assert!(
+            (long.0 / whole.0 - 1.0).abs() < 1e-12,
+            "{} {}",
+            long.0,
+            whole.0
+        );
+        assert_eq!(long.1.faces().len(), whole.1.faces().len());
+    }
+
+    /// A flat face between a hyperbola or a parabola, from -t to t, and its chord; and its area.
+    fn conic_segment(curve: &str, size: f64, t: f64) -> (String, f64) {
+        let (x, y, area) = if curve == "PARABOLA" {
+            let (x, y) = (size * t * t, 2.0 * size * t);
+            (x, y, x * y * 4.0 / 3.0)
+        } else {
+            let (x, y) = (size * t.cosh(), size * t.sinh());
+            (x, y, x * y - size * size * t)
+        };
+        let sizes = if curve == "PARABOLA" {
+            format!("{size:.15E}")
+        } else {
+            format!("{size:.15E},{size:.15E}")
+        };
+        let data = format!(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));\n#3=DIRECTION('',(1.,0.,0.));\n\
+             #4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n#5={curve}('',#4,{sizes});\n\
+             #6=CARTESIAN_POINT('',({x:.15E},{:.15E},0.));\n#7=VERTEX_POINT('',#6);\n\
+             #8=CARTESIAN_POINT('',({x:.15E},{y:.15E},0.));\n#9=VERTEX_POINT('',#8);\n\
+             #10=DIRECTION('',(0.,-1.,0.));\n#11=VECTOR('',#10,1.);\n#12=LINE('',#8,#11);\n\
+             #13=EDGE_CURVE('',#7,#9,#5,.T.);\n#14=EDGE_CURVE('',#9,#7,#12,.T.);\n\
+             #15=ORIENTED_EDGE('',*,*,#13,.T.);\n#16=ORIENTED_EDGE('',*,*,#14,.T.);\n\
+             #17=EDGE_LOOP('',(#15,#16));\n#18=FACE_OUTER_BOUND('',#17,.F.);\n#19=PLANE('',#4);\n\
+             #20=ADVANCED_FACE('',(#18),#19,.T.);\n#21=OPEN_SHELL('',(#20));\n\
+             #22=SHELL_BASED_SURFACE_MODEL('',(#21));",
+            -y
+        );
+        let file = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{data}\nENDSEC;\nEND-ISO-10303-21;\n"
+        );
+        (file, area)
+    }
+
+    #[test]
+    fn hyperbolas_and_parabolas_are_followed_however_far_they_run() {
+        for (curve, size, t) in [
+            ("PARABOLA", 1.0, 3.0),
+            ("PARABOLA", 0.01, 60.0),
+            ("HYPERBOLA", 1.0, 1.0),
+            ("HYPERBOLA", 0.01, 8.0),
+            // As where a plane cuts a cone a tenth of a micron from its tip.
+            ("HYPERBOLA", 1e-4, 13.0),
+            ("HYPERBOLA", 1e-6, 17.0),
+        ] {
+            let (text, area) = conic_segment(curve, size, t);
+            let r = in_time(curve, move || read_step(&text, 1.0)).unwrap();
+            assert_eq!(r.meshes.len(), 1, "{curve} {size} {t}: {:?}", r.notes);
+            let found = r.meshes[0].stats().surface_area;
+            assert!(
+                (found / area - 1.0).abs() < 5e-3,
+                "{curve} {size} {t}: {found} {area}"
+            );
+        }
     }
 }
