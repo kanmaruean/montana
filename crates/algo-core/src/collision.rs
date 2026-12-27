@@ -57,6 +57,11 @@ fn box_distance_sq(p: DVec3, min: DVec3, max: DVec3) -> f64 {
     d.length_squared()
 }
 
+/// How far `p` is from triangle `abc`.
+pub(crate) fn distance_to_triangle(p: DVec3, [a, b, c]: [DVec3; 3]) -> f64 {
+    closest_on_triangle(p, a, b, c).0.distance(p)
+}
+
 /// Closest point on triangle `abc` to `p`, and which feature it lies on (Ericson, Real-Time
 /// Collision Detection, 5.1.5).
 fn closest_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> (DVec3, Feature) {
