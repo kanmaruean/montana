@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::icon::INVADER;
+use crate::icon;
 
 const PAGE: &str = include_str!("start.html");
 
@@ -28,7 +28,7 @@ pub fn page(recent: &[PathBuf]) -> String {
     } else {
         format!("<h2>Recent</h2><ul>{list}</ul>")
     };
-    PAGE.replace("{{invader}}", &INVADER.svg(false))
+    PAGE.replace("{{name}}", &icon::name_svg())
         .replace("{{recent}}", &recent)
 }
 

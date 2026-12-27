@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
-use algo_app::icon::{LEAP, LEAP_SMALL, Sprite};
+use algo_app::icon;
 use algo_cli::paths;
 use muda::accelerator::Accelerator;
 use muda::{IsMenuItem, Menu, MenuTheme, PredefinedMenuItem, Submenu};
@@ -85,18 +85,13 @@ pub fn note_unsaved(any: bool) {
 pub fn window(builder: WindowBuilder) -> WindowBuilder {
     // SAFETY: it only reads a number.
     let small = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    let title_bar = if small <= 16 {
-        icon(&LEAP_SMALL, 16)
-    } else {
-        icon(&LEAP, 32)
-    };
     builder
-        .with_window_icon(title_bar)
-        .with_taskbar_icon(icon(&LEAP, 64))
+        .with_window_icon(picture(small.max(16) as usize))
+        .with_taskbar_icon(picture(64))
 }
 
-fn icon(sprite: &Sprite, size: usize) -> Option<Icon> {
-    Icon::from_rgba(sprite.render(size), size as u32, size as u32).ok()
+fn picture(size: usize) -> Option<Icon> {
+    Icon::from_rgba(icon::render(size), size as u32, size as u32).ok()
 }
 
 pub fn view_builder() -> WebViewBuilder<'static> {
