@@ -1,17 +1,17 @@
-// Terminals of the Locust preview, shown with xterm.js. Each tab is a shell on this machine,
-// started in the graph's folder with LOCUST_PREVIEW_URL and LOCUST_PREVIEW_TOKEN set, so an AI
+// Terminals of the Montana preview, shown with xterm.js. Each tab is a shell on this machine,
+// started in the graph's folder with MONTANA_PREVIEW_URL and MONTANA_PREVIEW_TOKEN set, so an AI
 // tool started here (Claude Code, Codex CLI, ...) can show its changes in the preview through
-// Locust's MCP server. Keystrokes go to the server as POSTs; the output of all terminals comes
+// Montana's MCP server. Keystrokes go to the server as POSTs; the output of all terminals comes
 // back through one long poll, since a browser opens only six connections to a server and a
 // waiting request per terminal would leave none for keystrokes or the rest of the page.
 'use strict';
 
-const TOKEN_KEY = 'locust-preview-token';
+const TOKEN_KEY = 'montana-preview-token';
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function headers(json) {
-  const h = { 'X-Locust-Token': localStorage.getItem(TOKEN_KEY) || '' };
+  const h = { 'X-Montana-Token': localStorage.getItem(TOKEN_KEY) || '' };
   if (json) h['Content-Type'] = 'application/json';
   return h;
 }
@@ -208,7 +208,7 @@ window.addEventListener('focus', () => { if (active) active.term.focus(); });
 
 (async () => {
   const hint = $('term-hint');
-  hint.textContent = 'AI tools started here find this preview through Locust\'s MCP server';
+  hint.textContent = 'AI tools started here find this preview through Montana\'s MCP server';
   let res;
   try {
     res = await fetch('/api/term/list', { headers: headers(false) });

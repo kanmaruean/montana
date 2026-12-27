@@ -1,4 +1,4 @@
-//! The fonts of a PDF: those of Locust, cut down to the glyphs that are used.
+//! The fonts of a PDF: those of Montana, cut down to the glyphs that are used.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;

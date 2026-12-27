@@ -1,5 +1,5 @@
 //! Giving a drawing the layers of an office: colour, line type and thickness from a drawing that
-//! has them, by name, and Locust's own layers moved onto them.
+//! has them, by name, and Montana's own layers moved onto them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -210,7 +210,7 @@ mod tests {
         (&l.name, l.color, l.lineweight)
     }
 
-    /// A drawing with a block on it and a sheet, as Locust makes them.
+    /// A drawing with a block on it and a sheet, as Montana makes them.
     fn set() -> Drawing {
         let mut inside = Drawing { plot_scale: 1.0, ..Drawing::default() };
         line(&mut inside, Layer::new("0", 7, Linetype::Continuous, 25));

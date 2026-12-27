@@ -1,7 +1,7 @@
 //! How the app and the pages in its windows talk.
 //!
 //! A page sends JSON messages (`tellWindow` in `app.js`, `tell` in `start.html`). The app calls
-//! the functions of `locustWindow` in `app.js`.
+//! the functions of `montanaWindow` in `app.js`.
 
 use serde::Deserialize;
 
@@ -13,7 +13,7 @@ pub enum Message {
     Edited {
         unsaved: bool,
     },
-    /// A save asked for by `locustWindow.saveAndClose()` ended, and may have failed.
+    /// A save asked for by `montanaWindow.saveAndClose()` ended, and may have failed.
     SaveFinished {
         unsaved: bool,
     },
@@ -42,7 +42,7 @@ impl Message {
 /// Menu items that call a function of the page: their id is this and then the call.
 pub const PAGE_ITEM: &str = "page:";
 
-/// A menu item: its title, the call it makes on `locustWindow`, and its shortcut.
+/// A menu item: its title, the call it makes on `montanaWindow`, and its shortcut.
 pub type PageItem = (&'static str, &'static str, Option<&'static str>);
 
 pub const UNDO: PageItem = ("Undo", "undo()", Some("CmdOrCtrl+Z"));
@@ -76,9 +76,9 @@ pub const EXPORTS: [PageItem; 9] = [
 /// Saves, then answers with [`Message::SaveFinished`].
 pub const SAVE_AND_CLOSE: &str = "saveAndClose()";
 
-/// The script that makes a call on `locustWindow`, or nothing while the page still loads.
+/// The script that makes a call on `montanaWindow`, or nothing while the page still loads.
 pub fn script(call: &str) -> String {
-    format!("window.locustWindow && locustWindow.{call};")
+    format!("window.montanaWindow && montanaWindow.{call};")
 }
 
 /// Shortcuts for the page to catch where the menus cannot (see `platform`). Save, undo and redo are
@@ -159,7 +159,7 @@ mod tests {
     fn the_page_has_every_function_the_menus_call() {
         let js = include_str!("../../algo-cli/src/preview/ui/app.js");
         let start = js
-            .find("window.locustWindow = {")
+            .find("window.montanaWindow = {")
             .expect("the page's functions for the app");
         let functions = &js[start..start + js[start..].find("\n};").unwrap()];
         let items = [UNDO, REDO, SAVE, RUN, TERMINAL]

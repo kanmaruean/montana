@@ -2729,7 +2729,7 @@ fn step_header() -> String {
     let time = now.split('.').next().unwrap_or(&now).replace(' ', "T");
     format!(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Shape Data from Truck'), '2;1');\n\
-         FILE_NAME('locust_model.step', '{time}', (''), (''), 'truck', 'locust', '');\n\
+         FILE_NAME('montana_model.step', '{time}', (''), (''), 'truck', 'montana', '');\n\
          FILE_SCHEMA(('{STEP_SCHEMA}'));\nENDSEC;\n"
     )
 }
@@ -4079,11 +4079,11 @@ mod tests {
         assert_eq!(lines[4..], ["FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));", "ENDSEC;"]);
 
         // FILE_NAME('name', 'YYYY-MM-DDThh:mm:ss', (''), (''), ...): no space in the ISO 8601 time.
-        let name = lines[3].strip_prefix("FILE_NAME('locust_model.step', '").unwrap();
+        let name = lines[3].strip_prefix("FILE_NAME('montana_model.step', '").unwrap();
         let (time, rest) = name.split_once('\'').unwrap();
         let shape: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
         assert_eq!(shape, "0000-00-00T00:00:00");
-        assert_eq!(rest, ", (''), (''), 'truck', 'locust', '');");
+        assert_eq!(rest, ", (''), (''), 'truck', 'montana', '');");
 
         assert!(data.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.0E-6), #12,"));
         assert!(data.ends_with("ENDSEC;\nEND-ISO-10303-21;\n"));

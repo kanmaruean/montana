@@ -33,7 +33,7 @@ impl NodeOp for DrawingLayersNode {
         NodeMeta {
             op: "drawing_layers".into(),
             category: "drawing".into(),
-            description: "Give a drawing your office's own layers. Wire the `drawing` of `import_dxf`, reading any DXF of the office, to `like`: layers with the same name get its colour, line type and thickness. `move` puts Locust's layers onto them (`VISIBLE=A-EQUIPMENT`). Blocks and the sheets of `drawing_layout` are changed too, so one node at the end does a whole set; external references keep the layers of their file.".into(),
+            description: "Give a drawing your office's own layers. Wire the `drawing` of `import_dxf`, reading any DXF of the office, to `like`: layers with the same name get its colour, line type and thickness. `move` puts Montana's layers onto them (`VISIBLE=A-EQUIPMENT`). Blocks and the sheets of `drawing_layout` are changed too, so one node at the end does a whole set; external references keep the layers of their file.".into(),
             inputs: vec![
                 port("drawing", ValueType::Drawing, ParamAccess::Item, None, "The drawing or set of sheets"),
                 optional_port("like", ValueType::Drawing, ParamAccess::Item, "A drawing with the layers to use: `drawing` of `import_dxf`. What is drawn on it doesn't matter"),

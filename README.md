@@ -1,6 +1,6 @@
 <img src="docs/logo.svg" alt="" width="96" align="right">
 
-# locust
+# montana
 
 An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP server written in pure Rust.
 
@@ -25,30 +25,30 @@ An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP ser
 - **Drawing Sets**: one model on many sheets, as real layouts with viewports, each with its own scale and frozen layers (`drawing_model`, `drawing_layout`). Equipment becomes named CAD blocks with attributes, one for each side of its 3D model or picked from a DXF library (`equipment_blocks`, `dxf_block`, `insert_blocks`), with title, elevation and section marks (`title_symbol`, `elevation_symbol`, `section_symbol`) and lists of notes on bent leaders. Sheet templates have a title block down the side, legends, revision tables, logos and watermarks (`title_block_side`, `drawing_legend`, `drawing_table`, `drawing_image`).
 - **Equipment Lists**: the devices on a drawing set count themselves. `equipment_list` counts the blocks each sheet shows, a device once however many plans, elevations and viewports it is on, writes the list as **CSV** with a column per sheet, and fills in the legend of every sheet (`drawing_on_sheets`). Move or add a device and list and legends follow.
 - **Your Office's Template**: read a sheet out of a DXF file of your own and put new drawings on it, with border, title block, logos, fonts, line weights and dimension styles as they are there (`dxf_sheet`, `drawing_layers`, `style_from`). An architect's plan can stay in its own DWG and be referenced, whole or clipped (`import_dxf`, `drawing_xref`).
-- **File Import**: bring in parts you already have. `import_step` reads STEP files (AP203/AP214/AP242) as exact B-Rep solids: planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact, units are converted to millimetres and assembly parts are placed where the file puts them, so an imported part can be cut, joined, latticed and exported to STEP again. `import_mesh` reads OBJ (objects and groups, polygons triangulated) and binary or ASCII STL. `import_ifc` reads the IFC files product makers and building programs export (IFC2x3, IFC4, IFC4x3): every object as a coloured mesh in mm with its name, type, materials, size and properties, ready for `orient` and `drawing_view`. `import_revit` reads Revit families (`.rfa`, Revit 2015 to 2027) without Revit, as coloured meshes with the type and its parameters. Pass a file with `--file NODE.file=part.step`, the MCP tools' `files` argument, or the Open file button in `locust preview`.
+- **File Import**: bring in parts you already have. `import_step` reads STEP files (AP203/AP214/AP242) as exact B-Rep solids: planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact, units are converted to millimetres and assembly parts are placed where the file puts them, so an imported part can be cut, joined, latticed and exported to STEP again. `import_mesh` reads OBJ (objects and groups, polygons triangulated) and binary or ASCII STL. `import_ifc` reads the IFC files product makers and building programs export (IFC2x3, IFC4, IFC4x3): every object as a coloured mesh in mm with its name, type, materials, size and properties, ready for `orient` and `drawing_view`. `import_revit` reads Revit families (`.rfa`, Revit 2015 to 2027) without Revit, as coloured meshes with the type and its parameters. Pass a file with `--file NODE.file=part.step`, the MCP tools' `files` argument, or the Open file button in `montana preview`.
 - **Loops**: a `loop_start` / `loop_end` pair repeats the nodes between them, carrying up to four data slots from pass to pass, with a pass count, an early `stop` condition, optional history of every pass, and nesting. The graph stays a validated DAG.
 - **Everyday Geometry**: `mirror`, `orient` (from plane to plane) and `polar_array` for points, curves, meshes and exact solids alike; planes as their own wire type (`plane`, `plane_3pt`, or typed as `"XY"`); circular arcs by angle, three points or start direction (`arc`, `arc_3pt`, `arc_tangent`); `offset_curve` with sharp or round corners, trimmed where it would cross itself; and vector maths (`vector_between`, `vector_unit`, `vector_cross`, `vector_angle`, ...).
-- **Reusable Groups**: save a set of nodes as one node and use it as often as you like. Select nodes in `locust preview` and press Ctrl+G; open a group to edit the nodes inside, and every use of it follows. Groups can hold loops and other groups, their inputs work as sliders and optimizer genes, and saved ones can be added to any graph. The definitions travel in the graph file, so a graph never depends on anything outside it.
+- **Reusable Groups**: save a set of nodes as one node and use it as often as you like. Select nodes in `montana preview` and press Ctrl+G; open a group to edit the nodes inside, and every use of it follows. Groups can hold loops and other groups, their inputs work as sliders and optimizer genes, and saved ones can be added to any graph. The definitions travel in the graph file, so a graph never depends on anything outside it.
 - **Structural Analysis**: `truss_analysis` runs a linear-elastic direct-stiffness analysis of pin-jointed 3D trusses: supports, point loads and self-weight, per-member sections and materials, Euler buckling check, and outputs of axial forces, stresses, utilization, displacements, reactions, the deformed shape and a utilization-coloured mesh. `frame_analysis` does the same for frames with rigid joints: every member is a 3D beam (six degrees of freedom per node) carrying axial force, shear, torsion and bending about both axes, with fixed or pinned supports, hinges at member ends, point forces and moments, line loads along members and self-weight; it outputs moments, shears and torsion per member, displacements and rotations, reactions and their moments, the bent shape, moment diagrams and the utilization-coloured mesh. `frame_section` gives the area, bending and torsion properties of tubes, round bars, rectangles, box sections and I-beams to wire into it.
-- **Load Combinations**: give a frame its dead, live, wind and other loads as named `load_case` nodes, write combinations as text (`1.2 dead + 1.6 live`), and one `frame_analysis` returns the worst result for each member and the name of the combination that caused it, with separate service combinations for deflection and the reactions of every combination. The factors are yours to take from your design code; Locust has none built in.
-- **BIM Export**: `building_frame` turns the same centre lines and sections into columns, beams and braces on storeys, `building_walls` turns lines into walls with doors and windows, and `building_slabs` turns outlines into floors and roofs with stair openings; `--out building.ifc` writes them together as **IFC4**, the format BIM programs share. Walls join at corners and stop at the walls they meet, and openings stay openings that the BIM program cuts and can move, with real door and window objects in them that it can list and count (left, right or double doors, one to three panes, with frame and glass). Each member keeps its section as a real profile (not a mesh), its material, length, area, volume and weight, and an id that stays the same when the design changes, so a frame checked with `frame_analysis` or sized with `locust optimize` goes on to BIM as the same frame.
+- **Load Combinations**: give a frame its dead, live, wind and other loads as named `load_case` nodes, write combinations as text (`1.2 dead + 1.6 live`), and one `frame_analysis` returns the worst result for each member and the name of the combination that caused it, with separate service combinations for deflection and the reactions of every combination. The factors are yours to take from your design code; Montana has none built in.
+- **BIM Export**: `building_frame` turns the same centre lines and sections into columns, beams and braces on storeys, `building_walls` turns lines into walls with doors and windows, and `building_slabs` turns outlines into floors and roofs with stair openings; `--out building.ifc` writes them together as **IFC4**, the format BIM programs share. Walls join at corners and stop at the walls they meet, and openings stay openings that the BIM program cuts and can move, with real door and window objects in them that it can list and count (left, right or double doors, one to three panes, with frame and glass). Each member keeps its section as a real profile (not a mesh), its material, length, area, volume and weight, and an id that stays the same when the design changes, so a frame checked with `frame_analysis` or sized with `montana optimize` goes on to BIM as the same frame.
 - **Form-Finding**: `form_find` relaxes curves and meshes with springs, cables, bending, joint angles, flat panels, pressure, target volumes, collisions, obstacles, anchors, loads and points pulled to a new place into funicular shells, hanging nets, bending-active forms, flat-panel glass vaults, air cushions and draped cloth; `mesh_plane` and `mesh_boundary_points` set up a starting grid and its anchors, and the relaxed `edges` wire straight into `truss_analysis`.
 - **Climate & Energy Analysis**: read EPW weather files (`weather_data`) or make a clear-sky weather year for any site (`weather_clear_sky`); `sun_position` and `sun_path` diagrams; `solar_radiation` (yearly or seasonal kWh/m² on every face from a cumulative sky, with shadows from context) and `sun_hours` (direct sun hours per face) with legend-coloured meshes; and `energy_balance`, a quick hourly heating and cooling model of a zone (ISO 13790 5R1C) with window solar gains shaded by context. All pure Rust, no EnergyPlus needed; pass a weather file in with `--text NODE.PORT=site.epw`.
 - **Scripting**: `script` and `script_list` run a sandboxed [Rhai](https://rhai.rs) script (pure Rust) with inputs `x`, `y`, `z` and outputs `a`, `b`, `c`, for logic no built-in operator covers: custom formulas, filters and generated points, curves and vectors. Printed lines come back on `out`; an operation budget stops runaway loops.
-- **Optimization**: `locust optimize` tunes numeric inputs (genes, like sliders) to minimize or maximize any numeric output under bound constraints, with differential evolution or simulated annealing, deterministic per seed and evaluated on several threads. Pair it with `truss_analysis.mass_kg` or `frame_analysis.mass_kg` to find the lightest sections that stay within utilization and deflection limits.
-- **Multi-objective Optimization**: give two or more `objectives` and `locust optimize` returns the Pareto front (NSGA-II selection with differential evolution), e.g. truss weight against stiffness, with the most balanced design marked and every front design written out as a graph or a CSV row.
-- **Lattices**: fill any closed mesh or B-Rep solid with a strut lattice of unit cells (`unit_cell_lattice`: cubic, bcc, bccz, fcc, octet, diamond, kelvin) or of 3D Voronoi cells (`populate_solid` + `voronoi_lattice`), cut at the surface; thicken it into one watertight printable mesh with smooth joints and an optional outer skin (`lattice_mesh`), or fill the shape with gyroid and other minimal-surface walls (`tpms_lattice`). Strut lattices wire straight into `truss_analysis`, `brep_pipe` for STEP, and `locust optimize`.
+- **Optimization**: `montana optimize` tunes numeric inputs (genes, like sliders) to minimize or maximize any numeric output under bound constraints, with differential evolution or simulated annealing, deterministic per seed and evaluated on several threads. Pair it with `truss_analysis.mass_kg` or `frame_analysis.mass_kg` to find the lightest sections that stay within utilization and deflection limits.
+- **Multi-objective Optimization**: give two or more `objectives` and `montana optimize` returns the Pareto front (NSGA-II selection with differential evolution), e.g. truss weight against stiffness, with the most balanced design marked and every front design written out as a graph or a CSV row.
+- **Lattices**: fill any closed mesh or B-Rep solid with a strut lattice of unit cells (`unit_cell_lattice`: cubic, bcc, bccz, fcc, octet, diamond, kelvin) or of 3D Voronoi cells (`populate_solid` + `voronoi_lattice`), cut at the surface; thicken it into one watertight printable mesh with smooth joints and an optional outer skin (`lattice_mesh`), or fill the shape with gyroid and other minimal-surface walls (`tpms_lattice`). Strut lattices wire straight into `truss_analysis`, `brep_pipe` for STEP, and `montana optimize`.
 - **Surface Panelling**: divide a surface into a grid of points with normals (`surface_grid`): an open mesh, faces of a B-Rep solid (on the exact surface), or the surface through a set of curves. Then cut it into panels (`surface_panels`: quads, triangles, diamonds, hexagons or brick bond, with joints, thickness, openings that can vary from panel to panel, a flatness check and a flat option for glass and sheet material), or place a part in every cell (`place_in_cells`), bent to follow the surface or kept rigid, with a different part per cell if you like.
 - **Parts Lists & Cutting Sheets**: `parts_list` lists the members of a building frame as parts with marks, quantities, lengths and weights, and `cutting_sheets` lays panels flat at true size, labels them and packs them on sheets of material by their outlines. Export the sheets as DXF for the cutter and the tables as CSV for a spreadsheet; a key drawing shows where each labelled part goes. Panels that aren't flat are left out and named, never cut to a wrong shape.
 - **Multimodal Visual Feedback**: Built-in headless software rasterizer (`render`) outputs shaded + crease-edge wireframe PNG previews (`quad`, `hero`, `iso`, `front`, `back`, `right`, `left`, `top`) with zero GPU or display-server dependencies.
-- **Interactive Preview & Editing (`locust preview`)**: opens the graph in your browser on a local-only page: an orbit/pan/zoom 3D view of the outputs, a node graph editor to add, move, wire, rename, duplicate and delete nodes (with an add-node search, and node positions saved in the graph as `pos`), every input edited right on its node (sliders with optimizer gene ranges, checkboxes, point and list editors, and a JSON editor from the right-click menu), with a small Inputs card over the 3D view when the graph is hidden, live re-evaluation as you edit, any node's geometry shown on demand, points of a form-found shape pulled with the mouse while the shape follows, undo and redo, export to GLB/STEP/STL/OBJ, and Save to write the reviewed design back to the graph file. Nothing is written until you press Save. The page also has terminals (Ctrl+`) for AI command-line tools such as Claude Code or Codex CLI, and graphs an AI sends through `locust mcp` show up in the window as they arrive, as an unsaved edit you can undo. The page is served on 127.0.0.1 only and needs the access token in the printed address; `--no-terminal` leaves the terminals out.
-- **Native MCP Server**: `locust mcp` exposes `catalog`, `validate_graph`, `eval_graph`, `render_graph` (returning inline base64 PNG image blocks directly to multimodal AI agents), `optimize_graph`, and `preview_get_graph` / `preview_show_graph` for working live in an open `locust preview` window. `validate_graph`, `eval_graph`, `render_graph` and `optimize_graph` take `files: {"NODE.PORT": "/path/to/file"}` to load files (STEP, STL, OBJ, EPW) into inputs.
+- **Interactive Preview & Editing (`montana preview`)**: opens the graph in your browser on a local-only page: an orbit/pan/zoom 3D view of the outputs, a node graph editor to add, move, wire, rename, duplicate and delete nodes (with an add-node search, and node positions saved in the graph as `pos`), every input edited right on its node (sliders with optimizer gene ranges, checkboxes, point and list editors, and a JSON editor from the right-click menu), with a small Inputs card over the 3D view when the graph is hidden, live re-evaluation as you edit, any node's geometry shown on demand, points of a form-found shape pulled with the mouse while the shape follows, undo and redo, export to GLB/STEP/STL/OBJ, and Save to write the reviewed design back to the graph file. Nothing is written until you press Save. The page also has terminals (Ctrl+`) for AI command-line tools such as Claude Code or Codex CLI, and graphs an AI sends through `montana mcp` show up in the window as they arrive, as an unsaved edit you can undo. The page is served on 127.0.0.1 only and needs the access token in the printed address; `--no-terminal` leaves the terminals out.
+- **Native MCP Server**: `montana mcp` exposes `catalog`, `validate_graph`, `eval_graph`, `render_graph` (returning inline base64 PNG image blocks directly to multimodal AI agents), `optimize_graph`, and `preview_get_graph` / `preview_show_graph` for working live in an open `montana preview` window. `validate_graph`, `eval_graph`, `render_graph` and `optimize_graph` take `files: {"NODE.PORT": "/path/to/file"}` to load files (STEP, STL, OBJ, EPW) into inputs.
 
 ## Coming from Grasshopper
 
-If you know Grasshopper and its plugins, this table shows which Locust features do similar jobs. Locust is its own engine with its own JSON graph format, so it doesn't open Grasshopper files, and each feature covers the scope described under Highlights.
+If you know Grasshopper and its plugins, this table shows which Montana features do similar jobs. Montana is its own engine with its own JSON graph format, so it doesn't open Grasshopper files, and each feature covers the scope described under Highlights.
 
-| Locust | Similar to |
+| Montana | Similar to |
 | --- | --- |
 | `DataTree` wires with `Item` / `List` / `Tree` access | Grasshopper data trees and access modes |
 | Math, logic and curve basics | Grasshopper's built-in math, logic and curve components |
@@ -65,35 +65,35 @@ If you know Grasshopper and its plugins, this table shows which Locust features 
 | `drawing_dimensions`, `drawing_radius_dimensions`, `drawing_angle_dimensions`, `drawing_notes` | Dimension components and Text Tag |
 | `drawing_layout`, `equipment_blocks`, `insert_blocks`, `title_block_side` | Layouts, blocks and title blocks of the CAD program |
 | `script`, `script_list` (Rhai) | GhPython and other script components |
-| `locust optimize` (one objective) | Galapagos |
-| `locust optimize` with `objectives` (Pareto front) | Wallacei, Octopus |
+| `montana optimize` (one objective) | Galapagos |
+| `montana optimize` with `objectives` (Pareto front) | Wallacei, Octopus |
 
-Grasshopper and Rhino are trademarks of Robert McNeel & Associates. The other product names above belong to their respective owners. Locust is an independent project and is not affiliated with, endorsed by or sponsored by McNeel or any of those owners; the names are used only to describe comparable features.
+Grasshopper and Rhino are trademarks of Robert McNeel & Associates. The other product names above belong to their respective owners. Montana is an independent project and is not affiliated with, endorsed by or sponsored by McNeel or any of those owners; the names are used only to describe comparable features.
 
 ## Installation
 
 Requires Rust (Edition 2024 / `rustc >= 1.85`):
 
 ```bash
-# Install the `locust` CLI directly from GitHub
-cargo install --git https://github.com/kanmaruean/locust algo-cli
+# Install the `montana` CLI directly from GitHub
+cargo install --git https://github.com/kanmaruean/montana algo-cli
 
 # Or clone and build locally
-git clone https://github.com/kanmaruean/locust.git
-cd locust
+git clone https://github.com/kanmaruean/montana.git
+cd montana
 cargo build --release
-# Binary is at ./target/release/locust
+# Binary is at ./target/release/montana
 ```
 
 ### Desktop app
 
-The app opens graphs in windows of their own instead of a browser tab: the same 3D view, node graph and terminal as `locust preview`, plus menus, file dialogs, recent graphs, and a question before unsaved edits are lost. Build it from a clone of the repository:
+The app opens graphs in windows of their own instead of a browser tab: the same 3D view, node graph and terminal as `montana preview`, plus menus, file dialogs, recent graphs, and a question before unsaved edits are lost. Build it from a clone of the repository:
 
 ```bash
-# macOS: Locust.app, to drag into Applications
+# macOS: Montana.app, to drag into Applications
 crates/algo-app/macos/bundle.sh
 
-# Windows: a .zip with Locust.exe, which runs from any folder
+# Windows: a .zip with Montana.exe, which runs from any folder
 powershell -ExecutionPolicy Bypass -File crates\algo-app\windows\bundle.ps1
 
 # Linux: a .tar.gz with an installer for your user (./install.sh, and ./install.sh --uninstall)
@@ -109,118 +109,118 @@ The packages land in `target/release/bundle`. They are not signed for others: on
 - **Linux** needs GTK 3 and WebKitGTK 4.1. To build on Debian or Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`. A package runs on systems with a C library at least as new as the one it was built on. If the window stays blank with an NVIDIA card, try starting it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - On Windows and Linux, starting the app again opens a second one, which can have the same graph open. Saving asks before it overwrites a file that changed in the meantime.
 
-The app is a program of its own, `locust-app`. AI tools reach its windows through `locust mcp`, so install the `locust` CLI as well to work with them.
+The app is a program of its own, `montana-app`. AI tools reach its windows through `montana mcp`, so install the `montana` CLI as well to work with them.
 
 ## Quick Start
 
 ```bash
 # Discover all 194 operators as JSON
-locust catalog --json
+montana catalog --json
 
 # Validate a parametric graph (supports '-' for stdin)
-locust validate examples/cad_flange.json
+montana validate examples/cad_flange.json
 
 # Evaluate, inspect diagnostics, and export to STEP, GLB, STL, or OBJ (DXF, SVG or PDF for drawings, IFC for buildings, CSV for parts lists)
-locust eval examples/cad_flange.json --out out/cad_flange.step --json
-locust eval examples/space_frame_basket_cad.json --out out/basket_nurbs.step --json
-locust eval examples/voronoi_lattice_ball_brep.json --out out/lattice.step --step exact   # fail rather than write faceted STEP
-locust eval examples/space_frame_basket.json --out out/basket.glb --json
-locust eval examples/boolean_bracket.json --out out/bracket.stl --json
+montana eval examples/cad_flange.json --out out/cad_flange.step --json
+montana eval examples/space_frame_basket_cad.json --out out/basket_nurbs.step --json
+montana eval examples/voronoi_lattice_ball_brep.json --out out/lattice.step --step exact   # fail rather than write faceted STEP
+montana eval examples/space_frame_basket.json --out out/basket.glb --json
+montana eval examples/boolean_bracket.json --out out/bracket.stl --json
 
 # Check a truss: member forces and utilization, plus a utilization-coloured preview
-locust eval examples/pipe_truss_tower_analysis.json --json
-locust render examples/pipe_truss_tower_analysis.json --out out/tower_utilization.png --view hero
+montana eval examples/pipe_truss_tower_analysis.json --json
+montana render examples/pipe_truss_tower_analysis.json --out out/tower_utilization.png --view hero
 
 # Size the tower's tubes for minimum weight (utilization <= 1, top deflection <= 0.3 mm)
-locust optimize examples/truss_tower_sizing.json --out out/tower_sized.json
-locust render out/tower_sized.json --out out/tower_sized.png --view hero
+montana optimize examples/truss_tower_sizing.json --out out/tower_sized.json
+montana render out/tower_sized.json --out out/tower_sized.png --view hero
 
 # Weight against stiffness: the Pareto front of safe tube sizes, as graphs and a CSV table
-locust optimize examples/truss_tower_tradeoff.json --front-dir out/front --front-csv out/front.csv --out out/tower_balanced.json
+montana optimize examples/truss_tower_tradeoff.json --front-dir out/front --front-csv out/front.csv --out out/tower_balanced.json
 
 # Yearly sunlight and December sun hours in a Bangkok courtyard (clear-sky weather), and a quick office energy model
-locust render examples/climate_courtyard_radiation.json --out out/courtyard.png --view hero
-locust eval examples/climate_office_energy.json
+montana render examples/climate_courtyard_radiation.json --out out/courtyard.png --view hero
+montana eval examples/climate_office_energy.json
 # With a real weather file (EPW) instead of the clear-sky year (the file replaces the wire into site.weather)
-locust eval examples/climate_office_energy.json --text site.weather=bangkok.epw
+montana eval examples/climate_office_energy.json --text site.weather=bangkok.epw
 
 # 2D drawings: a house's dimensioned plan, section and elevation on an A3 sheet with a title block, for CAD programs
-locust eval examples/drawing_house.json --out out/house.dxf
-locust render examples/drawing_bearing_block.json --out out/block_drawing.png --width 2400 --height 900
+montana eval examples/drawing_house.json --out out/house.dxf
+montana render examples/drawing_bearing_block.json --out out/block_drawing.png --width 2400 --height 900
 
 # A set of sheets with viewports at several scales; one sheet of it as a picture
-locust eval examples/drawing_layouts.json --out out/set.dxf
-locust render examples/drawing_layouts.json --sheet AV-01 --out out/av-01.png --width 2400 --height 1700
+montana eval examples/drawing_layouts.json --out out/set.dxf
+montana render examples/drawing_layouts.json --sheet AV-01 --out out/av-01.png --width 2400 --height 1700
 
 # Two sheets with legends counted from them, and the equipment list for a spreadsheet
-locust eval examples/drawing_equipment_list.json --out out/equipment.pdf
-locust eval examples/drawing_equipment_list.json --out out/equipment.csv
+montana eval examples/drawing_equipment_list.json --out out/equipment.pdf
+montana eval examples/drawing_equipment_list.json --out out/equipment.csv
 
 # A steel frame as real columns, beams and braces for BIM programs
-locust eval examples/braced_frame_ifc.json --out out/frame.ifc
+montana eval examples/braced_frame_ifc.json --out out/frame.ifc
 # A whole small building: frame, slabs, walls, doors and windows
-locust eval examples/small_building_ifc.json --out out/building.ifc
+montana eval examples/small_building_ifc.json --out out/building.ifc
 
 # To the workshop: roof panels laid flat on plywood sheets, and the lists of members and panels
-locust eval examples/shelter_for_workshop.json --out out/shelter.dxf
-locust eval examples/shelter_for_workshop.json --out out/shelter.csv
+montana eval examples/shelter_for_workshop.json --out out/shelter.dxf
+montana eval examples/shelter_for_workshop.json --out out/shelter.csv
 
 # Node groups: save one from a graph, see what is saved, and copy one into another graph
-locust group save column --from examples/grouped_pavilion.json
-locust group list
-locust group add column --to my_graph.json
+montana group save column --from examples/grouped_pavilion.json
+montana group list
+montana group add column --to my_graph.json
 
 # Bring in a part from another CAD program: cut a hole in a STEP bracket, or lattice an STL
-locust eval examples/import_step_bracket.json --file part.file=examples/files/angle_bracket.step --out out/bracket.step
-locust eval examples/import_stl_lattice.json --file part.file=examples/files/angle_bracket.stl --out out/bracket_lattice.stl
-locust eval examples/import_ifc_speaker.json --file part.file=examples/files/wall_speaker.ifc --out out/speaker.dxf
+montana eval examples/import_step_bracket.json --file part.file=examples/files/angle_bracket.step --out out/bracket.step
+montana eval examples/import_stl_lattice.json --file part.file=examples/files/angle_bracket.stl --out out/bracket_lattice.stl
+montana eval examples/import_ifc_speaker.json --file part.file=examples/files/wall_speaker.ifc --out out/speaker.dxf
 
 # Look over and edit a graph in your browser (live 3D view, sliders, Save writes the file back)
-locust preview examples/twisted_tower.json
+montana preview examples/twisted_tower.json
 
 # Render a 2x2 quad-view or perspective hero PNG preview
-locust render examples/spline_vase.json --out out/spline_vase.png --view quad
-locust render examples/space_frame_basket.json --out out/basket_hero.png --view hero --no-wireframe
+montana render examples/spline_vase.json --out out/spline_vase.png --view quad
+montana render examples/space_frame_basket.json --out out/basket_hero.png --view hero --no-wireframe
 ```
 
 ## MCP Configuration
 
-Register `locust` with argument `mcp` in any MCP-compatible client (Claude Desktop, Cursor, Claude Code, etc.):
+Register `montana` with argument `mcp` in any MCP-compatible client (Claude Desktop, Cursor, Claude Code, etc.):
 
 ```json
 {
   "mcpServers": {
-    "locust": {
-      "command": "locust",
+    "montana": {
+      "command": "montana",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-For Claude Code: `claude mcp add locust -- locust mcp`.
+For Claude Code: `claude mcp add montana -- montana mcp`.
 
 ### Live preview while an AI works
 
-Run `locust preview graph.json`, or open the graph in the [desktop app](#desktop-app), and start the AI tool in the window's terminal (or anywhere on the same machine). Its `locust mcp` server finds the open window by itself: every graph it evaluates or renders without error appears in the window as it arrives, and `preview_get_graph` lets it read what you have on screen, unsaved edits included. Nothing reaches the graph file until you press Save.
+Run `montana preview graph.json`, or open the graph in the [desktop app](#desktop-app), and start the AI tool in the window's terminal (or anywhere on the same machine). Its `montana mcp` server finds the open window by itself: every graph it evaluates or renders without error appears in the window as it arrives, and `preview_get_graph` lets it read what you have on screen, unsaved edits included. Nothing reaches the graph file until you press Save.
 
 - Pass `show_in_preview: false` to `eval_graph` / `render_graph` for scratch graphs you don't want shown.
-- `LOCUST_PREVIEW=off` or `locust mcp --no-preview` turns the link off.
-- An open window writes its address and token to `~/.locust/previews/` (readable only by you) and removes it when it closes; terminals in the window also get `LOCUST_PREVIEW_URL` and `LOCUST_PREVIEW_TOKEN`.
+- `MONTANA_PREVIEW=off` or `montana mcp --no-preview` turns the link off.
+- An open window writes its address and token to `~/.montana/previews/` (readable only by you) and removes it when it closes; terminals in the window also get `MONTANA_PREVIEW_URL` and `MONTANA_PREVIEW_TOKEN`.
 
 ### Groups in the preview
 
 - **Make one**: select nodes (Shift-drag) and press Ctrl+G, then type a name. What fed the nodes becomes the group's inputs, and what was used elsewhere its outputs, so the model stays the same.
 - **Edit it**: press Open on the node, double-click it or press Enter. The path at the top left leads back out, as does Esc. The card at the top right names the group and its ports; right-click an input or output on a node inside to add one. A value typed on an inner input that is also a group input is that input's default.
-- **Reuse it**: add it again from the node list, or duplicate its node. *Make this one a separate group* gives one node its own copy to change. *Save the group for other graphs* writes it to `~/.locust/groups` (or the folder in `LOCUST_GROUPS_DIR`, e.g. a shared one), and the node list then offers it in every graph. Graphs keep their own copy, so they do not change when a saved group does.
+- **Reuse it**: add it again from the node list, or duplicate its node. *Make this one a separate group* gives one node its own copy to change. *Save the group for other graphs* writes it to `~/.montana/groups` (or the folder in `MONTANA_GROUPS_DIR`, e.g. a shared one), and the node list then offers it in every graph. Graphs keep their own copy, so they do not change when a saved group does.
 - **Take it apart**: Ctrl+Shift+G puts the nodes back.
 
 ## Workspace Layout
 
 - `crates/algo-core`: Pure geometry (`Polyline`, `Mesh`, `Brep`, `BBox`, `MeshStats`), `DataTree<T>`, BSP-tree CSG, MultiPipe SDF Surface Nets, OBJ/STL/GLB/STEP exporters, 2D drawings (sheets with viewports, blocks, title blocks) with DXF/SVG/PDF writers, buildings (frames, walls, slabs) with an IFC writer, parts lists and nested cutting sheets, OBJ/STL/STEP/IFC/Revit family/DXF readers, and headless PNG renderer.
 - `crates/algo-graph`: Declarative JSON DAG schema, static validator, 194 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
-- `crates/algo-cli`: Command-line interface (`locust`) and stdio MCP server, and the preview server as a library.
-- `crates/algo-app`: Desktop app (`locust-app`) around the preview, with its icon and the packaging for each system.
+- `crates/algo-cli`: Command-line interface (`montana`) and stdio MCP server, and the preview server as a library.
+- `crates/algo-app`: Desktop app (`montana-app`) around the preview, with its icon and the packaging for each system.
 - `docs/AI_GUIDE.md`: Complete parametric design manual for AI agents.
 - `examples/`:
   - `cad_flange.json` — Exact NURBS B-Rep mechanical flange (→ `.step`)
@@ -252,11 +252,11 @@ Run `locust preview graph.json`, or open the graph in the [desktop app](#desktop
   - `random_column_grove.json` — Seeded random column heights on a jittered grid, the nearest 40 to a clearing kept by sorting on distance
   - `twisted_ring_truss.json` — Ring truss whose ring edges and diagonals come from `shift_list`
   - `steel_frame_building.json` — Unbraced two-storey steel building frame with rigid joints, box columns and I-beams, floor line loads and wind, checked by `frame_analysis` (moments, bent shape, utilization-coloured mesh)
-  - `portal_frame_sizing.json` — Portal frame with pinned bases sized for minimum weight with `locust optimize` (`frame_section` tube and box sizes as genes, utilization, span/250 deflection and wall slenderness limits)
+  - `portal_frame_sizing.json` — Portal frame with pinned bases sized for minimum weight with `montana optimize` (`frame_section` tube and box sizes as genes, utilization, span/250 deflection and wall slenderness limits)
   - `braced_frame_ifc.json` — Braced two-storey steel frame checked by `frame_analysis` and written as columns, beams and braces with `building_frame` (→ `.ifc`)
   - `small_building_ifc.json` — Two-storey building with a steel frame, slabs with a stair opening, mitred brick walls with doors and windows (`opening_kind`), and partitions, put together with `building_join` (→ `.ifc`)
   - `frame_load_combinations.json` — The steel building frame under dead, live, roof and wind load cases, combined with factors in one `frame_analysis` (worst result and governing combination per member)
-  - `truss_tower_sizing.json` — The braced tower sized for minimum weight with `locust optimize` (tube diameter and wall as genes)
+  - `truss_tower_sizing.json` — The braced tower sized for minimum weight with `montana optimize` (tube diameter and wall as genes)
   - `truss_tower_tradeoff.json` — The same tower with mass and top displacement as two objectives: the Pareto front of safe designs
   - `climate_courtyard_radiation.json` — Yearly sunlight and December sun hours on a Bangkok courtyard floor, shaded by four blocks, with a sun path (`solar_radiation`, `sun_hours`, `sun_path`)
   - `climate_office_energy.json` — Quick heating and cooling loads of a three-storey Bangkok office block shaded by a neighbour (`energy_balance`)

@@ -2,7 +2,7 @@
 //! with a folder given, the PNG files `iconutil` makes a macOS `.icns` from. `macos/bundle.sh`
 //! runs it.
 //!
-//! `cargo run -p algo-app --example icon -- [Locust.iconset]`
+//! `cargo run -p algo-app --example icon -- [Montana.iconset]`
 
 use std::error::Error;
 use std::fs::{self, File};

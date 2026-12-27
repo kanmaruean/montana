@@ -182,7 +182,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let dir = std::env::temp_dir().join(format!("locust_text_inputs_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana_text_inputs_{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("w.epw");
         fs::write(&file, b"LOCATION,Z\xfcrich\n").unwrap();

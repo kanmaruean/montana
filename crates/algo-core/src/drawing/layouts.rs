@@ -81,7 +81,7 @@ pub struct Viewport {
     pub frozen: Vec<String>,
     /// Whether its edge is drawn when the sheet is plotted.
     pub border: bool,
-    /// The layer its edge lies on, by name. None for Locust's own, or when the sheet has no such
+    /// The layer its edge lies on, by name. None for Montana's own, or when the sheet has no such
     /// layer.
     pub edge: Option<String>,
 }

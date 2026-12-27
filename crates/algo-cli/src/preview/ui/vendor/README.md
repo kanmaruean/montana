@@ -1,6 +1,6 @@
-# Vendored browser code for `locust preview`
+# Vendored browser code for `montana preview`
 
-These files are compiled into the `locust` binary with `include_str!`, so the preview window
+These files are compiled into the `montana` binary with `include_str!`, so the preview window
 works offline and needs no npm build. They are copied unchanged from the npm packages below,
 except that the last line of each script (its `//# sourceMappingURL=` comment) is removed, since
 the source maps are not shipped.

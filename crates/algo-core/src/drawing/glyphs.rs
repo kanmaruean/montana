@@ -1,7 +1,7 @@
-//! Letters as filled outlines, for where Locust draws text itself: PNG pictures and the preview. A
+//! Letters as filled outlines, for where Montana draws text itself: PNG pictures and the preview. A
 //! PDF gets the same letters in the same places, as text in the fonts themselves.
 //!
-//! The fonts come with Locust (`fonts/`), so a picture is the same on every computer: Liberation
+//! The fonts come with Montana (`fonts/`), so a picture is the same on every computer: Liberation
 //! Sans, whose letters are exactly as wide as Arial's, and Noto Sans Thai Looped, whose letters
 //! have the loops that those of the Thai fonts of Windows have.
 
@@ -18,7 +18,7 @@ use crate::ring_fill::fill;
 /// How far the preview's letters may be off their curves, in capital heights.
 const PREVIEW_TOL: f64 = 0.015;
 
-/// The fonts of Locust, plain and then bold.
+/// The fonts of Montana, plain and then bold.
 struct Fonts {
     latin: [FontFile; 2],
     thai: [FontFile; 2],
@@ -86,8 +86,8 @@ pub type Solid = (Vec<DVec2>, Vec<[u32; 3]>);
 
 impl FontFile {
     fn new(name: &'static str, file: &'static [u8]) -> Self {
-        let face = Face::from_slice(file, 0).expect("the fonts of Locust can be read");
-        let capital = face.capital_height().expect("the fonts of Locust have capitals");
+        let face = Face::from_slice(file, 0).expect("the fonts of Montana can be read");
+        let capital = face.capital_height().expect("the fonts of Montana have capitals");
         let unit = DVec2::new(1.0 / (CAPITAL * f64::from(face.units_per_em())), 1.0 / f64::from(capital));
         let glyphs = (0..face.number_of_glyphs()).map(|_| OnceLock::new()).collect();
         Self { name, face, plan: OnceLock::new(), unit, glyphs }

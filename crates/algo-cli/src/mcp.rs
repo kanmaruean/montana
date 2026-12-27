@@ -18,7 +18,7 @@ use crate::saved_groups::{self, Kept};
 
 const SUPPORTED_PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Whether tool calls reach an open `locust preview` window.
+/// Whether tool calls reach an open `montana preview` window.
 #[derive(Debug, Clone)]
 pub enum PreviewMode {
     Off,
@@ -118,7 +118,7 @@ pub fn handle_jsonrpc_line_with(raw: &str, registry: &NodeRegistry, preview: &Pr
                         "tools": {}
                     },
                     "serverInfo": {
-                        "name": "locust",
+                        "name": "montana",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }
@@ -204,7 +204,7 @@ fn tool_definitions() -> Value {
                     "show_in_preview": {
                         "type": "boolean",
                         "default": true,
-                        "description": "When a `locust preview` window is open, show this graph there after it evaluates (as an unsaved edit the user can undo or save). Set false for scratch graphs."
+                        "description": "When a `montana preview` window is open, show this graph there after it evaluates (as an unsaved edit the user can undo or save). Set false for scratch graphs."
                     },
                     "preview_note": {
                         "type": "string",
@@ -275,7 +275,7 @@ fn tool_definitions() -> Value {
                     "show_in_preview": {
                         "type": "boolean",
                         "default": true,
-                        "description": "When a `locust preview` window is open, show this graph there after it evaluates (as an unsaved edit the user can undo or save). Set false for scratch graphs."
+                        "description": "When a `montana preview` window is open, show this graph there after it evaluates (as an unsaved edit the user can undo or save). Set false for scratch graphs."
                     },
                     "preview_note": {
                         "type": "string",
@@ -287,7 +287,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "preview_get_graph",
-            "description": "Read the graph open in the user's `locust preview` window, including edits they made there and have not saved (sliders, values). Start from this when the user asks to change 'the model' or 'what I have open'. Fails when no preview window is open.",
+            "description": "Read the graph open in the user's `montana preview` window, including edits they made there and have not saved (sliders, values). Start from this when the user asks to change 'the model' or 'what I have open'. Fails when no preview window is open.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -295,7 +295,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "preview_show_graph",
-            "description": "Show a graph in the user's open `locust preview` window right away: the window loads it as an unsaved edit, runs it and redraws the 3D view, so the user watches your changes live. They can undo it, or press Save to write it to their file. eval_graph and render_graph already do this after a successful run unless show_in_preview is false. Fails when no preview window is open.",
+            "description": "Show a graph in the user's open `montana preview` window right away: the window loads it as an unsaved edit, runs it and redraws the 3D view, so the user watches your changes live. They can undo it, or press Save to write it to their file. eval_graph and render_graph already do this after a successful run unless show_in_preview is false. Fails when no preview window is open.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -739,7 +739,7 @@ fn show_in_preview(args: &Value, preview: &PreviewMode) -> Option<Value> {
     })
 }
 
-const NO_PREVIEW: &str = "No `locust preview` window is open (or LOCUST_PREVIEW=off). Ask the user to run `locust preview GRAPH.json`; AI tools started in its terminal find it on their own.";
+const NO_PREVIEW: &str = "No `montana preview` window is open (or MONTANA_PREVIEW=off). Ask the user to run `montana preview GRAPH.json`; AI tools started in its terminal find it on their own.";
 
 fn call_preview_get(preview: &PreviewMode) -> Value {
     let Some(link) = preview.link() else {
@@ -953,7 +953,7 @@ mod tests {
             &reg,
         )
         .unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "locust");
+        assert_eq!(init["result"]["serverInfo"]["name"], "montana");
 
         // Notifications produce no response.
         assert!(
@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(call("render_graph", small("p-1"))["isError"], false);
         let refused = call("render_graph", small("P-2"));
         assert!(refused["isError"] == true && refused.to_string().contains("the sheets are P-1"), "{refused}");
-        let path = std::env::temp_dir().join(format!("locust_mcp_sheet_{}.svg", std::process::id()));
+        let path = std::env::temp_dir().join(format!("montana_mcp_sheet_{}.svg", std::process::id()));
         assert_eq!(call("eval_graph", json!({ "out_path": path, "sheet": "P-1" }))["isError"], false);
         let svg = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -1131,10 +1131,10 @@ mod tests {
         assert!(text.contains("two or more `objectives`"), "{text}");
     }
 
-    /// A preview server on a free port, like `locust preview` runs it.
+    /// A preview server on a free port, like `montana preview` runs it.
     fn running_preview(tag: &str) -> (std::path::PathBuf, std::sync::Arc<crate::preview::PreviewState>, PreviewLink) {
         use std::net::{Ipv4Addr, TcpListener};
-        let dir = std::env::temp_dir().join(format!("locust_mcp_preview_{tag}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana_mcp_preview_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("model.json");
@@ -1209,7 +1209,7 @@ mod tests {
     fn without_a_preview_the_tools_say_so_and_eval_is_unchanged() {
         let r = call("preview_get_graph", json!({}), &PreviewMode::Off);
         assert_eq!(r["isError"], true);
-        assert!(r.to_string().contains("locust preview"));
+        assert!(r.to_string().contains("montana preview"));
         let r = call("preview_show_graph", json!({ "graph": BOX_GRAPH }), &PreviewMode::Off);
         assert_eq!(r["isError"], true);
         let r = call("eval_graph", json!({ "graph": BOX_GRAPH }), &PreviewMode::Off);
@@ -1230,7 +1230,7 @@ mod tests {
     #[test]
     fn session_files_find_the_newest_live_preview_and_drop_dead_ones() {
         use crate::preview::link::{SessionFile, SessionInfo};
-        let dir = std::env::temp_dir().join(format!("locust_mcp_sessions_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana_mcp_sessions_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         assert!(PreviewLink::discover_in(&dir).is_none());
 
@@ -1262,7 +1262,7 @@ mod tests {
     #[test]
     fn groups_are_saved_and_read_back() {
         let reg = default_registry();
-        let dir = std::env::temp_dir().join(format!("locust_mcp_groups_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana_mcp_groups_{}", std::process::id()));
         let text = |r: &Value| -> Value { serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap() };
         let graph = |by: f64| {
             json!({

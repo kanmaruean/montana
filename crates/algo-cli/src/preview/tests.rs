@@ -9,7 +9,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "locust_preview_{tag}_{}_{:?}",
+            "montana_preview_{tag}_{}_{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -347,7 +347,7 @@ fn shows_and_exports_building_frames() {
     let r = handle(&state, post("/api/export?format=ifc", json!({ "graph": graph })));
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     assert!(String::from_utf8_lossy(&r.body).starts_with("ISO-10303-21"));
-    let note = &r.extra_headers.iter().find(|(k, _)| k == "X-Locust-Export-Note").unwrap().1;
+    let note = &r.extra_headers.iter().find(|(k, _)| k == "X-Montana-Export-Note").unwrap().1;
     assert!(note.ends_with("left out: ball?.mesh"), "{note}");
     assert_eq!(handle(&state, post("/api/export?format=ifc", json!({ "graph": graph_json() }))).status, 422);
 }
@@ -382,8 +382,8 @@ fn exports_geometry() {
     let r = handle(&state, post("/api/export?format=step", json!({ "graph": graph_json() })));
     assert_eq!(r.status, 200);
     assert!(String::from_utf8_lossy(&r.body).starts_with("ISO-10303-21"));
-    assert!(r.extra_headers.iter().any(|(k, v)| k == "X-Locust-Step-Mode" && v == "faceted_brep"));
-    let faces = r.extra_headers.iter().find(|(k, _)| k == "X-Locust-Step-Faces").map(|(_, v)| v.parse::<usize>().unwrap());
+    assert!(r.extra_headers.iter().any(|(k, v)| k == "X-Montana-Step-Mode" && v == "faceted_brep"));
+    let faces = r.extra_headers.iter().find(|(k, _)| k == "X-Montana-Step-Faces").map(|(_, v)| v.parse::<usize>().unwrap());
     assert!(faces.is_some_and(|n| n > 0), "{faces:?}");
     let r = handle(&state, post("/api/export?format=dxf", json!({ "graph": graph_json() })));
     assert_eq!(r.status, 422, "a model without a drawing has no DXF");
@@ -438,12 +438,12 @@ fn serves_over_tcp_and_refuses_foreign_hosts() {
         s.read_to_string(&mut out).unwrap();
         out
     };
-    let ok = exchange(format!("GET /api/stamp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Locust-Token: {TEST_TOKEN}\r\n\r\n"));
+    let ok = exchange(format!("GET /api/stamp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Montana-Token: {TEST_TOKEN}\r\n\r\n"));
     assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
     assert!(ok.contains("\"stamp\""));
     let body = serde_json::to_string(&json!({ "graph": graph_json() })).unwrap();
     let ok = exchange(format!(
-        "POST /api/eval HTTP/1.1\r\nHost: localhost:{port}\r\nX-Locust-Token: {TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /api/eval HTTP/1.1\r\nHost: localhost:{port}\r\nX-Montana-Token: {TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     ));
     assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
@@ -455,7 +455,7 @@ fn serves_over_tcp_and_refuses_foreign_hosts() {
     // waited for (the exchange would hang for the read timeout otherwise).
     let started = std::time::Instant::now();
     let refused = exchange(format!(
-        "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Locust-Token: {TEST_TOKEN}\r\nOrigin: http://attacker.example\r\nContent-Type: application/json\r\nContent-Length: 60000000\r\n\r\n{{"
+        "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Montana-Token: {TEST_TOKEN}\r\nOrigin: http://attacker.example\r\nContent-Type: application/json\r\nContent-Length: 60000000\r\n\r\n{{"
     ));
     assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
@@ -463,7 +463,7 @@ fn serves_over_tcp_and_refuses_foreign_hosts() {
     // A body over the limit gets its 413, though the client is still sending.
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     s.write_all(
-        format!("POST /api/eval HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Locust-Token: {TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 70000000\r\n\r\n").as_bytes(),
+        format!("POST /api/eval HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Montana-Token: {TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 70000000\r\n\r\n").as_bytes(),
     )
     .unwrap();
     let _ = s.write_all(&vec![b' '; 256 * 1024]);
@@ -575,7 +575,7 @@ fn the_api_needs_the_token_and_the_pages_do_not() {
     let st = body_json(&handle(&state, get("/api/state")));
     assert_eq!(st["terminal"], true);
     let ping = body_json(&handle(&state, get("/api/ping")));
-    assert_eq!(ping["app"], "locust-preview");
+    assert_eq!(ping["app"], "montana-preview");
 }
 
 #[test]
@@ -644,7 +644,7 @@ fn a_terminal_runs_the_shell_in_the_graph_folder_with_the_preview_link_set() {
     let id = r["id"].as_u64().unwrap();
     assert_eq!(body_json(&handle(&state, get("/api/term/list")))["terminals"][0]["id"], id);
 
-    let cmd = "printf '<%s|%s|%s>\\n' \"$LOCUST_PREVIEW_TOKEN\" \"$LOCUST_PREVIEW_URL\" \"$(pwd -P)\"; exit 7\r";
+    let cmd = "printf '<%s|%s|%s>\\n' \"$MONTANA_PREVIEW_TOKEN\" \"$MONTANA_PREVIEW_URL\" \"$(pwd -P)\"; exit 7\r";
     let r = handle(&state, post("/api/term/input", json!({ "id": id, "data": cmd })));
     assert_eq!(r.status, 200);
     assert_eq!(handle(&state, post("/api/term/resize", json!({ "id": id, "cols": 100, "rows": 30 }))).status, 200);

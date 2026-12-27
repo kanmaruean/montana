@@ -88,8 +88,8 @@ fn is_bold(style: &Item, file: &str) -> bool {
 }
 
 /// A text style's font: the family CAD programs note next to it, which they go by themselves, or the
-/// one its file has. None for the usual font as Locust writes it: Arial without a note, and in files
-/// with Thai texts one of two others, in styles with names of Locust's.
+/// one its file has. None for the usual font as Montana writes it: Arial without a note, and in files
+/// with Thai texts one of two others, in styles with names of Montana's.
 fn font(style: &Item, name: &str, file: &str, letters: &Letters) -> Option<Font> {
     let own = name == "STANDARD" || ["BOLD", "NARROW-", "WIDE-"].iter().any(|start| name.starts_with(start));
     if own && ["micross.ttf", "tahomabd.ttf"].contains(&file) {

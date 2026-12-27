@@ -889,7 +889,7 @@ pub(crate) fn split_needed(doc: &GraphView<'_>, plan: &LoopPlan, order: Vec<Stri
 }
 
 /// Node results kept from one evaluation of a graph to the next, for a graph that is edited and
-/// run again (`locust preview` runs it on every slider move).
+/// run again (`montana preview` runs it on every slider move).
 ///
 /// Each node gets a signature: a hash of its op, its literal inputs and the signatures of the
 /// nodes wired into it. A node whose signature is the same as last time is not run again; its

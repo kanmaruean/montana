@@ -1,11 +1,11 @@
 //! Reading STEP files (ISO 10303-21, AP203 / AP214 / AP242 geometry) into exact B-Rep solids.
 //!
 //! The file is parsed by `ruststep` and its shells read by `truck-stepio`, whose curves and
-//! surfaces are then rebuilt as the kinds Locust's CAD kernel works with: lines, B-splines and
+//! surfaces are then rebuilt as the kinds Montana's CAD kernel works with: lines, B-splines and
 //! exact rational NURBS for conics; planes, NURBS, and surfaces of revolution for cylinders,
 //! cones, spheres and tori. A shell that can't be rebuilt as a closed solid comes out as a mesh,
 //! tessellated from the file's own geometry, and the report says why. Faceted shells
-//! (`FACETED_BREP`, `POLY_LOOP` faces, as Locust's own mesh STEP export writes) come out as meshes.
+//! (`FACETED_BREP`, `POLY_LOOP` faces, as Montana's own mesh STEP export writes) come out as meshes.
 //!
 //! Coordinates are converted to millimetres from the file's length unit.
 
@@ -961,7 +961,7 @@ impl<'a> Entities<'a> {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Rebuilding a truck-stepio shell in Locust's kernel.
+// Rebuilding a truck-stepio shell in Montana's kernel.
 // ------------------------------------------------------------------------------------------------
 
 enum Imported {
@@ -2591,7 +2591,7 @@ mod tests {
         b.to_mesh((b.vertex_diagonal() * 2e-4).max(1e-4)).unwrap()
     }
 
-    /// Locust used to write the flat ends of turned solids as lines turned square to the axis.
+    /// Montana used to write the flat ends of turned solids as lines turned square to the axis.
     /// This is the end of a cone cut off by an extrusion, 0.38239352 mm³ by OpenCascade.
     #[test]
     fn flat_ends_written_as_turned_lines_measure_right() {
@@ -3076,7 +3076,7 @@ mod tests {
     }
 
     #[test]
-    fn locust_step_files_read_back() {
+    fn montana_step_files_read_back() {
         let a =
             Brep::box_centered(DVec3::new(0.0, 0.0, 5.0), DVec3::new(40.0, 30.0, 10.0)).unwrap();
         let b = Brep::cylinder(DVec3::new(0.0, 0.0, 4.0), 6.0, 20.0).unwrap();

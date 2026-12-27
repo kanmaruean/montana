@@ -317,7 +317,7 @@ pub(crate) fn unknown_op_hint(op: &str, registry: &NodeRegistry) -> Option<Strin
     let known: Vec<&str> = registry.op_names().into_iter().filter_map(group_name).collect();
     Some(if known.is_empty() {
         format!(
-            "the graph has no `groups`; define '{name}' there, or copy it from your saved groups with `locust group add {name} --to GRAPH`"
+            "the graph has no `groups`; define '{name}' there, or copy it from your saved groups with `montana group add {name} --to GRAPH`"
         )
     } else {
         format!("groups in this graph: {}", known.join(", "))

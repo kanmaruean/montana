@@ -339,15 +339,15 @@ impl Weather {
     /// Write this weather as EPW text (fields this module does not model are written as missing).
     pub fn to_epw(&self) -> String {
         let loc = &self.location;
-        let name = if loc.name.is_empty() { "Locust".to_string() } else { loc.name.replace(',', " ") };
+        let name = if loc.name.is_empty() { "Montana".to_string() } else { loc.name.replace(',', " ") };
         let mut s = String::with_capacity(HOURS_PER_YEAR * 120);
         s.push_str(&format!(
-            "LOCATION,{name},-,-,Locust synthetic,000000,{:.4},{:.4},{},{:.1}\n",
+            "LOCATION,{name},-,-,Montana synthetic,000000,{:.4},{:.4},{},{:.1}\n",
             loc.latitude_deg, loc.longitude_deg, loc.time_zone_h, loc.elevation_m
         ));
         s.push_str("DESIGN CONDITIONS,0\nTYPICAL/EXTREME PERIODS,0\nGROUND TEMPERATURES,0\n");
         s.push_str("HOLIDAYS/DAYLIGHT SAVINGS,No,0,0,0\n");
-        s.push_str("COMMENTS 1,Synthetic weather written by Locust\nCOMMENTS 2,\n");
+        s.push_str("COMMENTS 1,Synthetic weather written by Montana\nCOMMENTS 2,\n");
         s.push_str("DATA PERIODS,1,1,Data,Sunday, 1/ 1,12/31\n");
         for hoy in 0..HOURS_PER_YEAR {
             let doy0 = hoy / 24;

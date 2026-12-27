@@ -19,7 +19,7 @@ pub struct GraphDoc {
     /// Output endpoints formatted as `"node_id.port_name"`.
     #[serde(default)]
     pub outputs: Vec<String>,
-    /// Optional optimization setup used by `locust optimize` (genes, objective, constraints,
+    /// Optional optimization setup used by `montana optimize` (genes, objective, constraints,
     /// solver). Plain evaluation does not run it, but it is parsed with the graph, so a malformed
     /// block or an unknown key in it is a parse error for every command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,7 +41,7 @@ pub struct NodeSpecDoc {
     pub op: String,
     #[serde(default)]
     pub inputs: BTreeMap<String, JsonValue>,
-    /// Where the node sits in `locust preview`'s graph editor, as `[x, y]` canvas units. Layout
+    /// Where the node sits in `montana preview`'s graph editor, as `[x, y]` canvas units. Layout
     /// only: evaluation ignores it, and a node without one is placed automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<[f64; 2]>,

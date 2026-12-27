@@ -30,7 +30,7 @@ use crate::platform;
 const SAVE: &str = "Save";
 const DONT_SAVE: &str = "Don't Save";
 const EXPORT_FAILED: &str = "The export failed";
-const GUIDE: &str = "https://github.com/kanmaruean/locust#readme";
+const GUIDE: &str = "https://github.com/kanmaruean/montana#readme";
 /// Web pages offer Reload in their context menu, which would drop unsaved edits. Text fields keep
 /// theirs for copy and paste, and so does the terminal, a page inside the page that gets this
 /// script too.
@@ -390,7 +390,7 @@ impl App {
         let recent = self.recent.existing();
         let size = LogicalSize::new(if recent.is_empty() { 480.0 } else { 760.0 }, 460.0);
         let builder = WindowBuilder::new()
-            .with_title("Locust")
+            .with_title("Montana")
             .with_inner_size(size)
             .with_resizable(false)
             .with_maximizable(false)
@@ -440,7 +440,7 @@ impl App {
             .set_parent(window)
             .set_title("New Graph")
             .set_file_name("Untitled.json")
-            .add_filter("Locust graph", &["json"]);
+            .add_filter("Montana graph", &["json"]);
         self.when(dialog.save_file(), |file| {
             file.map_or(AppEvent::Told, |f| AppEvent::NewAt(f.path().to_path_buf()))
         });
@@ -452,7 +452,7 @@ impl App {
         };
         let dialog = AsyncFileDialog::new()
             .set_parent(window)
-            .add_filter("Locust graph", &["json"]);
+            .add_filter("Montana graph", &["json"]);
         self.when(dialog.pick_files(), |files| {
             AppEvent::OpenAt(
                 files
@@ -681,7 +681,7 @@ impl Menus {
         };
         let recent = Submenu::new("Open Recent", true);
         let about = AboutMetadata {
-            name: Some("Locust".into()),
+            name: Some("Montana".into()),
             version: Some(env!("CARGO_PKG_VERSION").into()),
             ..Default::default()
         };
@@ -728,7 +728,7 @@ impl Menus {
         let _ = view.append_items(&[&line(), &on_page(page::RUN), &on_page(page::TERMINAL)]);
 
         let help = Submenu::new("Help", true);
-        let _ = help.append(&item("guide", "Locust Guide", None));
+        let _ = help.append(&item("guide", "Montana Guide", None));
 
         let menus: [&dyn IsMenuItem; 4] = [&file, &edit, &view, &help];
         platform::fill_bar(&bar, menus, &help, &about);
@@ -752,7 +752,7 @@ fn message_box(window: &Window, title: &str, text: &str) -> AsyncMessageDialog {
     // cut off.
     let whole = format!("{title}\n\n{text}");
     let (title, text) = if cfg!(windows) {
-        ("Locust", whole.as_str())
+        ("Montana", whole.as_str())
     } else {
         (title, text)
     };

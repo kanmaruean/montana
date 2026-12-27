@@ -16,7 +16,7 @@ pub struct OwnLines {
     /// Dash (positive), gap (negative) and dot (zero) lengths, as the file has them.
     pub pattern: Vec<f64>,
     /// How much longer its dashes are where nothing says how long all of them are: they repeat as
-    /// often as those of the line type of Locust that is most like it.
+    /// often as those of the line type of Montana that is most like it.
     pub(super) usual: f64,
 }
 
@@ -29,7 +29,7 @@ const MOST: usize = 4096;
 const LONGEST: usize = 32;
 
 impl Linetype {
-    /// The nearest line type Locust has, by the lengths of its dashes and, between two of the same
+    /// The nearest line type Montana has, by the lengths of its dashes and, between two of the same
     /// kind, its name.
     pub(super) fn nearest(name: &str, dashes: &[f64]) -> Self {
         if let Some(l) = Self::from_name(name) {

@@ -1,7 +1,7 @@
 {
   "version": "0.1",
   "name": "import_ifc_speaker",
-  "description": "Draw a maker's product from its IFC file: `import_ifc` reads a wall speaker where it hangs in its room, `orient` brings it from its own axes to the origin, and three `drawing_view`s show it from the top, the front and the side, laid out on one sheet in millimetres. The speaker (180 x 150 x 280 mm) is made up for this example. Run with the file: locust eval examples/import_ifc_speaker.json --file part.file=examples/files/wall_speaker.ifc -o speaker.dxf",
+  "description": "Draw a maker's product from its IFC file: `import_ifc` reads a wall speaker where it hangs in its room, `orient` brings it from its own axes to the origin, and three `drawing_view`s show it from the top, the front and the side, laid out on one sheet in millimetres. The speaker (180 x 150 x 280 mm) is made up for this example. Run with the file: montana eval examples/import_ifc_speaker.json --file part.file=examples/files/wall_speaker.ifc -o speaker.dxf",
   "nodes": [
     { "id": "part", "op": "import_ifc" },
     { "id": "level", "op": "orient", "inputs": { "to": "XY" } },

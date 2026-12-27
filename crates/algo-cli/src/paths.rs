@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn two_spellings_of_a_file_get_one_path() {
-        let dir = std::env::temp_dir().join(format!("locust-paths-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana-paths-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("in")).unwrap();
         std::fs::write(dir.join("a.json"), "{}").unwrap();
         std::fs::write(dir.join("b.json"), "{}").unwrap();

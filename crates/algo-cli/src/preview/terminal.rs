@@ -438,7 +438,7 @@ mod tests {
         Spawn {
             program: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
             cwd: std::env::temp_dir(),
-            env: vec![("LOCUST_TEST_VAR".into(), "from-preview".into())],
+            env: vec![("MONTANA_TEST_VAR".into(), "from-preview".into())],
             cols: 80,
             rows: 24,
         }
@@ -449,7 +449,7 @@ mod tests {
         let terms = Terminals::default();
         let id = terms
             .spawn(sh(
-                "printf 'ready %s\\n' \"$LOCUST_TEST_VAR\"; read line; echo \"got $line\"; exit 3",
+                "printf 'ready %s\\n' \"$MONTANA_TEST_VAR\"; read line; echo \"got $line\"; exit 3",
             ))
             .unwrap();
         let (text, _) = read_until(&terms, id, "ready");

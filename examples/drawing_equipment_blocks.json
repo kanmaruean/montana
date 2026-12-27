@@ -57,7 +57,7 @@
     { "id": "elevation_notes", "op": "drawing_notes", "inputs": { "points": [[7900.0, 0.0, 2610.0], [6500.0, 0.0, 1500.0]], "texts": ["TOP OF CABINET\n2610 mm ABOVE FLOOR", "FIXED SCREEN\n4000 x 2250 mm"], "text_at": [[9750.0, 0.0, 3150.0], [9750.0, 0.0, 1500.0]], "text_height_mm": 2.0, "elbow_angle_deg": 90.0, "arrow_mm": 4.0, "leader_color": 1, "leader_meets": "between" } },
     { "id": "elevation_title", "op": "title_symbol", "inputs": { "titles": ["FRONT WALL ELEVATION"], "numbers": ["2"], "sheets": ["AV-01"], "scales": ["1:50"] } },
 
-    { "id": "block", "op": "title_block", "inputs": { "project": "Riverside Hall", "title": "AV equipment", "number": "AV-01", "revision": "A", "drawn_by": "Locust" } },
+    { "id": "block", "op": "title_block", "inputs": { "project": "Riverside Hall", "title": "AV equipment", "number": "AV-01", "revision": "A", "drawn_by": "Montana" } },
     { "id": "both", "op": "merge_lists" },
     { "id": "sheet", "op": "drawing_sheet", "inputs": { "arrange": "column", "plot_scale": 50.0, "paper": "A2" } }
   ],

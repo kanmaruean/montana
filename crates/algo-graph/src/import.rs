@@ -1,7 +1,7 @@
 //! File import operators: meshes from OBJ and STL files, exact B-Rep solids from STEP files, the
 //! shapes of Revit families.
 //!
-//! A file reaches a node as the text of its `file` input: `locust eval --file NODE.file=part.step`
+//! A file reaches a node as the text of its `file` input: `montana eval --file NODE.file=part.step`
 //! (and `validate`, `render`, `optimize`, `preview`) puts it there for the run, the MCP tools take
 //! `files: {"NODE.file": "/path/part.step"}`, and the preview window has an Open file button.
 //! Binary files (most STL) travel as a `data:...;base64,` URL; text files as their text.
@@ -22,7 +22,7 @@ use crate::registry::{NodeMeta, NodeOp, ParamAccess, out_port, port};
 
 type Outputs = BTreeMap<String, DataTree<Value>>;
 
-const NO_FILE: &str = "no file given: pass one with `--file NODE.file=PATH` on the command line, the `files` argument of the MCP tools, or the Open file button on the node in `locust preview`";
+const NO_FILE: &str = "no file given: pass one with `--file NODE.file=PATH` on the command line, the `files` argument of the MCP tools, or the Open file button on the node in `montana preview`";
 
 const IS_IFC: &str = "this is an IFC file: use `import_ifc`";
 
@@ -127,7 +127,7 @@ impl NodeOp for ImportMeshNode {
         NodeMeta {
             op: "import_mesh".into(),
             category: "import".into(),
-            description: "Read a mesh file: Wavefront OBJ (vertices and faces; polygons are triangulated; split into parts at each `o` object and `g` group) or STL (binary or ASCII; corners at the same position are joined so the mesh is connected). Units are not stored in these files: coordinates are taken as millimetres, so set `scale` (1000 for a file in metres, 25.4 for inches). Give the file with `--file NODE.file=part.stl` on `locust eval`, `validate`, `render`, `optimize` or `preview`, the MCP `files` argument, or the Open file button in the preview; a binary file can also be given as a `data:;base64,` URL.".into(),
+            description: "Read a mesh file: Wavefront OBJ (vertices and faces; polygons are triangulated; split into parts at each `o` object and `g` group) or STL (binary or ASCII; corners at the same position are joined so the mesh is connected). Units are not stored in these files: coordinates are taken as millimetres, so set `scale` (1000 for a file in metres, 25.4 for inches). Give the file with `--file NODE.file=part.stl` on `montana eval`, `validate`, `render`, `optimize` or `preview`, the MCP `files` argument, or the Open file button in the preview; a binary file can also be given as a `data:;base64,` URL.".into(),
             inputs: vec![
                 port("file", ValueType::Text, ParamAccess::Item, Some(json!("")), "The file's contents: its text, or a `data:...;base64,` URL for a binary file (as `--file` gives it)"),
                 port("format", ValueType::Text, ParamAccess::Item, Some(json!("auto")), "`auto` (tell from the contents), `obj` or `stl`"),
@@ -241,7 +241,7 @@ impl NodeOp for ImportStepNode {
         NodeMeta {
             op: "import_step".into(),
             category: "import".into(),
-            description: "Read a STEP file (.step / .stp; AP203, AP214, AP242) as exact B-Rep solids, converted to millimetres from the file's unit, with parts placed where the file's assembly puts them. Planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact; circles and ellipses as exact rational curves. A solid that can't be rebuilt exactly (odd geometry, such as a surface that folds over itself) comes out in `meshes` instead, tessellated from the file's own surfaces; open surface bodies and faceted shells (FACETED_BREP, as Locust's own mesh STEP export writes) do too. `report` says what happened to each. Give the file with `--file NODE.file=part.step` on `locust eval`, `validate`, `render`, `optimize` or `preview`, the MCP `files` argument, or the Open file button in the preview.".into(),
+            description: "Read a STEP file (.step / .stp; AP203, AP214, AP242) as exact B-Rep solids, converted to millimetres from the file's unit, with parts placed where the file's assembly puts them. Planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact; circles and ellipses as exact rational curves. A solid that can't be rebuilt exactly (odd geometry, such as a surface that folds over itself) comes out in `meshes` instead, tessellated from the file's own surfaces; open surface bodies and faceted shells (FACETED_BREP, as Montana's own mesh STEP export writes) do too. `report` says what happened to each. Give the file with `--file NODE.file=part.step` on `montana eval`, `validate`, `render`, `optimize` or `preview`, the MCP `files` argument, or the Open file button in the preview.".into(),
             inputs: vec![
                 port("file", ValueType::Text, ParamAccess::Item, Some(json!("")), "The STEP file's text (as `--file` gives it)"),
                 port("scale", ValueType::Number, ParamAccess::Item, Some(json!(1.0)), "Multiplies every coordinate after the file's unit is converted to millimetres"),
@@ -302,7 +302,7 @@ impl NodeOp for ImportRevitNode {
         NodeMeta {
             op: "import_revit".into(),
             category: "import".into(),
-            description: "Read a Revit family (.rfa, saved by Revit 2015 to 2027) without Revit: the bodies of the product as coloured meshes in millimetres, in the family's own position, with its type and parameters. The shapes are the ones Revit saved for the type the file was last saved with; other types are listed by name only, as Revit builds their shapes when it needs them. The ceiling, wall or face block a hosted family is modelled on, hidden forms, and simplified forms for coarse views are left out. Curves come as straight pieces within 0.3 mm; there are no exact solids. Read `report`: a line that starts with INCOMPLETE or MISSING names a shape that could not be read (some free-form spline surfaces), and nothing is put in its place. Projects (.rvt) are not read. Give the file with `--file NODE.file=part.rfa` on `locust eval`, `validate`, `render`, `optimize` or `preview`, the MCP `files` argument, or the Open file button in the preview.".into(),
+            description: "Read a Revit family (.rfa, saved by Revit 2015 to 2027) without Revit: the bodies of the product as coloured meshes in millimetres, in the family's own position, with its type and parameters. The shapes are the ones Revit saved for the type the file was last saved with; other types are listed by name only, as Revit builds their shapes when it needs them. The ceiling, wall or face block a hosted family is modelled on, hidden forms, and simplified forms for coarse views are left out. Curves come as straight pieces within 0.3 mm; there are no exact solids. Read `report`: a line that starts with INCOMPLETE or MISSING names a shape that could not be read (some free-form spline surfaces), and nothing is put in its place. Projects (.rvt) are not read. Give the file with `--file NODE.file=part.rfa` on `montana eval`, `validate`, `render`, `optimize` or `preview`, the MCP `files` argument, or the Open file button in the preview.".into(),
             inputs: vec![
                 port("file", ValueType::Text, ParamAccess::Item, Some(json!("")), "The .rfa file as a `data:...;base64,` URL (as `--file` gives it)"),
                 port("leave_out", ValueType::Text, ParamAccess::Item, Some(json!("coverage, clearance")), "Bodies to leave out: words, with commas between, looked for in the name of a body's subcategory or material (the sound cone of a speaker, the free space around a unit). Empty keeps everything Revit shows"),
@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn import_step_round_trips_locust_solids_and_faceted_meshes() {
+    fn import_step_round_trips_montana_solids_and_faceted_meshes() {
         let a =
             Brep::box_centered(DVec3::new(0.0, 0.0, 5.0), DVec3::new(40.0, 30.0, 10.0)).unwrap();
         let b = Brep::cylinder(DVec3::new(0.0, 0.0, 4.0), 6.0, 20.0).unwrap();

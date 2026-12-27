@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Locust</string>
+	<string>Montana</string>
 	<key>CFBundleDisplayName</key>
-	<string>Locust</string>
+	<string>Montana</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.kanmaruean.locust</string>
+	<string>io.github.kanmaruean.montana</string>
 	<key>CFBundleExecutable</key>
-	<string>locust-app</string>
+	<string>montana-app</string>
 	<key>CFBundleIconFile</key>
-	<string>Locust</string>
+	<string>Montana</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<!-- bundle.sh puts the version of the crate here. -->
@@ -42,7 +42,7 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Locust graph</string>
+			<string>Montana graph</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<!-- Offered under Open With, never taking over JSON files. -->

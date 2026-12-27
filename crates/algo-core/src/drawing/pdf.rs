@@ -72,7 +72,7 @@ pub fn write_pdf<W: Write>(drawing: &Drawing, title: &str, w: &mut W) -> Result<
         &format!("<</Type/Catalog/Pages {tree} 0 R{outlines}/ViewerPreferences<</PrintScaling/None/PickTrayByPDFSize true/DisplayDocTitle true>>>>"),
     )?;
     // No date, so that the same drawing always gives the same file.
-    file.object(info, &format!("<</Title{}/Producer(Locust)>>", words(title)))?;
+    file.object(info, &format!("<</Title{}/Producer(Montana)>>", words(title)))?;
     file.finish(catalog, info)
 }
 

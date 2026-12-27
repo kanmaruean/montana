@@ -493,7 +493,7 @@ fn names_are_written_as_people_write_them() {
 }
 
 #[test]
-fn what_locust_writes_comes_back() {
+fn what_montana_writes_comes_back() {
     let steel = Material {
         name: "S355".into(),
         kind: MaterialKind::Steel,

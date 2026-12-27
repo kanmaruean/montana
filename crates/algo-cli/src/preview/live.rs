@@ -1,4 +1,4 @@
-//! Live updates for the preview window: graphs pushed by an AI through Locust's MCP server
+//! Live updates for the preview window: graphs pushed by an AI through Montana's MCP server
 //! (`preview_show_graph`, or `eval_graph` / `render_graph` while a preview is open) reach the
 //! page through a long poll, and the page reports the graph it shows, so the AI can read the
 //! user's unsaved edits (`preview_get_graph`).

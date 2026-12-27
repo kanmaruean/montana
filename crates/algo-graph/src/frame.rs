@@ -133,7 +133,7 @@ impl NodeOp for FrameAnalysisNode {
                 out_port("max_displacement_mm", ValueType::Number, "Largest displacement in mm, anywhere along the members"),
                 out_port("max_utilization", ValueType::Number, "Largest member utilization"),
                 out_port("max_moment_knm", ValueType::Number, "Largest resultant bending moment in kN·m"),
-                out_port("mass_kg", ValueType::Number, "Total member mass in kg (length x area x density), e.g. as an objective for `locust optimize`"),
+                out_port("mass_kg", ValueType::Number, "Total member mass in kg (length x area x density), e.g. as an objective for `montana optimize`"),
                 out_port("mesh", ValueType::Mesh, "Members as prisms coloured by utilization: blue 0, green 0.5, yellow 0.75, red 1, magenta above 1"),
                 out_port("governing_combination", ValueType::Text, "Per member: the combination with its largest utilization (`moment_diagram` shows the member under that one). Empty without `load_cases`"),
                 out_port("displacement_combination", ValueType::Text, "The combination with the largest displacement, which `deformed` shows. Empty without `load_cases`"),
@@ -544,7 +544,7 @@ impl NodeOp for FrameSectionNode {
         NodeMeta {
             op: "frame_section".into(),
             category: "structure".into(),
-            description: "Cross-section properties for `frame_analysis` (and `truss_analysis`) from a shape and its sizes in mm: `circle` (solid bar, diameter = `width_mm`), `tube` (outside diameter `width_mm`, wall `thickness_mm`), `rectangle` (`width_mm` along local y x `height_mm` along local z), `box` (rectangular hollow section with wall `thickness_mm`) or `i_beam` (flange width `width_mm`, depth `height_mm`, web `thickness_mm`, flanges `flange_mm`, sharp corners). Depth runs along local z, so `iy_mm4` / `wy_mm3` are the strong axis of a box or I-beam. Torsion constants: exact for circles and tubes, Roark's formula for rectangles, thin-walled formulas for boxes and I-beams. Item access: lists of sizes give lists of sections, ready to wire per curve, and sizes can be `locust optimize` genes.".into(),
+            description: "Cross-section properties for `frame_analysis` (and `truss_analysis`) from a shape and its sizes in mm: `circle` (solid bar, diameter = `width_mm`), `tube` (outside diameter `width_mm`, wall `thickness_mm`), `rectangle` (`width_mm` along local y x `height_mm` along local z), `box` (rectangular hollow section with wall `thickness_mm`) or `i_beam` (flange width `width_mm`, depth `height_mm`, web `thickness_mm`, flanges `flange_mm`, sharp corners). Depth runs along local z, so `iy_mm4` / `wy_mm3` are the strong axis of a box or I-beam. Torsion constants: exact for circles and tubes, Roark's formula for rectangles, thin-walled formulas for boxes and I-beams. Item access: lists of sizes give lists of sections, ready to wire per curve, and sizes can be `montana optimize` genes.".into(),
             inputs: vec![
                 port("shape", ValueType::Text, ParamAccess::Item, Some(json!("tube")), "circle, tube, rectangle, box or i_beam"),
                 port("width_mm", ValueType::Number, ParamAccess::Item, Some(json!(60.3)), "Diameter (circle, tube) or width along local y (rectangle, box, I-beam flange) in mm"),
@@ -561,7 +561,7 @@ impl NodeOp for FrameSectionNode {
                 out_port("wy_mm3", ValueType::Number, "Elastic section modulus about local y in mm³"),
                 out_port("wz_mm3", ValueType::Number, "Elastic section modulus about local z in mm³"),
                 out_port("mass_kg_m", ValueType::Number, "Mass per metre in kg/m"),
-                out_port("wall_ratio", ValueType::Number, "How slender the walls are, for a local buckling limit: D/t for a tube, largest side / t for a box, the larger of web depth / web thickness and flange outstand / flange thickness for an I-beam, 0 for solid sections. E.g. keep D/t <= 50 and box b/t <= 35 with a `locust optimize` constraint"),
+                out_port("wall_ratio", ValueType::Number, "How slender the walls are, for a local buckling limit: D/t for a tube, largest side / t for a box, the larger of web depth / web thickness and flange outstand / flange thickness for an I-beam, 0 for solid sections. E.g. keep D/t <= 50 and box b/t <= 35 with a `montana optimize` constraint"),
                 out_port("section", ValueType::Text, "The shape and its sizes as text, e.g. `i_beam 120x240x6.2x9.8`, for `building_frame`"),
             ],
         }

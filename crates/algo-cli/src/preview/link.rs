@@ -1,11 +1,11 @@
-//! How Locust's MCP server finds an open preview window and talks to it.
+//! How Montana's MCP server finds an open preview window and talks to it.
 //!
-//! A running `locust preview` is reachable by its loopback address and a random access token.
-//! Programs started in the preview's own terminal get both as `LOCUST_PREVIEW_URL` and
-//! `LOCUST_PREVIEW_TOKEN`. Because some AI tools start MCP servers with only a few environment
+//! A running `montana preview` is reachable by its loopback address and a random access token.
+//! Programs started in the preview's own terminal get both as `MONTANA_PREVIEW_URL` and
+//! `MONTANA_PREVIEW_TOKEN`. Because some AI tools start MCP servers with only a few environment
 //! variables, the preview also writes them to a session file only this user can read, in
-//! `~/.locust/previews/`; with no variables set, the MCP server uses the newest preview there
-//! that answers. `LOCUST_PREVIEW=off` turns the link off.
+//! `~/.montana/previews/`; with no variables set, the MCP server uses the newest preview there
+//! that answers. `MONTANA_PREVIEW=off` turns the link off.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -16,11 +16,11 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const ENV_URL: &str = "LOCUST_PREVIEW_URL";
-pub const ENV_TOKEN: &str = "LOCUST_PREVIEW_TOKEN";
-pub const ENV_SWITCH: &str = "LOCUST_PREVIEW";
+pub const ENV_URL: &str = "MONTANA_PREVIEW_URL";
+pub const ENV_TOKEN: &str = "MONTANA_PREVIEW_TOKEN";
+pub const ENV_SWITCH: &str = "MONTANA_PREVIEW";
 /// The header that carries the access token.
-pub const TOKEN_HEADER: &str = "x-locust-token";
+pub const TOKEN_HEADER: &str = "x-montana-token";
 
 /// What a session file holds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,12 +31,12 @@ pub struct SessionInfo {
     pub pid: u32,
 }
 
-/// The folder for session files: `~/.locust/previews`.
+/// The folder for session files: `~/.montana/previews`.
 pub fn sessions_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".locust").join("previews"))
+    Some(PathBuf::from(home).join(".montana").join("previews"))
 }
 
 /// A session file written for as long as a preview runs.

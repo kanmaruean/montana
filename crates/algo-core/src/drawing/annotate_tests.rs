@@ -422,7 +422,7 @@ fn dxf_dimensions_are_complete() {
     // Every style named is defined.
     let styles: Vec<&str> = pairs.windows(2).filter(|w| w[0] == ("100", "AcDbDimStyleTableRecord")).map(|w| w[1].1).collect();
     assert_eq!(styles.len(), 3, "{styles:?}");
-    assert!(pairs.iter().filter(|p| p.0 == "3" && p.1.starts_with("LOCUST")).all(|p| styles.contains(&p.1)));
+    assert!(pairs.iter().filter(|p| p.0 == "3" && p.1.starts_with("MONTANA")).all(|p| styles.contains(&p.1)));
     assert!(text.contains("100% \\{S275\\}\\P5%%d %%p 1%%d"));
     assert!(text.contains("2x <>"));
     // Handles stay unique, and below the next free one.

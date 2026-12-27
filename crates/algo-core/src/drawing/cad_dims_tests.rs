@@ -190,7 +190,7 @@ fn colours_weights_and_ticks_show_in_flat_drawings() {
 }
 
 #[test]
-fn styles_locust_cannot_draw_say_what_to_change() {
+fn styles_montana_cannot_draw_say_what_to_change() {
     for (code, value, says) in [(277, 4.0, "set its unit format to Decimal"), (71, 1.0, "tolerance method to None"), (170, 1.0, "turn off its alternate units"), (140, -1.0, "impossible sizes")] {
         let e = DimStyle::from_cad(&office(&[(code, value)]), false).unwrap_err().to_string();
         assert!(e.contains(says) && e.contains("HERON 1-60"), "{e}");

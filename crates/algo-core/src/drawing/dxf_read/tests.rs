@@ -740,9 +740,9 @@ fn damaged_files_never_stop_the_reader() {
     }
 }
 
-/// Everything Locust can put on a drawing comes back the same from its own files.
+/// Everything Montana can put on a drawing comes back the same from its own files.
 #[test]
-fn locusts_own_files_come_back_the_same() {
+fn montanas_own_files_come_back_the_same() {
     let v = DVec2::new;
     let mut lamp = Drawing { plot_scale: 10.0, ..Drawing::default() };
     let (zero, body) = (lamp.layer(Layer::new("0", 7, Linetype::Continuous, 25)), lamp.layer(Layer::new("BODY", 1, Linetype::Continuous, 25)));
@@ -875,7 +875,7 @@ fn references_inside_a_file_stay_references() {
     assert_eq!(link, &Link { path: link.path.clone(), overlay: true, ..Link::default() });
 }
 
-/// Dashes of a plan are as long as the sheet says that shows it, and like Locust's own where none does.
+/// Dashes of a plan are as long as the sheet says that shows it, and like Montana's own where none does.
 #[test]
 fn dashes_of_a_plan_go_by_the_sheet_that_shows_it() {
     let line = |name: &str, dashes: &[f64]| {
@@ -945,7 +945,7 @@ fn dashes_of_a_plan_go_by_the_sheet_that_shows_it() {
     let dark = |x: usize| (row - 3..row + 3).any(|y| rgb[3 * (y * 3360 + x) + 1] < 200);
     let starts = (1201..1999).filter(|x| dark(*x) && !dark(x - 1)).count();
     assert!((19..=21).contains(&starts), "{starts} dashes in 100 mm");
-    // Without a word on it they repeat as often as Locust's own kinds.
+    // Without a word on it they repeat as often as Montana's own kinds.
     let [grid, fine] = dashes(&on(None));
     let long = |l: Linetype| l.pattern().iter().map(|p| p.abs()).sum::<f64>();
     let same = |a: &[f64], l: Linetype| (a.iter().sum::<f64>() - long(l)).abs() < 1e-9;

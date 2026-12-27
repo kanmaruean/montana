@@ -74,7 +74,7 @@ fn report(sheet: &DxfSheet) -> String {
         };
         *kinds.entry(kind).or_insert(0) += 1;
     }
-    // The edge of the paper is Locust's.
+    // The edge of the paper is Montana's.
     if let Some(n) = kinds.get_mut("lines and curves") {
         *n -= 1;
     }
@@ -96,7 +96,7 @@ fn report(sheet: &DxfSheet) -> String {
         let missing: Vec<&str> = pictures.iter().filter(|p| p.is_missing()).map(|p| p.path.as_str()).collect();
         if !missing.is_empty() {
             lines.push(format!(
-                "pictures named by the file but not given, so Locust shows nothing there: {}. The DXF names them all the same; wire `drawing_image` nodes with these files to `pictures` to see them",
+                "pictures named by the file but not given, so Montana shows nothing there: {}. The DXF names them all the same; wire `drawing_image` nodes with these files to `pictures` to see them",
                 missing.join(", ")
             ));
         }
@@ -143,7 +143,7 @@ impl NodeOp for DxfSheetNode {
                 optional_port("skip_blocks", ValueType::Text, ParamAccess::List, "Leave out these blocks, such as the symbols of that one sheet; `*` stands for any letters. `report` names all there are"),
                 optional_port("skip_layers", ValueType::Text, ParamAccess::List, "Leave out what lies on these layers, in blocks too; `*` stands for any letters"),
                 optional_port("clear", ValueType::Point, ParamAccess::List, "Parts of the paper to empty, each given by two opposite corners in mm from its lower left corner: what lies wholly inside is left out. Pictures stay, as watermarks do. Of a block that is only partly inside, such as a title block, the texts and attributes that lie wholly inside are left out and its lines stay: a row of its revision table is emptied that way"),
-                optional_port("pictures", ValueType::Drawing, ParamAccess::List, "The picture files the sheet shows, each from a `drawing_image` node: found by their file names, they take the place, size and path the DXF gives them. Without them the DXF still names its pictures, but Locust doesn't show them"),
+                optional_port("pictures", ValueType::Drawing, ParamAccess::List, "The picture files the sheet shows, each from a `drawing_image` node: found by their file names, they take the place, size and path the DXF gives them. Without them the DXF still names its pictures, but Montana doesn't show them"),
             ],
             outputs: vec![
                 out_port("drawing", ValueType::Drawing, "What lies on the paper, for `sheet` of `drawing_layout`"),

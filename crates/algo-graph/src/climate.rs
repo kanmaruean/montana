@@ -305,7 +305,7 @@ impl NodeOp for WeatherDataNode {
         NodeMeta {
             op: "weather_data".into(),
             category: "climate".into(),
-            description: "Read EPW weather text (the contents of an EnergyPlus .epw file, or `weather_clear_sky.weather`) and output the site and its hourly data. Hourly lists have 8760 values, one per hour of a non-leap year starting 1 January 00:00-01:00 (leap-year files drop 29 February). Values the file marks missing are filled from the previous hour (radiation: 0) and counted. Pass a file in with `--text NODE.PORT=site.epw` on `locust eval`, `validate`, `render` or `optimize`, or put its text in the input.".into(),
+            description: "Read EPW weather text (the contents of an EnergyPlus .epw file, or `weather_clear_sky.weather`) and output the site and its hourly data. Hourly lists have 8760 values, one per hour of a non-leap year starting 1 January 00:00-01:00 (leap-year files drop 29 February). Values the file marks missing are filled from the previous hour (radiation: 0) and counted. Pass a file in with `--text NODE.PORT=site.epw` on `montana eval`, `validate`, `render` or `optimize`, or put its text in the input.".into(),
             inputs: vec![port("weather", ValueType::Text, ParamAccess::Item, None, "EPW text")],
             outputs: vec![
                 out_port("weather", ValueType::Text, "The same weather, checked, to wire on"),
@@ -525,7 +525,7 @@ impl NodeOp for SolarRadiationNode {
         NodeMeta {
             op: "solar_radiation".into(),
             category: "climate".into(),
-            description: "Incident radiation: the sunlight energy that falls on each face over an analysis period, in kWh/m², with shadows from the analysed meshes and context. The weather's hourly direct and diffuse radiation are gathered onto sky patches (a cumulative sky); each face receives the patches it faces and can see. The direct part keeps each hour's exact sun direction; the diffuse sky is uniform (isotropic), which slightly understates radiation near the sun's path. Use it for facade and roof studies, PV placement, or as an objective for `locust optimize`.".into(),
+            description: "Incident radiation: the sunlight energy that falls on each face over an analysis period, in kWh/m², with shadows from the analysed meshes and context. The weather's hourly direct and diffuse radiation are gathered onto sky patches (a cumulative sky); each face receives the patches it faces and can see. The direct part keeps each hour's exact sun direction; the diffuse sky is uniform (isotropic), which slightly understates radiation near the sun's path. Use it for facade and roof studies, PV placement, or as an objective for `montana optimize`.".into(),
             inputs: surface_ports(extra),
             outputs: {
                 let mut o = result_outputs("radiation_kwh_m2", "Incident radiation per face over the period, kWh/m², faces of all meshes in order");
@@ -644,7 +644,7 @@ impl NodeOp for EnergyBalanceNode {
             outputs: vec![
                 out_port("heating_kwh", ValueType::Number, "Annual heating load, kWh"),
                 out_port("cooling_kwh", ValueType::Number, "Annual cooling load (heat removed), kWh"),
-                out_port("eui_kwh_m2", ValueType::Number, "(heating + cooling) per m² floor area, kWh/m² per year; e.g. an objective for `locust optimize`"),
+                out_port("eui_kwh_m2", ValueType::Number, "(heating + cooling) per m² floor area, kWh/m² per year; e.g. an objective for `montana optimize`"),
                 out_port("monthly_heating_kwh", ValueType::Number, "Heating load per month, January first (12 values)"),
                 out_port("monthly_cooling_kwh", ValueType::Number, "Cooling load per month, January first (12 values)"),
                 out_port("peak_heating_kw", ValueType::Number, "Largest hourly heating load, kW"),
