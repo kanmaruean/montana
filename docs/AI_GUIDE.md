@@ -123,7 +123,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 - Solids stretched unevenly by `scale_brep` (a ball into an egg, say) stay exact in STEP: round faces are written as rational B-spline surfaces.
 - Every STEP export reports `step_mode` and `step_faces` (the number of faces written).
 - If the graph outputs both `brep` solids and `mesh` values → STEP export stops with an error (an exact STEP file can hold only the solids). Export the solids alone to STEP, or everything to `.glb`/`.stl`/`.obj`.
-- For `render` or `.glb`/`.stl`/`.obj` on B-Rep graphs, solids are automatically tessellated.
+- For `render` or `.glb`/`.stl`/`.obj` on B-Rep graphs, solids are automatically tessellated. Chords are at most 0.02 units off the surface, or 0.000002 of the size of a solid more than 10,000 units across; `brep_to_mesh` takes any other `tolerance`.
 
 **Far from the origin** (site or survey coordinates): `.glb` writes positions relative to the model's center and keeps the offset in the node's translation, so detail survives. `.stl` stores plain 32-bit coordinates, so it stops with an error when the rounding there would distort the model; use `.glb`, `.obj` or `.step` instead, or move the model nearer the origin. The `montana preview` window also draws such a model relative to its own center, with the grid on world coordinates around it.
 

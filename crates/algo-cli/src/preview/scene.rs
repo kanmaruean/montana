@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use algo_core::{Brep, DataTree, Value};
-use algo_graph::eval::DEFAULT_BREP_TESSELLATION_TOL;
+use algo_graph::eval::default_tolerance;
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 use serde_json::{Value as JsonValue, json};
@@ -76,7 +76,7 @@ impl Serialize for Positions {
 /// How finely solids are tessellated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Detail {
-    /// [`DEFAULT_BREP_TESSELLATION_TOL`], as everywhere else.
+    /// [`default_tolerance`], as everywhere else.
     Full,
     /// Coarser, for quick redraws while a slider is dragged: [`DRAFT_RELATIVE_TOL`] of each
     /// solid's size, never finer than `Full`.
@@ -89,9 +89,9 @@ pub const DRAFT_RELATIVE_TOL: f64 = 4e-3;
 impl Detail {
     pub fn tolerance(self, brep: &Brep) -> f64 {
         match self {
-            Detail::Full => DEFAULT_BREP_TESSELLATION_TOL,
+            Detail::Full => default_tolerance(brep),
             Detail::Draft => {
-                (brep.vertex_diagonal() * DRAFT_RELATIVE_TOL).max(DEFAULT_BREP_TESSELLATION_TOL)
+                (brep.vertex_diagonal() * DRAFT_RELATIVE_TOL).max(default_tolerance(brep))
             }
         }
     }
@@ -662,6 +662,7 @@ pub fn encode_binary(mut meta: JsonValue, layers: &[Layer], have: &BTreeSet<Stri
 mod tests {
     use super::*;
     use algo_core::{Mesh, Polyline};
+    use algo_graph::eval::DEFAULT_BREP_TESSELLATION_TOL;
     use glam::DVec3;
 
     #[test]
@@ -833,6 +834,10 @@ mod tests {
         let small = Brep::box_centered(DVec3::ZERO, DVec3::splat(0.5)).unwrap();
         let big = Brep::box_centered(DVec3::ZERO, DVec3::splat(500.0)).unwrap();
         assert_eq!(Detail::Full.tolerance(&big), DEFAULT_BREP_TESSELLATION_TOL);
+        // A solid 100 m across, in mm.
+        let huge = Brep::box_centered(DVec3::ZERO, DVec3::new(1e5, 1.0, 1.0)).unwrap();
+        assert!((Detail::Full.tolerance(&huge) - 0.2).abs() < 1e-6);
+        assert!(Detail::Draft.tolerance(&huge) > Detail::Full.tolerance(&huge));
         assert_eq!(
             Detail::Draft.tolerance(&small),
             DEFAULT_BREP_TESSELLATION_TOL

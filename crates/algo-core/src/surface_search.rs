@@ -191,8 +191,36 @@ fn nearest_on_revolved(
     let turned_back = origin + axis * axis.dot(point - origin) + out * arm.magnitude();
     let along = hint
         .and_then(|(t, _)| profile.search_nearest_parameter(turned_back, t, trials))
-        .or_else(|| profile.search_nearest_parameter(turned_back, None, trials))?;
+        .or_else(|| profile.search_nearest_parameter(turned_back, None, trials))
+        .or_else(|| nearest_on_curve(profile, turned_back))?;
     (along.is_finite() && angle.is_finite()).then_some((along, angle))
+}
+
+/// The place of the point of a curve nearest to `point`. truck's search ends when what is left is
+/// less than a fixed 1e-6, which rounding alone comes to on a curve 100,000 units long; this one
+/// ends when its steps no longer lead anywhere.
+fn nearest_on_curve(curve: &Curve, point: Point3) -> Option<f64> {
+    const SAMPLES: usize = 32;
+    let (t0, t1) = curve.range_tuple();
+    let off = |t: f64| curve.subs(t).distance2(point);
+    let mut t = (0..=SAMPLES)
+        .map(|k| t0 + (t1 - t0) * (k as f64 / SAMPLES as f64))
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+    for _ in 0..50 {
+        let (gap, along) = (curve.subs(t) - point, curve.der(t));
+        let slope = along.magnitude2() + gap.dot(curve.der2(t));
+        let slope = if slope > 0.0 {
+            slope
+        } else {
+            along.magnitude2()
+        };
+        let next = (t - gap.dot(along) / slope).clamp(t0, t1);
+        if !next.is_finite() || (next - t).abs() <= 1e-15 * (t1 - t0) || off(next) >= off(t) {
+            break;
+        }
+        t = next;
+    }
+    Some(t)
 }
 
 /// What it takes to search a spline surface.
@@ -796,6 +824,25 @@ mod tests {
                 );
                 assert!(stats.surface_area < 1.05 * props.area, "{tol}: {stats:?}");
             }
+        }
+    }
+
+    #[test]
+    fn solids_as_big_as_allowed_are_meshed_and_measured_whole() {
+        for radius in [1e5, 4.9e5] {
+            let ball = Brep::sphere(DVec3::ZERO, radius).unwrap();
+            let props = crate::finish::measure(&ball, None).unwrap();
+            let volume = 4.0 / 3.0 * std::f64::consts::PI * radius.powi(3);
+            assert!(
+                (props.volume / volume - 1.0).abs() < 1e-6,
+                "{radius}: {props:?}"
+            );
+            let stats = ball.to_mesh(1e-3 * radius).unwrap().stats();
+            assert!(stats.is_watertight, "{radius}: {stats:?}");
+            assert!(
+                (stats.surface_area / props.area - 1.0).abs() < 2e-3,
+                "{radius}: {stats:?}"
+            );
         }
     }
 
