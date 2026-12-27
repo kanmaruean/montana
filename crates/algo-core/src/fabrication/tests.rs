@@ -67,6 +67,53 @@ fn packed_parts_keep_their_distance() {
     }
 }
 
+/// Whether a line along a side of one of two convex outlines keeps them apart. `distance` alone
+/// doesn't see two outlines that cross without a corner of one inside the other.
+fn side_by_side(a: &[DVec2], b: &[DVec2]) -> bool {
+    let beyond = |a: &[DVec2], b: &[DVec2]| {
+        (0..a.len()).any(|i| {
+            let side = (a[(i + 1) % a.len()] - a[i]).normalize();
+            b.iter().all(|&p| side.perp_dot(p - a[i]) < 1e-5)
+        })
+    };
+    beyond(a, b) || beyond(b, a)
+}
+
+/// Long shapes with more corners than parts are packed by: most of the lines around them touch
+/// the same few corners.
+#[test]
+fn long_round_parts_keep_their_distance() {
+    let mut rng = Rng::new(7);
+    for (n, turning) in [(12, Turning::Free), (14, Turning::Quarter), (14, Turning::Grain), (101, Turning::Free)] {
+        let outlines: Vec<Vec<DVec2>> = (0..n)
+            .map(|k| {
+                let size = DVec2::new(40.0 + 280.0 * rng.next_f64(), 3.0 + 37.0 * rng.next_f64());
+                let turn = DVec2::from_angle(6.0 * rng.next_f64());
+                // Every third part is a triangle, to fill the room between.
+                let corners = if k % 3 == 2 { 3 } else { 25 + k % 30 };
+                (0..corners)
+                    .map(|i| turn.rotate(DVec2::from_angle(i as f64 / corners as f64 * std::f64::consts::TAU) * size))
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<&[DVec2]> = outlines.iter().map(Vec::as_slice).collect();
+        for spacing in [0.0, 5.0] {
+            let places = pack(&refs, &Stock { size: DVec2::new(2400.0, 1200.0), spacing }, turning);
+            let put: Vec<(usize, Vec<DVec2>)> = outlines
+                .iter()
+                .zip(places.into_iter().map(Option::unwrap))
+                .map(|(o, at)| (at.sheet, o.iter().map(|&p| at.put(p)).collect()))
+                .collect();
+            for (i, (sheet, a)) in put.iter().enumerate() {
+                for (j, (other, b)) in put.iter().enumerate().take(i) {
+                    let apart = || side_by_side(a, b) && distance(a, b) > spacing - 1e-5;
+                    assert!(sheet != other || apart(), "{turning:?}, {spacing} mm between: {i} and {j}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn rectangles_and_triangles_fill_a_sheet() {
     // Eight 500 x 500 squares with 10 mm between fit a 2030 x 1010 sheet exactly.
