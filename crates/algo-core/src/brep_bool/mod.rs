@@ -233,49 +233,48 @@ const PROBE_DIRS: [(f64, f64, f64); 3] = [
     (0.3819660112501051, -0.5257311121191336, 0.7611164839451234),
 ];
 
-fn best_interior_probe_point(comp: &Shell<Point3, Curve, Surface>, tol: f64) -> Option<Point3> {
-    let probe_tol = tol.max(1e-3);
-    let find_best_tri =
-        |meshed: &Shell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>| -> Option<(f64, Point3)> {
-        let mut best: Option<(f64, Point3)> = None;
+/// How close to `tol` a component is meshed to find points on it.
+fn probe_tolerance(tol: f64) -> f64 {
+    tol.max(1e-3)
+}
+
+/// Points on a component to try it at: the middles of its triangles, the largest first. Without
+/// any triangle, the middle of a face's corners.
+fn interior_probe_points(comp: &Shell<Point3, Curve, Surface>, tol: f64) -> Vec<Point3> {
+    let probe_tol = probe_tolerance(tol);
+    let middles = |meshed: &Shell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>| {
+        let mut found: Vec<(f64, Point3)> = Vec::new();
         for f in meshed.face_iter() {
             let Some(poly) = f.surface() else {
                 continue;
             };
-            let pos = poly.positions();
-            for face in poly.face_iter() {
-                for i in 2..face.len() {
-                    let (Some(&a), Some(&b), Some(&c)) = (
-                        pos.get(face[0].pos),
-                        pos.get(face[i - 1].pos),
-                        pos.get(face[i].pos),
-                    ) else {
-                        continue;
-                    };
-                    let area2 = (b - a).cross(c - a).magnitude2();
-                    if area2.is_finite() && best.is_none_or(|(b_area, _)| area2 > b_area) {
-                        let centroid = Point3::new(
-                            (a.x + b.x + c.x) / 3.0,
-                            (a.y + b.y + c.y) / 3.0,
-                            (a.z + b.z + c.z) / 3.0,
-                        );
-                        best = Some((area2, centroid));
-                    }
+            for [a, b, c] in triangles(&poly) {
+                let area2 = (b - a).cross(c - a).magnitude2();
+                if area2.is_finite() {
+                    let middle = Point3::new(
+                        (a.x + b.x + c.x) / 3.0,
+                        (a.y + b.y + c.y) / 3.0,
+                        (a.z + b.z + c.z) / 3.0,
+                    );
+                    found.push((area2, middle));
                 }
             }
         }
-        best
+        found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        found.into_iter().map(|(_, middle)| middle).collect::<Vec<_>>()
     };
 
     // A face narrower than the probe tolerance could mesh as the rest of its surface, and the
     // sample point then lie nowhere near it.
     let meshed = mesh_by_truck(comp, probe_tol);
     crate::thin_face::mesh_thin_faces(comp, &meshed, probe_tol);
-    if let Some((_, pt)) = find_best_tri(&meshed) {
-        return Some(pt);
+    let points = middles(&meshed);
+    if !points.is_empty() {
+        return points;
     }
-    if let Some((_, pt)) = find_best_tri(&comp.robust_triangulation(probe_tol)) {
-        return Some(pt);
+    let points = middles(&comp.robust_triangulation(probe_tol));
+    if !points.is_empty() {
+        return points;
     }
 
     for face in comp.face_iter() {
@@ -286,14 +285,74 @@ fn best_interior_probe_point(comp: &Shell<Point3, Curve, Surface>, tol: f64) -> 
             n += 1;
         }
         if n > 0 {
-            return Some(Point3::new(
+            return vec![Point3::new(
                 sum.x / n as f64,
                 sum.y / n as f64,
                 sum.z / n as f64,
-            ));
+            )];
         }
     }
-    None
+    Vec::new()
+}
+
+fn best_interior_probe_point(comp: &Shell<Point3, Curve, Surface>, tol: f64) -> Option<Point3> {
+    interior_probe_points(comp, tol).into_iter().next()
+}
+
+/// The triangles of a mesh, larger faces cut into fans.
+fn triangles(mesh: &PolygonMesh) -> impl Iterator<Item = [Point3; 3]> + '_ {
+    let pos = mesh.positions();
+    mesh.face_iter().flat_map(move |face| {
+        (2..face.len()).filter_map(move |i| {
+            Some([
+                *pos.get(face[0].pos)?,
+                *pos.get(face[i - 1].pos)?,
+                *pos.get(face[i].pos)?,
+            ])
+        })
+    })
+}
+
+/// How far a point is from a surface given as triangles, or nothing when that is `floor` or less.
+fn distance_over(pt: Point3, surface: &[[glam::DVec3; 3]], floor: f64) -> Option<f64> {
+    let pt = glam::DVec3::new(pt.x, pt.y, pt.z);
+    let mut nearest = f64::INFINITY;
+    for &triangle in surface {
+        let [a, b, c] = triangle;
+        let outside = (a.min(b).min(c) - pt).max(pt - a.max(b).max(c)).max(glam::DVec3::ZERO);
+        if outside.length_squared() >= nearest * nearest {
+            continue;
+        }
+        nearest = nearest.min(crate::collision::distance_to_triangle(pt, triangle));
+        if nearest <= floor {
+            return None;
+        }
+    }
+    Some(nearest)
+}
+
+/// The first of `points` that is clear of the other solid's surface by more than `margin`, or
+/// the one farthest from it. Where two solids touch, as a ball does the rod of its radius around
+/// it, their meshes run in and out of each other, and a point there can look inside or outside.
+fn clear_of_surface(
+    points: &[Point3],
+    other_meshes: &[(PolygonMesh, bool)],
+    margin: f64,
+) -> Option<Point3> {
+    let glam = |p: Point3| glam::DVec3::new(p.x, p.y, p.z);
+    let surface: Vec<[glam::DVec3; 3]> =
+        other_meshes.iter().flat_map(|(mesh, _)| triangles(mesh)).map(|t| t.map(glam)).collect();
+    let mut best = None;
+    let mut farthest = -1.0;
+    for &pt in points {
+        if let Some(distance) = distance_over(pt, &surface, farthest) {
+            (best, farthest) = (Some(pt), distance);
+            if distance > margin {
+                break;
+            }
+        }
+    }
+    best
 }
 
 fn is_point_inside_mesh(pt: Point3, other_meshes: &[(PolygonMesh, bool)]) -> bool {
@@ -319,7 +378,10 @@ fn is_component_inside_mesh(
     other_meshes: &[(PolygonMesh, bool)],
     tol: f64,
 ) -> Result<bool> {
-    let pt = best_interior_probe_point(comp, tol).ok_or_else(|| {
+    let points = interior_probe_points(comp, tol);
+    // Twice as far as the two meshes can be off together.
+    let margin = 2.0 * (probe_tolerance(tol) + tol);
+    let pt = clear_of_surface(&points, other_meshes, margin).ok_or_else(|| {
         CoreError::InvalidParameter(
             "brep boolean failed in classification: unknown component has no sample point".into(),
         )
@@ -1221,6 +1283,47 @@ mod tests {
 
     fn ball(x: f64) -> Brep {
         Brep::sphere(DVec3::new(x, 0.0, 2.0), 0.2).unwrap()
+    }
+
+    #[test]
+    fn a_ball_in_a_rod_of_its_radius_is_inside_it() {
+        // The ball touches the rod's side all round. The largest triangle of the rod's mesh has
+        // its middle halfway up, so a ball there passed for one that holds the rod.
+        let pi = std::f64::consts::PI;
+        for (radius, height, up, share, turn) in [
+            (1.0, 4.0, 0.0, 1.0, 0.0),
+            (1.0, 4.0, 0.0, 1.0, 17.0),
+            (1.0, 3.0, 0.0, 1.0, 0.0),
+            (1.0, 6.0, 0.01, 1.0, 0.0),
+            (1.0, 5.0, 0.5, 1.0, 0.0),
+            (25.0, 100.0, 0.0, 1.0, 0.0),
+            (0.05, 0.2, 0.0, 1.0, 0.0),
+            // Nearly touching: 0.001 of room all round.
+            (1.0, 4.0, 0.0, 0.999, 0.0),
+        ] {
+            let case = format!("radius {radius}, height {height}, {up} up, ball {share}, turned {turn}");
+            let rod = Brep::cylinder(DVec3::Z * (-0.5 * height), radius, height).unwrap();
+            let rod = rod.rotate_axis(DVec3::ZERO, DVec3::Z, turn).unwrap();
+            let ball = Brep::sphere(DVec3::Z * up, radius * share).unwrap();
+            let volume = |b: Result<Brep>| {
+                let brep = b.unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert!(brep.to_mesh_auto().unwrap().stats().is_watertight, "{case}");
+                crate::finish::measure(&brep, None).unwrap().volume
+            };
+            let whole = pi * radius * radius * height;
+            let inside = 4.0 / 3.0 * pi * (radius * share).powi(3);
+            for (got, want) in [
+                (volume(rod.union(&ball, 0.01)), whole),
+                (volume(ball.union(&rod, 0.01)), whole),
+                (volume(rod.intersection(&ball, 0.01)), inside),
+                (volume(ball.intersection(&rod, 0.01)), inside),
+                (volume(rod.difference(&ball, 0.01)), whole - inside),
+            ] {
+                assert!((got - want).abs() < 1e-6 * want, "{case}: {got}, want {want}");
+            }
+            let nothing = ball.difference(&rod, 0.01).unwrap_err().to_string();
+            assert!(nothing.contains("completely contained"), "{case}: {nothing}");
+        }
     }
 
     #[test]

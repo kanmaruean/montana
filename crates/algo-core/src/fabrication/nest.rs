@@ -139,6 +139,16 @@ pub(super) fn convex_hull(points: &[DVec2]) -> Vec<DVec2> {
     hull
 }
 
+/// A convex outline without sides shorter than [`EPS`]. Rounding decides which way such a side
+/// points, and one that points the wrong way hides the whole part from [`NoFit::holds`].
+fn without_tiny_sides(mut hull: Vec<DVec2>) -> Vec<DVec2> {
+    hull.dedup_by(|b, a| a.distance(*b) < EPS);
+    while hull.len() > 1 && hull[0].distance(hull[hull.len() - 1]) < EPS {
+        hull.pop();
+    }
+    hull
+}
+
 /// A convex outline of a few corners around a hull: the hull itself, or, round ones, straight
 /// lines touching it all round.
 fn few_corners(hull: Vec<DVec2>) -> Vec<DVec2> {
@@ -151,7 +161,8 @@ fn few_corners(hull: Vec<DVec2>) -> Vec<DVec2> {
         .collect();
     let meet = |(n, d): (DVec2, f64), (m, e): (DVec2, f64)| DVec2::new(d * m.y - e * n.y, e * n.x - d * m.x) / n.perp_dot(m);
     let around: Vec<DVec2> = (0..ROUND_CORNERS).map(|k| meet(lines[k], lines[(k + 1) % ROUND_CORNERS])).collect();
-    convex_hull(&around)
+    // Lines that touch the hull at the same corner meet there, give or take the rounding.
+    without_tiny_sides(convex_hull(&around))
 }
 
 /// The smallest rectangle around a convex outline, one side along a side of the outline: its
@@ -423,7 +434,7 @@ fn round(r: f64, sides: usize) -> Vec<DVec2> {
 /// Pack parts, given by their outlines, on as few sheets as it finds. A part that fits no empty
 /// sheet gets no place.
 pub(super) fn pack(outlines: &[&[DVec2]], stock: &Stock, turning: Turning) -> Vec<Option<Place>> {
-    let hulls: Vec<Vec<DVec2>> = outlines.iter().map(|o| few_corners(convex_hull(o))).collect();
+    let hulls: Vec<Vec<DVec2>> = outlines.iter().map(|o| few_corners(without_tiny_sides(convex_hull(o)))).collect();
     let effort = Effort::of(hulls.len());
     let ways: Vec<Vec<Turned>> = hulls.iter().map(|h| turned_ways(h, turning, effort.sides)).collect();
     let fits = |w: &Turned| w.size.x <= stock.size.x + EPS && w.size.y <= stock.size.y + EPS;
