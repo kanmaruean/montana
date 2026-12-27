@@ -1132,6 +1132,15 @@ fn mesh_faces_apart(solid: &Solid, tolerance: f64) -> Option<Vec<MeshedShell>> {
     Some(meshed)
 }
 
+/// What a solid's mesh is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MeshUse {
+    /// The mesh is all that counts, and it may take what it needs to close.
+    Alone,
+    /// Each triangle has to keep to its face, and each edge to its points.
+    WithFaces,
+}
+
 /// A solid's faces meshed one by one and welded into one mesh.
 struct WeldedFaces {
     meshed: Vec<MeshedShell>,
@@ -1148,28 +1157,28 @@ struct WeldedFaces {
 impl WeldedFaces {
     /// The mesh of `solid` at a tolerance, with edges that came out as one line, or across each
     /// other, parted where that closes it.
-    fn at(solid: &Solid, tolerance: f64) -> Result<Self> {
-        let first = Self::weld(solid, mesh_faces_closely(solid, tolerance))?;
+    fn at(solid: &Solid, tolerance: f64, mesh_use: MeshUse) -> Result<Self> {
+        let first = Self::weld(solid, mesh_faces_closely(solid, tolerance), mesh_use)?;
         let apart = if first.closed { None } else { mesh_faces_apart(solid, tolerance) };
-        let apart = apart.and_then(|meshed| Self::weld(solid, meshed).ok());
+        let apart = apart.and_then(|meshed| Self::weld(solid, meshed, mesh_use).ok());
         let matched = !first.folded;
         Ok(apart.filter(|mesh| mesh.closed).map_or(first, |mesh| Self { matched, ..mesh }))
     }
 
     /// The mesh of `solid` at a tolerance, or at the first of some finer ones, as parts of it, at
     /// which it closes; the open one when it closes at none.
-    fn closing(solid: &Solid, tolerance: f64, finer_still: &[f64]) -> Result<Self> {
-        let first = Self::at(solid, tolerance)?;
+    fn closing(solid: &Solid, tolerance: f64, mesh_use: MeshUse) -> Result<Self> {
+        let first = Self::at(solid, tolerance, mesh_use)?;
         if first.closed && !first.matched {
             return Ok(first);
         }
-        let finer_still = if first.folded { finer_still } else { &[] };
+        let finer_still = if first.folded && mesh_use == MeshUse::Alone { &PARTING_TOLERANCES[..] } else { &[] };
         for fraction in CLOSING_TOLERANCES.iter().chain(finer_still) {
             let finer_tolerance = tolerance * fraction;
             if finer_tolerance < Brep::MIN_TESSELLATION_TOL {
                 break;
             }
-            match Self::at(solid, finer_tolerance) {
+            match Self::at(solid, finer_tolerance, mesh_use) {
                 Ok(finer) if finer.closed && !first.closed => return Ok(finer),
                 // A finer mesh can take fewer triangles than edges with each other's points.
                 Ok(finer) if finer.closed && !finer.matched => {
@@ -1182,8 +1191,11 @@ impl WeldedFaces {
         Ok(first)
     }
 
-    fn weld(solid: &Solid, meshed: Vec<MeshedShell>) -> Result<Self> {
-        let (vertices, faces) = weld_meshed_shells(solid, &meshed)?;
+    fn weld(solid: &Solid, meshed: Vec<MeshedShell>, mesh_use: MeshUse) -> Result<Self> {
+        let (vertices, mut faces) = weld_meshed_shells(solid, &meshed)?;
+        if mesh_use == MeshUse::Alone {
+            crate::flat_triangles::turn_over(&vertices, &mut faces);
+        }
         let stats = Mesh::new(vertices.clone(), faces.clone()).map(|mesh| mesh.stats());
         let closed = stats.as_ref().is_ok_and(|s| s.is_watertight);
         let folded = stats.is_ok_and(|s| s.open_boundary_edges == 0 && s.non_manifold_edges > 0);
@@ -1204,7 +1216,7 @@ pub(crate) struct FacedMesh {
 
 /// [`tessellate_solid_closed`], keeping track of faces and edges.
 pub(crate) fn tessellate_solid_faces(solid: &Solid, tolerance: f64) -> Result<FacedMesh> {
-    let WeldedFaces { meshed, vertices, faces, .. } = WeldedFaces::closing(solid, tolerance, &[])?;
+    let WeldedFaces { meshed, vertices, faces, .. } = WeldedFaces::closing(solid, tolerance, MeshUse::WithFaces)?;
 
     // The welded vertex at each face mesh's position: the nearest one, found by cells wider than
     // the weld distance.
@@ -1291,7 +1303,7 @@ pub(crate) fn tessellate_solid_closed(
     solid: &Solid,
     tolerance: f64,
 ) -> Result<(Vec<DVec3>, Vec<[u32; 3]>)> {
-    let mesh = WeldedFaces::closing(solid, tolerance, &PARTING_TOLERANCES)?;
+    let mesh = WeldedFaces::closing(solid, tolerance, MeshUse::Alone)?;
     Ok((mesh.vertices, mesh.faces))
 }
 

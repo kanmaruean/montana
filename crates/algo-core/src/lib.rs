@@ -14,6 +14,7 @@ pub mod fabrication;
 mod even_points;
 pub mod export;
 pub mod finish;
+mod flat_triangles;
 pub mod fea;
 pub mod frame;
 pub mod geometry;
