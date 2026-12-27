@@ -5,7 +5,7 @@ use std::ffi::{c_int, c_uint, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use algo_app::icon::{LEAP, LEAP_SMALL};
+use algo_app::icon;
 use gtk::gdk::{self, ModifierType};
 use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::prelude::*;
@@ -49,16 +49,14 @@ pub fn event_loop() -> EventLoop<AppEvent> {
     if let Ok(hold) = glib::MainContext::default().acquire() {
         std::mem::forget(hold);
     }
-    // For every window, dialogs too. Each size is whole pixels of the drawing. About shows the
-    // first one.
-    let icons = [128, 256, 64, 32, 16].map(icon);
+    // For every window, dialogs too. About shows the first one.
+    let icons = [128, 256, 64, 48, 32, 16].map(picture);
     gtk::Window::set_default_icon_list(&icons);
     event_loop
 }
 
-fn icon(size: usize) -> Pixbuf {
-    let sprite = if size < 32 { &LEAP_SMALL } else { &LEAP };
-    let pixels = glib::Bytes::from_owned(sprite.render(size));
+fn picture(size: usize) -> Pixbuf {
+    let pixels = glib::Bytes::from_owned(icon::render(size));
     let side = size as i32;
     Pixbuf::from_bytes(&pixels, Colorspace::Rgb, true, 8, side, side, side * 4)
 }

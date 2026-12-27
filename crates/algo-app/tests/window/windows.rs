@@ -29,8 +29,8 @@ use super::{App, GRAPH};
 const MENUS: i32 = 4;
 /// The class of dialogs, those of `rfd` too.
 const DIALOG: &str = "#32770";
-/// The locust's green, as blue, green and red.
-const GREEN: [u8; 3] = [0xa0, 0xc4, 0x7c];
+/// The green of the start page's first button, as blue, green and red.
+const GREEN: [u8; 3] = [0x83, 0xa8, 0x5a];
 /// `TDM_CLICK_BUTTON`, and the numbers `rfd` gives the buttons Save and Cancel.
 const CLICK_BUTTON: u32 = WM_USER + 102;
 const SAVE: usize = 1004;
@@ -316,13 +316,13 @@ fn exports_ask_where_to_go() {
     run.wait_for_end();
 }
 
-/// The page has no server to ask, so this looks for the green of its locust in the window.
+/// The page has no server to ask, so this looks for the green of its first button in the window.
 #[test]
 #[ignore = "opens windows"]
 fn the_start_page_shows() {
     let mut run = Run::start("start", &[]);
     let window = run.wait("a start window", |run| run.window("Montana"));
-    run.wait("a locust in the start window", |_| {
+    run.wait("the first button in the start window", |_| {
         let green = pixels(window).iter().filter(|p| p[..3] == GREEN).count();
         (green > 1000).then_some(())
     });
