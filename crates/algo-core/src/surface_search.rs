@@ -462,6 +462,34 @@ fn keeps_shape(transform: &Matrix4) -> bool {
     .all(|off| off.abs() <= 1e-9 * size)
 }
 
+/// How far a point is from the place on a surface that was found for it. Searches go on past the
+/// end of a spline, along its formula; the nearest place at the end counts then.
+pub(crate) fn distance_off(surface: &Surface, (u, v): (f64, f64), point: Point3) -> f64 {
+    let ends = match surface {
+        Surface::BSplineSurface(_) | Surface::NurbsSurface(_) => [true, true],
+        Surface::RevolutedCurve(turned) => match turned.entity().entity_curve() {
+            Curve::BSplineCurve(_) | Curve::NurbsCurve(_) => [true, false],
+            _ => [false, false],
+        },
+        _ => [false, false],
+    };
+    let (us, vs) = surface.try_range_tuple();
+    let within = |t: f64, range: Option<(f64, f64)>, ends: bool| match range {
+        Some((from, to)) if ends => t.clamp(from, to),
+        _ => t,
+    };
+    surface
+        .subs(within(u, us, ends[0]), within(v, vs, ends[1]))
+        .distance(point)
+}
+
+/// Whether a shell has a spline surface with a side drawn together into one point.
+pub(crate) fn comes_to_a_point<C>(shell: &Shell<Point3, C, Surface>) -> bool {
+    shell
+        .face_iter()
+        .any(|f| Spline::of(&f.surface()).is_some_and(|spline| spline.comes_to_a_point()))
+}
+
 /// truck's mesh of a shell. Where a spline surface comes to a point, truck's own search gives
 /// parameters far off the surface, and its mesher then divides all that lies between, so shells
 /// with such a face are meshed by the searches here.
@@ -469,10 +497,7 @@ pub(crate) fn mesh_by_truck<C>(shell: &Shell<Point3, C, Surface>, tol: f64) -> M
 where
     C: PolylineableCurve,
 {
-    if shell
-        .face_iter()
-        .any(|f| Spline::of(&f.surface()).is_some_and(|spline| spline.comes_to_a_point()))
-    {
+    if comes_to_a_point(shell) {
         shell
             .mapped(|p| *p, C::clone, |s| Searched(s.clone()))
             .triangulation(tol)

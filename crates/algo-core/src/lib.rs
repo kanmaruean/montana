@@ -21,6 +21,7 @@ pub mod ifc;
 pub mod ifc_import;
 pub mod import;
 pub mod lattice;
+mod limited_mesh;
 pub mod load_case;
 pub mod multipipe;
 pub mod panel;

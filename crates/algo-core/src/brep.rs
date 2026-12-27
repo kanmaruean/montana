@@ -1033,10 +1033,14 @@ impl Brep {
     /// [`Brep::to_mesh`] with a chord tolerance of 0.2% of the diagonal of the solid's vertex
     /// bounding box, for using the solid as a shape (inside tests, lattice trimming).
     pub fn to_mesh_auto(&self) -> Result<Mesh> {
-        let (lo, hi) = vertex_bounds(&self.solid);
-        let diag = (hi - lo).length();
-        let tolerance = if diag.is_finite() && diag > 0.0 { diag * 2e-3 } else { 1e-3 };
-        self.to_mesh(tolerance.max(Self::MIN_TESSELLATION_TOL))
+        self.to_mesh(self.auto_tolerance())
+    }
+
+    /// The tolerance of [`Brep::to_mesh_auto`].
+    pub(crate) fn auto_tolerance(&self) -> f64 {
+        let diag = self.vertex_diagonal();
+        let tolerance = if diag > 0.0 { diag * 2e-3 } else { 1e-3 };
+        tolerance.max(Self::MIN_TESSELLATION_TOL)
     }
 
     /// Finest chord tolerance the tessellator accepts (truck's `TOLERANCE`): below it truck's

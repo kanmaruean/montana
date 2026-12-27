@@ -272,6 +272,18 @@ fn contours_are_evenly_spaced() {
 }
 
 #[test]
+fn contours_from_an_origin_far_away_are_placed_or_refused() {
+    let cube = src(Mesh::box_centered(DVec3::ZERO, DVec3::splat(1.0)).unwrap());
+    let from = |away: f64| contour_curves(&cube, DVec3::Z * away, DVec3::Z, 0.1, 0.0);
+    assert_eq!(from(1e6 + 0.05).unwrap().len(), 10);
+    // Past 2^53 spacings one more is no more, and the count never got to its end.
+    for away in [1e15, -1e15, 1e17, 1e300] {
+        let e = from(away).unwrap_err().to_string();
+        assert!(e.contains("move it nearer"), "{away}: {e}");
+    }
+}
+
+#[test]
 fn bulges_measure_and_flatten_like_arcs() {
     // A half disc: a straight diameter and a half turn.
     let p = Path { vertices: vec![(DVec2::new(-2.0, 0.0), 0.0), (DVec2::new(2.0, 0.0), 1.0)], closed: true };

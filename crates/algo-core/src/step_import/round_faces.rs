@@ -29,6 +29,8 @@ const STEPS: usize = 96;
 /// Most that the turn changes from one place on an edge to the next. Between angles no farther
 /// apart than this, an edge may still run.
 const EDGE_TURN: f64 = 0.3;
+/// Most points on one edge. An edge that nears the axis takes some 40 more than [`STEPS`] each time.
+const MAX_EDGE_POINTS: usize = 500;
 
 type Loop = Vec<CompressedEdgeIndex>;
 /// A loop's points on the surface unrolled, as (turn, rise).
@@ -596,7 +598,7 @@ fn follow_edge(curve: &Curve, chart: &dyn Chart) -> Vec<(f64, Point3)> {
                 (Some(a), Some(b)) => angle_diff(a, b).abs() > EDGE_TURN,
                 _ => false,
             };
-            if far && ahead.len() < 40 {
+            if far && ahead.len() < 40 && points.len() < MAX_EDGE_POINTS {
                 let middle = 0.5 * (last + t);
                 ahead.push((middle, curve.subs(middle)));
             } else {
