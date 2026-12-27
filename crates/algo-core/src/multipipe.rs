@@ -1,9 +1,19 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::f64::consts::PI;
+
 use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::{Mesh, Polyline};
+use crate::lattice::Welder;
 
 const MAX_GRID_CELLS: usize = 12_000_000;
+
+/// Two pieces joined end to end are one pipe where they bend by less than the first angle, and two
+/// pipes that meet where they bend by more than the second. The blend grows in between.
+const ONE_PIPE: f64 = PI / 6.0;
+const TWO_PIPES: f64 = PI / 3.0;
 
 /// Distance from point `p` to finite 3D line segment `(a, b)`.
 pub(crate) fn point_segment_dist_sq(p: DVec3, a: DVec3, b: DVec3) -> f64 {
@@ -38,6 +48,9 @@ pub(crate) fn extract_segments(curves: &[Polyline]) -> Vec<(DVec3, DVec3)> {
 /// Thicken an arbitrary 3D network of curves into a single watertight, organically blended
 /// triangle mesh (similar to Grasshopper's MultiPipe / Dendro) using a sparse narrow-band
 /// smooth-minimum capsule SDF, Naive Surface Nets, and Taubin smoothing.
+///
+/// Pipes blend where they meet, not along themselves: a curve, or a strut drawn in pieces, is as
+/// thick as asked for however many points it has.
 pub fn multipipe(
     curves: &[Polyline],
     radius: f64,
@@ -191,8 +204,115 @@ impl SdfGrid {
     }
 }
 
+/// Calls `visit` with the index of each grid node within `radius + margin` of the capsule's axis,
+/// and its distance from the capsule.
+fn near_capsule(grid: &SdfGrid, (a, b, radius): (DVec3, DVec3, f64), margin: f64, mut visit: impl FnMut(usize, f32)) {
+    let band = radius + margin;
+    let Some((lo, hi)) = grid.node_range(a.min(b) - DVec3::splat(band), a.max(b) + DVec3::splat(band)) else {
+        return;
+    };
+    for iz in lo[2]..=hi[2] {
+        for iy in lo[1]..=hi[1] {
+            for ix in lo[0]..=hi[0] {
+                let d_sq = point_segment_dist_sq(grid.pos(ix, iy, iz), a, b);
+                if d_sq <= band * band {
+                    visit(grid.index(ix, iy, iz), (d_sq.sqrt() - radius) as f32);
+                }
+            }
+        }
+    }
+}
+
+/// Which pieces of a network are joined end to end.
+struct Joints<'a> {
+    segs: &'a [(DVec3, DVec3, f64)],
+    /// The direction of each piece, from its first end to its second.
+    along: Vec<DVec3>,
+    /// The joint at each end of each piece.
+    ends: Vec<[usize; 2]>,
+    /// The pieces at each joint, and which of their ends is there.
+    at: Vec<Vec<(usize, usize)>>,
+}
+
+/// The pieces that are one pipe with a given one, and how far the pipe bends in all on the way to
+/// each: infinitely far for all others.
+struct SamePipe {
+    bends: Vec<f64>,
+    pieces: Vec<usize>,
+}
+
+impl<'a> Joints<'a> {
+    fn new(segs: &'a [(DVec3, DVec3, f64)], grid: &SdfGrid) -> Self {
+        let mut weld = Welder::new(grid.h * 1e-6);
+        let ends: Vec<[usize; 2]> =
+            segs.iter().map(|&(a, b, _)| [a, b].map(|p| weld.insert(p - grid.min) as usize)).collect();
+        let mut at = vec![Vec::new(); ends.iter().flatten().max().map_or(0, |last| last + 1)];
+        for (piece, joints) in ends.iter().enumerate() {
+            for (end, &joint) in joints.iter().enumerate() {
+                at[joint].push((piece, end));
+            }
+        }
+        Self { segs, along: segs.iter().map(|&(a, b, _)| (b - a).normalize_or_zero()).collect(), ends, at }
+    }
+
+    /// Whether two pieces are the same line, drawn twice.
+    fn is_same_line(&self, i: usize, j: usize) -> bool {
+        let [a, b] = self.ends[i];
+        self.ends[j] == [a, b] || self.ends[j] == [b, a]
+    }
+
+    /// Finds the pieces on the same line as `start`, and those that carry on from it, directly or
+    /// through others, with less than [`TWO_PIPES`] of bends on the way, as long as the joints
+    /// passed are within `reach` of `start`.
+    fn follow(&self, start: usize, reach: f64, found: &mut SamePipe) {
+        for piece in found.pieces.drain(..) {
+            found.bends[piece] = f64::INFINITY;
+        }
+        let (a, b, _) = self.segs[start];
+        for &(other, _) in &self.at[self.ends[start][0]] {
+            if self.is_same_line(start, other) {
+                found.bends[other] = 0.0;
+                found.pieces.push(other);
+            }
+        }
+        // The least bend first. A bend is never negative, so its bits sort as it does.
+        let mut next = BinaryHeap::from([Reverse((0u64, start, 0usize)), Reverse((0, start, 1))]);
+        while let Some(Reverse((bits, piece, end))) = next.pop() {
+            let bend = f64::from_bits(bits);
+            if piece != start {
+                if found.bends[piece].is_finite() {
+                    continue;
+                }
+                found.bends[piece] = bend;
+                found.pieces.push(piece);
+            }
+            let (first, last, _) = self.segs[piece];
+            if point_segment_dist_sq(if end == 0 { first } else { last }, a, b) > reach * reach {
+                continue;
+            }
+            let ahead = if end == 0 { -self.along[piece] } else { self.along[piece] };
+            for &(other, near) in &self.at[self.ends[piece][end]] {
+                let away = if near == 0 { self.along[other] } else { -self.along[other] };
+                // The angle takes longer to find than that it is less than 90 degrees.
+                let dot = ahead.dot(away);
+                if dot > 0.0 && found.bends[other].is_infinite() {
+                    let bend = bend + ahead.cross(away).length().atan2(dot);
+                    if bend < TWO_PIPES {
+                        next.push(Reverse((bend.to_bits(), other, 1 - near)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Sample the smooth union of capsules `(a, b, radius)` on `grid`. Nodes farther than a
 /// capsule's radius plus `margin` from every capsule get `outside`.
+///
+/// Each node blends its nearest capsule with one other, the one that adds most, which gives
+/// concave fillets without inflating joints of many struts into bulbs. Capsules that carry on
+/// from each other are one pipe and don't blend, or they would thicken it all along: all they
+/// get is a fillet as deep as the step between their radii. Nor does a line drawn twice.
 pub(crate) fn capsule_sdf(
     grid: &SdfGrid,
     segs: &[(DVec3, DVec3, f64)],
@@ -200,61 +320,144 @@ pub(crate) fn capsule_sdf(
     margin: f64,
     outside: f32,
 ) -> Vec<f32> {
-    let total_nodes = grid.len();
-    // Track the two closest capsule SDF distances per voxel node for symmetric polynomial smin.
-    // This produces sleek concave MultiPipe node fillets without inflating high-valence hubs into bulbs.
-    let mut d1 = vec![f32::INFINITY; total_nodes];
-    let mut d2 = vec![f32::INFINITY; total_nodes];
-    let k = blend as f32;
-    let use_smooth = blend > 1e-6;
-
-    for &(a, b, r_f64) in segs {
-        let band_f64 = r_f64 + margin;
-        let band_sq = band_f64 * band_f64;
-        let Some((lo, hi)) =
-            grid.node_range(a.min(b) - DVec3::splat(band_f64), a.max(b) + DVec3::splat(band_f64))
-        else {
-            continue;
-        };
-        for iz in lo[2]..=hi[2] {
-            for iy in lo[1]..=hi[1] {
-                for ix in lo[0]..=hi[0] {
-                    let d_sq = point_segment_dist_sq(grid.pos(ix, iy, iz), a, b);
-                    if d_sq > band_sq {
-                        continue;
-                    }
-                    let d = (d_sq.sqrt() - r_f64) as f32;
-                    let idx = grid.index(ix, iy, iz);
-                    if d < d1[idx] {
-                        d2[idx] = d1[idx];
-                        d1[idx] = d;
-                    } else if d < d2[idx] {
-                        d2[idx] = d;
-                    }
-                }
+    let mut nearest = vec![(f32::INFINITY, 0u32); grid.len()];
+    for (i, &seg) in segs.iter().enumerate() {
+        near_capsule(grid, seg, margin, |node, d| {
+            if d < nearest[node].0 {
+                nearest[node] = (d, i as u32);
             }
-        }
+        });
+    }
+    let mut sdf: Vec<f32> = nearest.iter().map(|&(d, _)| if d.is_finite() { d } else { outside }).collect();
+    if blend <= 1e-6 {
+        return sdf;
     }
 
-    // Finalize scalar SDF grid via symmetric quadratic polynomial smooth-min on (d1, d2).
-    let mut sdf = vec![outside; total_nodes];
-    for idx in 0..total_nodes {
-        let a = d1[idx];
-        if !a.is_finite() {
-            continue;
+    let joints = Joints::new(segs, grid);
+    let thickest = segs.iter().map(|s| s.2).fold(0.0, f64::max);
+    let mut same_pipe = SamePipe { bends: vec![f64::INFINITY; segs.len()], pieces: Vec::new() };
+    // How far the capsule at hand blends into each of the others.
+    let mut blends = vec![blend as f32; segs.len()];
+    for (i, &seg) in segs.iter().enumerate() {
+        joints.follow(i, seg.2 + thickest + 2.0 * margin, &mut same_pipe);
+        for &j in &same_pipe.pieces {
+            let meet = blend * ((same_pipe.bends[j] - ONE_PIPE) / (TWO_PIPES - ONE_PIPE)).max(0.0);
+            let step = if joints.is_same_line(i, j) { 0.0 } else { 2.0 * (seg.2 - segs[j].2).abs() };
+            blends[j] = meet.max(step).min(blend) as f32;
         }
-        let b = d2[idx];
-        sdf[idx] = if use_smooth && b.is_finite() {
-            let h = ((k - (b - a)).max(0.0)) / k;
-            a - 0.25 * k * h * h
-        } else {
-            a
-        };
+        near_capsule(grid, seg, margin, |node, d| {
+            let (first, j) = nearest[node];
+            let k = blends[j as usize];
+            if k > 1e-6 {
+                // Symmetric quadratic polynomial smooth minimum.
+                let h = (k - (d - first)).max(0.0) / k;
+                sdf[node] = sdf[node].min(first - 0.25 * k * h * h);
+            }
+        });
+        for &j in &same_pipe.pieces {
+            blends[j] = blend as f32;
+        }
     }
     sdf
 }
 
-/// Extract a watertight manifold triangle mesh from a scalar 3D SDF grid via Naive Surface Nets.
+/// Corners of a grid cell, as steps from its lowest one.
+const CORNERS: [[usize; 3]; 8] =
+    [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+
+/// Edges of a cell, by the corners at their ends: along x, then y, then z.
+const EDGES: [[usize; 2]; 12] =
+    [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+
+/// Sides of a cell, low and high along x, y and z: their corners in order round them, and the edge
+/// from each corner to the next. The corners of two sides that touch come in the same order.
+const SIDES: [([usize; 4], [usize; 4]); 6] = [
+    ([0, 2, 6, 4], [4, 10, 6, 8]),
+    ([1, 3, 7, 5], [5, 11, 7, 9]),
+    ([0, 1, 5, 4], [0, 9, 2, 8]),
+    ([2, 3, 7, 6], [1, 11, 3, 10]),
+    ([0, 1, 3, 2], [0, 5, 1, 4]),
+    ([4, 5, 7, 6], [2, 7, 3, 6]),
+];
+
+/// A cell the surface runs through, which it can do in up to four separate sheets.
+struct SurfaceCell {
+    at: [usize; 3],
+    corners: [f32; 8],
+    /// Sides, as bits, on which the corners that would be joined are kept apart, or the other way
+    /// round.
+    turned: u8,
+    /// Vertex of the first sheet. The others come right after it.
+    vertex: u32,
+    /// The sheet through each edge that the surface crosses, and how many there are.
+    sheet: [u8; 12],
+    sheets: u8,
+}
+
+impl SurfaceCell {
+    const NO_SHEET: u8 = u8::MAX;
+
+    /// Whether the corners round a side lie inside and outside by turns, so that two lines of the
+    /// surface cross it.
+    fn is_crossed_twice(&self, side: usize) -> bool {
+        let inside = SIDES[side].0.map(|c| self.corners[c] < 0.0);
+        inside[0] != inside[1] && inside[0] == inside[2] && inside[1] == inside[3]
+    }
+
+    /// Finds the sheets by following the lines in which the surface crosses the sides.
+    fn trace(&mut self) {
+        const NONE: usize = usize::MAX;
+        let mut links = [[NONE; 2]; 12];
+        let mut link = |a: usize, b: usize| {
+            for (from, to) in [(a, b), (b, a)] {
+                let free = usize::from(links[from][0] != NONE);
+                links[from][free] = to;
+            }
+        };
+        for (side, (corners, edges)) in SIDES.iter().enumerate() {
+            let v = corners.map(|c| self.corners[c]);
+            if self.is_crossed_twice(side) {
+                // Corners across from each other are joined if the middle of the side, where the
+                // values between the corners have their saddle, is inside as they are.
+                let [a, b, c, d] = v.map(f64::from);
+                let saddle = (a * c - b * d) / (a + c - b - d);
+                let inside_joined = (saddle < 0.0) != (self.turned >> side & 1 == 1);
+                // Each line goes round one of the two corners that aren't joined.
+                let alone = usize::from((v[0] < 0.0) == inside_joined);
+                link(edges[(alone + 3) % 4], edges[alone]);
+                link(edges[alone + 1], edges[alone + 2]);
+            } else {
+                let mut crossed = (0..4).filter(|&i| (v[i] < 0.0) != (v[(i + 1) % 4] < 0.0));
+                if let (Some(a), Some(b)) = (crossed.next(), crossed.next()) {
+                    link(edges[a], edges[b]);
+                }
+            }
+        }
+        self.sheet = [Self::NO_SHEET; 12];
+        self.sheets = 0;
+        for start in 0..12 {
+            if links[start][0] == NONE || self.sheet[start] != Self::NO_SHEET {
+                continue;
+            }
+            let mut edge = Some(start);
+            while let Some(e) = edge {
+                self.sheet[e] = self.sheets;
+                edge = links[e].into_iter().find(|&l| self.sheet[l] == Self::NO_SHEET);
+            }
+            self.sheets += 1;
+        }
+    }
+
+    /// Whether one sheet makes both of the lines across a side.
+    fn is_one_sheet_across(&self, side: usize) -> bool {
+        let edges = SIDES[side].1;
+        edges.iter().all(|&e| self.sheet[e] == self.sheet[edges[0]])
+    }
+}
+
+/// Extract a watertight manifold triangle mesh from a scalar 3D SDF grid via Naive Surface Nets,
+/// with a vertex for each sheet of the surface in a cell. With one for the whole cell, surfaces that
+/// pass close to each other would share vertices, and edges with four triangles.
 fn extract_surface_nets(
     sdf: &[f32],
     nx: usize,
@@ -270,87 +473,74 @@ fn extract_surface_nets(
     let node_idx = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
     let cell_idx = |x: usize, y: usize, z: usize| -> usize { (z * cy_n + y) * cx_n + x };
 
-    let mut cell_to_vert = vec![u32::MAX; cx_n * cy_n * cz_n];
-    let mut vertices: Vec<DVec3> = Vec::new();
-
-    const CORNER_OFFSETS: [(usize, usize, usize); 8] = [
-        (0, 0, 0),
-        (1, 0, 0),
-        (0, 1, 0),
-        (1, 1, 0),
-        (0, 0, 1),
-        (1, 0, 1),
-        (0, 1, 1),
-        (1, 1, 1),
-    ];
-    const CELL_EDGES: [(usize, usize); 12] = [
-        (0, 1),
-        (2, 3),
-        (4, 5),
-        (6, 7),
-        (0, 2),
-        (1, 3),
-        (4, 6),
-        (5, 7),
-        (0, 4),
-        (1, 5),
-        (2, 6),
-        (3, 7),
-    ];
-
-    // 1. Create one vertex per sign-changing grid cell at the average of its edge crossings.
-    for cz in 0..cz_n {
-        for cy in 0..cy_n {
-            for cx in 0..cx_n {
-                let mut vals = [0.0f32; 8];
-                let mut inside_mask = 0u8;
-                for (c, &(dx, dy, dz)) in CORNER_OFFSETS.iter().enumerate() {
-                    let v = sdf[node_idx(cx + dx, cy + dy, cz + dz)];
-                    vals[c] = v;
-                    if v < 0.0 {
-                        inside_mask |= 1 << c;
-                    }
-                }
-                if inside_mask == 0 || inside_mask == 0xFF {
+    // 1. Find the cells with corners on both sides of the surface.
+    let mut cells: Vec<SurfaceCell> = Vec::new();
+    let mut cell_at = vec![u32::MAX; cx_n * cy_n * cz_n];
+    for z in 0..cz_n {
+        for y in 0..cy_n {
+            for x in 0..cx_n {
+                let corners = CORNERS.map(|[dx, dy, dz]| sdf[node_idx(x + dx, y + dy, z + dz)]);
+                let inside = corners.iter().filter(|&&v| v < 0.0).count();
+                if inside == 0 || inside == 8 {
                     continue;
                 }
-
-                let mut sum = DVec3::ZERO;
-                let mut count = 0usize;
-                for &(a, b) in &CELL_EDGES {
-                    let va = vals[a];
-                    let vb = vals[b];
-                    if (va < 0.0) != (vb < 0.0) {
-                        let t = (va / (va - vb)).clamp(0.0, 1.0) as f64;
-                        let (ax, ay, az) = CORNER_OFFSETS[a];
-                        let (bx, by, bz) = CORNER_OFFSETS[b];
-                        let pa = DVec3::new(ax as f64, ay as f64, az as f64);
-                        let pb = DVec3::new(bx as f64, by as f64, bz as f64);
-                        sum += pa.lerp(pb, t);
-                        count += 1;
-                    }
-                }
-
-                let local = sum / (count.max(1) as f64);
-                let world = grid_min
-                    + DVec3::new(
-                        (cx as f64 + local.x) * h,
-                        (cy as f64 + local.y) * h,
-                        (cz as f64 + local.z) * h,
-                    );
-                let v_idx =
-                    u32::try_from(vertices.len()).map_err(|_| CoreError::VertexOverflow)?;
-                vertices.push(world);
-                cell_to_vert[cell_idx(cx, cy, cz)] = v_idx;
+                cell_at[cell_idx(x, y, z)] = u32::try_from(cells.len()).map_err(|_| CoreError::VertexOverflow)?;
+                let mut cell = SurfaceCell { at: [x, y, z], corners, turned: 0, vertex: 0, sheet: [0; 12], sheets: 0 };
+                cell.trace();
+                cells.push(cell);
             }
         }
     }
 
+    // 2. Where one sheet makes both lines across a side in the cells on either side of it, the two
+    // vertices would have four triangles on the edge between them. Joining the corners of that side
+    // the other way parts the sheet in both cells, and never joins sheets that were apart.
+    for here in 0..cells.len() {
+        for axis in 0..3 {
+            let (low, high) = (2 * axis, 2 * axis + 1);
+            let mut at = cells[here].at;
+            if at[axis] == 0 || !cells[here].is_crossed_twice(low) {
+                continue;
+            }
+            at[axis] -= 1;
+            let there = cell_at[cell_idx(at[0], at[1], at[2])] as usize;
+            if cells[here].is_one_sheet_across(low) && cells[there].is_one_sheet_across(high) {
+                for (cell, side) in [(here, low), (there, high)] {
+                    cells[cell].turned |= 1 << side;
+                    cells[cell].trace();
+                }
+            }
+        }
+    }
+
+    // 3. Create one vertex per sheet at the average of its edge crossings.
+    let mut vertices: Vec<DVec3> = Vec::with_capacity(cells.len());
+    for cell in &mut cells {
+        cell.vertex = u32::try_from(vertices.len()).map_err(|_| CoreError::VertexOverflow)?;
+        for sheet in 0..cell.sheets {
+            let mut sum = DVec3::ZERO;
+            let mut count = 0usize;
+            for (edge, &[a, b]) in EDGES.iter().enumerate() {
+                if cell.sheet[edge] == sheet {
+                    let (va, vb) = (cell.corners[a], cell.corners[b]);
+                    let t = (va / (va - vb)).clamp(0.0, 1.0) as f64;
+                    let [pa, pb] = [a, b].map(|c| DVec3::from(CORNERS[c].map(|step| step as f64)));
+                    sum += pa.lerp(pb, t);
+                    count += 1;
+                }
+            }
+            let local = sum / (count as f64);
+            let [cx, cy, cz] = cell.at.map(|c| c as f64);
+            vertices.push(grid_min + DVec3::new((cx + local.x) * h, (cy + local.y) * h, (cz + local.z) * h));
+        }
+    }
+    let vertex = |x: usize, y: usize, z: usize, edge: usize| -> u32 {
+        let cell = &cells[cell_at[cell_idx(x, y, z)] as usize];
+        cell.vertex + u32::from(cell.sheet[edge])
+    };
+
     let mut faces: Vec<[u32; 3]> = Vec::with_capacity(vertices.len() * 2);
     let mut emit_quad = |c0: u32, c1: u32, c2: u32, c3: u32, flip: bool| {
-        if c0 == u32::MAX || c1 == u32::MAX || c2 == u32::MAX || c3 == u32::MAX {
-            return;
-        }
         // Choose shorter diagonal for cleaner triangles.
         let d02 = vertices[c0 as usize].distance_squared(vertices[c2 as usize]);
         let d13 = vertices[c1 as usize].distance_squared(vertices[c3 as usize]);
@@ -371,17 +561,17 @@ fn extract_surface_nets(
         }
     };
 
-    // 2. Emit one quad (2 triangles) per interior sign-changing grid edge.
+    // 4. Emit one quad (2 triangles) per interior sign-changing grid edge.
     for z in 1..cz_n {
         for y in 1..cy_n {
             for x in 0..cx_n {
                 let v0 = sdf[node_idx(x, y, z)];
                 let v1 = sdf[node_idx(x + 1, y, z)];
                 if (v0 < 0.0) != (v1 < 0.0) {
-                    let c0 = cell_to_vert[cell_idx(x, y - 1, z - 1)];
-                    let c1 = cell_to_vert[cell_idx(x, y, z - 1)];
-                    let c2 = cell_to_vert[cell_idx(x, y, z)];
-                    let c3 = cell_to_vert[cell_idx(x, y - 1, z)];
+                    let c0 = vertex(x, y - 1, z - 1, 3);
+                    let c1 = vertex(x, y, z - 1, 2);
+                    let c2 = vertex(x, y, z, 0);
+                    let c3 = vertex(x, y - 1, z, 1);
                     emit_quad(c0, c1, c2, c3, v0 >= 0.0);
                 }
             }
@@ -394,10 +584,10 @@ fn extract_surface_nets(
                 let v0 = sdf[node_idx(x, y, z)];
                 let v1 = sdf[node_idx(x, y + 1, z)];
                 if (v0 < 0.0) != (v1 < 0.0) {
-                    let c0 = cell_to_vert[cell_idx(x - 1, y, z - 1)];
-                    let c1 = cell_to_vert[cell_idx(x - 1, y, z)];
-                    let c2 = cell_to_vert[cell_idx(x, y, z)];
-                    let c3 = cell_to_vert[cell_idx(x, y, z - 1)];
+                    let c0 = vertex(x - 1, y, z - 1, 7);
+                    let c1 = vertex(x - 1, y, z, 5);
+                    let c2 = vertex(x, y, z, 4);
+                    let c3 = vertex(x, y, z - 1, 6);
                     emit_quad(c0, c1, c2, c3, v0 >= 0.0);
                 }
             }
@@ -410,10 +600,10 @@ fn extract_surface_nets(
                 let v0 = sdf[node_idx(x, y, z)];
                 let v1 = sdf[node_idx(x, y, z + 1)];
                 if (v0 < 0.0) != (v1 < 0.0) {
-                    let c0 = cell_to_vert[cell_idx(x - 1, y - 1, z)];
-                    let c1 = cell_to_vert[cell_idx(x, y - 1, z)];
-                    let c2 = cell_to_vert[cell_idx(x, y, z)];
-                    let c3 = cell_to_vert[cell_idx(x - 1, y, z)];
+                    let c0 = vertex(x - 1, y - 1, z, 11);
+                    let c1 = vertex(x, y - 1, z, 10);
+                    let c2 = vertex(x, y, z, 8);
+                    let c3 = vertex(x - 1, y, z, 9);
                     emit_quad(c0, c1, c2, c3, v0 >= 0.0);
                 }
             }
@@ -613,6 +803,184 @@ mod tests {
         let stats = mesh.stats();
         assert!(stats.face_count > 100);
         assert!(stats.is_watertight);
+    }
+
+    /// Every edge has two triangles that run along it opposite ways, and the triangles round every
+    /// vertex make one ring.
+    fn assert_manifold(mesh: &Mesh, what: &str) {
+        let mut after = std::collections::HashMap::new();
+        for &[a, b, c] in mesh.faces() {
+            for (from, to, last) in [(a, b, c), (b, c, a), (c, a, b)] {
+                assert!(after.insert((from, to), last).is_none(), "{what}: two triangles run from {from} to {to}");
+            }
+        }
+        let mut triangles = vec![0; mesh.vertices().len()];
+        mesh.faces().iter().flatten().for_each(|&v| triangles[v as usize] += 1);
+        let mut seen = vec![false; mesh.vertices().len()];
+        for &(v, first) in after.keys() {
+            if std::mem::replace(&mut seen[v as usize], true) {
+                continue;
+            }
+            let (mut to, mut ring) = (first, 0);
+            loop {
+                to = *after.get(&(v, to)).unwrap_or_else(|| panic!("{what}: an open edge at {v}"));
+                ring += 1;
+                if to == first {
+                    break;
+                }
+            }
+            assert_eq!(ring, triangles[v as usize], "{what}: more than one ring round {v}");
+        }
+    }
+
+    fn volume(mesh: &Mesh) -> f64 {
+        mesh.faces()
+            .iter()
+            .map(|f| f.map(|i| mesh.vertices()[i as usize]))
+            .map(|[a, b, c]| a.dot(b.cross(c)) / 6.0)
+            .sum()
+    }
+
+    fn line(a: DVec3, b: DVec3) -> Polyline {
+        Polyline::new(vec![a, b], false).unwrap()
+    }
+
+    #[test]
+    fn any_field_gives_a_manifold_mesh() {
+        // Noise has every way the surface can run through a cell, and every pair of neighbours.
+        let mut rng = crate::random::Rng::new(5);
+        for (round, share) in [0.5, 0.5, 0.5, 0.3, 0.7].into_iter().enumerate() {
+            let n = 24;
+            let mut sdf = vec![1.0f32; n * n * n];
+            for z in 1..n - 1 {
+                for y in 1..n - 1 {
+                    for x in 1..n - 1 {
+                        let size = 0.05 + rng.next_f64() as f32;
+                        sdf[(z * n + y) * n + x] = if rng.next_f64() < share { -size } else { size };
+                    }
+                }
+            }
+            let mesh = extract_surface_nets(&sdf, n, n, n, DVec3::ZERO, 1.0).unwrap();
+            assert!(mesh.faces().len() > 10_000);
+            assert_manifold(&mesh, &format!("noise {round}"));
+        }
+    }
+
+    #[test]
+    fn struts_that_cross_anywhere_give_a_manifold_mesh() {
+        for seed in 0..6 {
+            let mut rng = crate::random::Rng::new(seed);
+            let nodes: Vec<DVec3> = (0..14).map(|_| rng.in_box(DVec3::ZERO, DVec3::splat(3.0))).collect();
+            let curves: Vec<Polyline> = (0..30)
+                .map(|_| [0, 1].map(|_| rng.below(14) as usize))
+                .filter(|[a, b]| a != b)
+                .map(|[a, b]| line(nodes[a], nodes[b]))
+                .collect();
+            let mesh = multipipe(&curves, 0.14, 0.09, 0.075, 2).unwrap();
+            assert!(mesh.stats().is_watertight);
+            assert_manifold(&mesh, &format!("network {seed}"));
+        }
+    }
+
+    #[test]
+    fn a_strut_in_pieces_is_as_thick_as_a_whole_one() {
+        let end = DVec3::new(3.0, 1.0, 2.0);
+        let whole = volume(&multipipe(&[line(DVec3::ZERO, end)], 0.3, 0.2, 0.05, 0).unwrap());
+        for n in [2, 7, 40] {
+            // Every other piece is drawn backwards.
+            let pieces: Vec<Polyline> = (0..n)
+                .map(|i| [i, i + 1].map(|k| end * (k as f64 / n as f64)))
+                .enumerate()
+                .map(|(i, [a, b])| if i % 2 == 0 { line(a, b) } else { line(b, a) })
+                .collect();
+            let split = volume(&multipipe(&pieces, 0.3, 0.2, 0.05, 0).unwrap());
+            assert!((split / whole - 1.0).abs() < 1e-4, "{n} pieces: {split} for {whole}");
+        }
+    }
+
+    #[test]
+    fn a_strut_drawn_twice_is_the_same_as_once() {
+        let (a, b, c) = (DVec3::ZERO, DVec3::new(2.0, 0.5, 0.0), DVec3::new(0.0, 2.0, 1.0));
+        let once = multipipe(&[line(a, b), line(a, c)], 0.3, 0.2, 0.08, 0).unwrap();
+        let twice = [line(a, b), line(a, c), line(b, a), line(a, b)];
+        for radii in [[0.3, 0.3, 0.3, 0.3], [0.3, 0.3, 0.2, 0.1]] {
+            let mesh = multipipe_radii(&twice, &radii, 0.2, 0.08, 0).unwrap();
+            assert_eq!(mesh.vertices().len(), once.vertices().len());
+            assert!((volume(&mesh) - volume(&once)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_ring_is_as_thick_however_many_points_it_has() {
+        // Blended with themselves, these came out up to half as thick again.
+        for sides in [24, 60, 400] {
+            let ring = Polyline::polygon(DVec3::ZERO, 2.0, sides).unwrap();
+            let round = ring.length().unwrap();
+            let mesh = multipipe(&[ring], 0.2, 0.4, 0.04, 0).unwrap();
+            let radius = (volume(&mesh) / round / PI).sqrt();
+            assert!((radius - 0.2).abs() < 0.002, "{sides} sides: radius {radius}");
+        }
+    }
+
+    #[test]
+    fn a_pipe_that_tapers_in_steps_keeps_its_radii() {
+        let at = |i: usize| DVec3::new(0.1 * i as f64, 0.0, 0.0);
+        let radius = |i: usize| 0.5 - 0.005 * i as f64;
+        let curves: Vec<Polyline> = (0..50).map(|i| line(at(i), at(i + 1))).collect();
+        let radii: Vec<f64> = (0..50).map(radius).collect();
+        let mesh = multipipe_radii(&curves, &radii, 0.3, 0.05, 0).unwrap();
+        for v in mesh.vertices().iter().filter(|v| v.x > 0.5 && v.x < 4.5) {
+            // The wider end of a piece reaches a little over the next.
+            let over = v.y.hypot(v.z) - (0.5 - 0.05 * v.x);
+            assert!((-0.005..0.015).contains(&over), "{over} too thick at {}", v.x);
+        }
+    }
+
+    #[test]
+    fn pieces_carry_on_by_how_far_they_bend() {
+        let turned = |deg: f64| DVec3::new(deg.to_radians().cos(), deg.to_radians().sin(), 0.0);
+        // Three pieces in a row that bend by 20 degrees each, one that turns off by 70, and a pair
+        // that leaves the start 10 degrees to either side.
+        let segs: Vec<(DVec3, DVec3, f64)> = [
+            (DVec3::ZERO, DVec3::X),
+            (DVec3::X + turned(20.0), DVec3::X),
+            (DVec3::X + turned(20.0), DVec3::X + turned(20.0) + turned(40.0)),
+            (DVec3::X, DVec3::X + turned(70.0)),
+            (-turned(10.0), DVec3::ZERO),
+            (-turned(-10.0), DVec3::ZERO),
+        ]
+        .map(|(a, b)| (a, b, 0.1))
+        .to_vec();
+        let grid = SdfGrid::new(DVec3::splat(-3.0), DVec3::splat(3.0), 0.1, "test").unwrap();
+        let joints = Joints::new(&segs, &grid);
+        let mut found = SamePipe { bends: vec![f64::INFINITY; segs.len()], pieces: Vec::new() };
+        let mut from = |piece: usize, reach: f64| {
+            joints.follow(piece, reach, &mut found);
+            let mut others: Vec<_> = found.pieces.iter().filter(|&&p| p != piece).collect();
+            others.sort();
+            others.into_iter().map(|&p| (p, found.bends[p].to_degrees().round())).collect::<Vec<_>>()
+        };
+        assert_eq!(from(0, 9.0), [(1, 20.0), (2, 40.0), (4, 10.0), (5, 10.0)]);
+        assert_eq!(from(2, 9.0), [(0, 40.0), (1, 20.0), (4, 50.0), (5, 50.0)]);
+        // The pair of the fork are two pipes, however small the angle between them.
+        assert_eq!(from(4, 9.0), [(0, 10.0), (1, 30.0), (2, 50.0)]);
+        assert_eq!(from(3, 9.0), []);
+        // Farther along than the reach doesn't matter.
+        assert_eq!(from(2, 0.5), [(1, 20.0)]);
+    }
+
+    #[test]
+    fn struts_that_meet_at_an_angle_blend_as_before() {
+        // The middle of the crotch of a right angle, by the blend of two pipes.
+        let segs = [(DVec3::ZERO, DVec3::X, 0.1), (DVec3::ZERO, DVec3::Y, 0.1)];
+        let grid = SdfGrid::new(DVec3::splat(-1.0), DVec3::splat(2.0), 0.25, "test").unwrap();
+        let sdf = capsule_sdf(&grid, &segs, 0.4, 1.0, 1.0);
+        let at = |p: [f64; 3]| {
+            let [x, y, z] = p.map(|c| ((c + 1.0) / 0.25).round() as usize);
+            sdf[grid.index(x, y, z)]
+        };
+        assert!((at([0.5, 0.5, 0.0]) - (0.4 - 0.1)).abs() < 1e-6);
+        assert!((at([0.5, 0.25, 0.0]) - (0.15 - 0.25 * 0.4 * (0.15f32 / 0.4).powi(2))).abs() < 1e-6);
     }
 
     #[test]
