@@ -427,6 +427,8 @@ pub struct MeshStats {
 
 /// Most Taubin smoothing passes one call runs; each pass touches every vertex.
 pub const MAX_SMOOTH_ITERATIONS: usize = 1000;
+/// Most triangles that [`Mesh::subdivide_loop`] makes, which takes some 3 GB.
+pub const MAX_SUBDIVIDED_TRIANGLES: usize = 10_000_000;
 
 /// Validated indexed triangle mesh in double precision.
 /// Invariant: all vertex coordinates are finite, all face indices are in bounds,
@@ -943,6 +945,12 @@ impl Mesh {
                 "subdivide_loop iterations capped at 6 to prevent exponential blowup, got {iterations}"
             )));
         }
+        let (had, makes) = (self.faces.len(), self.faces.len().saturating_mul(1 << (2 * iterations)));
+        if makes > MAX_SUBDIVIDED_TRIANGLES {
+            return Err(CoreError::InvalidParameter(format!(
+                "subdividing {had} triangles {iterations} time(s) makes {makes}, and the limit is {MAX_SUBDIVIDED_TRIANGLES}: use fewer iterations or a coarser mesh"
+            )));
+        }
         let mut current = self.clone();
         for _ in 0..iterations {
             current = loop_subdivide_once(&current)?;
@@ -1421,6 +1429,10 @@ mod tests {
         let sub = cube.subdivide_loop(2).unwrap();
         assert_eq!(sub.faces().len(), 12 * 16);
         assert!(sub.stats().is_watertight);
+
+        let fine = Mesh::sphere(DVec3::ZERO, 1.0, 100, 100).unwrap();
+        let err = fine.subdivide_loop(5).unwrap_err().to_string();
+        assert!(err.contains("5 time(s) makes 20275200"), "{err}");
 
         let smooth = sub.smooth_taubin(3, 0.4).unwrap();
         assert!(smooth.stats().is_watertight);

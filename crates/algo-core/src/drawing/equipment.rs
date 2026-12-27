@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
 
+use super::blocks::MAX_SHAPES;
+use super::flat::MAX_DEPTH;
 use super::text::LINE_PITCH;
 use super::{
     Align, AttributeDef, Block, Drawing, Entity, Ink, Insert, Layer, Linetype, SeenFrom, Shape, Source, VAlign, ViewFrame, ViewSpec, bad,
@@ -290,7 +292,11 @@ impl Drawing {
             let on = tag_layer(&mut d, &name);
             tags.attributes(&d, on)?
         };
-        Ok(Drawing::carrying(Insert::new(Arc::new(Block::new(name, base, d, attributes)), DVec2::ZERO), zero()))
+        let block = Block::new(name, base, d, attributes);
+        if block.depth > MAX_DEPTH {
+            return Err(bad(format!("block `{}` holds blocks inside blocks {} deep, and only {MAX_DEPTH} are drawn", block.name, block.depth)));
+        }
+        Ok(Drawing::carrying(Insert::new(Arc::new(block), DVec2::ZERO), zero()))
     }
 
     /// Put blocks on the drawing: one for all points, or one per point. Each is a drawing of
@@ -313,6 +319,7 @@ impl Drawing {
                 put.values.len()
             )));
         }
+        let mut shapes = self.shapes_shown();
         for (i, &p) in put.points.iter().enumerate() {
             let Some(carrier) = blocks.get(i).or(blocks.last()) else { break };
             let Some(own) = carrier.as_insert() else {
@@ -327,6 +334,12 @@ impl Drawing {
             }
             // Mirrored first: turning it one way then turns what it held the other way.
             let flip = if nth(&put.mirror, i, false) { DVec2::new(-1.0, 1.0) } else { DVec2::ONE };
+            shapes = shapes.saturating_add(own.block.shapes);
+            if shapes > MAX_SHAPES {
+                return Err(bad(format!(
+                    "the drawing would show more than {MAX_SHAPES} shapes, those of blocks inside blocks included; insert them at fewer points, or put fewer blocks inside each other"
+                )));
+            }
             let mut insert = own.clone();
             insert.scale = own.scale * flip * scale;
             insert.angle = angle + own.angle * flip.x;
@@ -357,6 +370,12 @@ impl Drawing {
             self.entities.push(Entity { ink, ..Entity::new(layer, Shape::Insert(insert)) });
         }
         Ok(())
+    }
+
+    /// Shapes on the drawing, with an insert standing for all that its block shows.
+    pub(super) fn shapes_shown(&self) -> usize {
+        let shapes = |e: &Entity| if let Shape::Insert(i) = &e.shape { i.block.shapes } else { 1 };
+        self.entities.iter().map(shapes).fold(0, usize::saturating_add)
     }
 
     /// Points of the model as this drawing shows them: by its view, or x and y without one.
