@@ -194,7 +194,12 @@ fn face_sums(face: &Face, scale: &Scale) -> Option<Sums> {
             Some(sum(&sheet)).filter(|sums| sums.area > 0.0)
         })?
     } else {
-        sheet.start_at(low.x, (low, high));
+        // Beside a tip an edge can swing around the axis by any angle, and where it ends in the
+        // tip it has none. Measured from the tip, that counts for nothing.
+        let near = 1e-6 * (high.x - low.x);
+        let touches = |tip: &f64| (low.x - near..=high.x + near).contains(tip);
+        let start = sheet.tips.into_iter().flatten().find(touches).unwrap_or(low.x);
+        sheet.start_at(start, (low, high));
         sum(&sheet)
     };
     if out.area < -0.5 * length * HAIR_WIDTH {
@@ -677,6 +682,28 @@ fn fewer_pieces(u: &KnotVec, v: &KnotVec, (u_degree, v_degree): (usize, usize)) 
 mod tests {
     use super::*;
     use truck_modeling::BSplineSurface;
+
+    /// The ball passes exactly through the tip of the cone, and the edge cut there beside it.
+    #[test]
+    fn edges_that_end_in_the_tip_of_a_cone_are_measured() {
+        let at = DVec3::new;
+        let side = vec![at(0.0, 0.0, -0.5), at(1.5, 0.0, -0.5), at(0.0, 0.0, 0.5)];
+        let side = crate::Polyline::new(side, true).unwrap();
+        let cone = Brep::revolve_curve(&side, DVec3::ZERO, DVec3::Z, 360.0).unwrap();
+        let cone = cone.translate(at(0.5, 0.0, 0.0)).unwrap();
+        let ball = Brep::sphere(DVec3::ZERO, 1.5).unwrap();
+        let ball = ball.rotate_axis(DVec3::ZERO, DVec3::Z, 45.0).unwrap();
+        let ball = ball.translate(at(1.0, -1.0, -0.5)).unwrap();
+        let volume = |solid: &Brep| measure(solid, None).unwrap().volume;
+        let cut = volume(&cone.difference(&ball, 0.01).unwrap());
+        let shared = volume(&cone.intersection(&ball, 0.01).unwrap());
+        let joined = volume(&cone.union(&ball, 0.01).unwrap());
+        let (cone, ball) = (volume(&cone), volume(&ball));
+        assert!((cone - 0.75 * std::f64::consts::PI).abs() < 1e-6, "{cone}");
+        assert!((cut + shared - cone).abs() < 1e-4, "{cut} + {shared} for {cone}");
+        assert!((joined + shared - cone - ball).abs() < 1e-4, "{joined} + {shared} for {cone} + {ball}");
+        assert!((cut - 0.91).abs() < 0.005, "{cut}");
+    }
 
     /// The formula of a surface goes on past its edges, and can come back to them: the profile
     /// (u² - 1, u³ - u) of this one is at the same point for u = 1, its edge, and u = -1.
