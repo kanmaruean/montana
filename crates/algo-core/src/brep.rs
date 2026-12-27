@@ -1622,7 +1622,9 @@ fn triangulate_faces<C: PolylineableCurve>(
     for (dst, orig) in meshed.face_iter().zip(shell.face_iter()) {
         // Near a tip truck finds no parameters for a point, or those of a point on the far side of
         // the axis, and then meshes far more than the face.
-        if dst.surface().is_none() || has_tip(&orig.surface()) {
+        let surface = orig.surface();
+        let astray = dst.surface().is_none_or(|mesh| crate::surface_search::runs_past_axis(&surface, &mesh));
+        if astray || has_tip(&surface) {
             let single = truck_topology::Shell::from(vec![orig.clone()])
                 .mapped(|p| *p, C::clone, |s| Searched(s.clone()))
                 .robust_triangulation(tol);
