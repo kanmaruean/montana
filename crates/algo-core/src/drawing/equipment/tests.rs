@@ -312,3 +312,27 @@ fn values_are_read_by_tag() {
     assert!(fails(Placing { scales: vec![-1.0], ..two.clone() }, &d).contains("use `mirror`"));
     assert!(fails(two, &hook()).contains("`drawing_block`"));
 }
+
+#[test]
+fn blocks_inside_blocks_are_refused_when_too_many_or_too_deep() {
+    // Each block holds the one before it at `points`.
+    let nest = |levels: usize, points: &[(f64, f64)]| {
+        let mut block = hook().to_block("0", BasePoint::Keep, &tags(&[], TagSide::Below), 0.0)?;
+        for level in 1..=levels {
+            let mut d = Drawing::default();
+            d.place_blocks(&[&block], &placing(points))?;
+            block = d.to_block(&level.to_string(), BasePoint::Keep, &tags(&[], TagSide::Below), 0.0)?;
+        }
+        Ok::<_, crate::error::CoreError>(block)
+    };
+    let pair = [(0.0, 0.0), (900.0, 0.0)];
+    let one = nest(0, &pair).unwrap().flat().entities.len();
+    let ten = nest(10, &pair).unwrap();
+    assert_eq!((ten.flat().entities.len(), ten.shapes_shown()), (one << 10, one << 10));
+    let err = nest(40, &pair).unwrap_err().to_string();
+    assert!(err.contains("more than 10000000 shapes"), "{err}");
+
+    assert_eq!(nest(63, &pair[..1]).unwrap().flat().entities.len(), one);
+    let err = nest(64, &pair[..1]).unwrap_err().to_string();
+    assert!(err.contains("65 deep, and only 64 are drawn"), "{err}");
+}

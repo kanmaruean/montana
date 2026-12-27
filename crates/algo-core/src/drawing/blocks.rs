@@ -30,7 +30,15 @@ pub struct Block {
     pub side: Option<SeenFrom>,
     /// Corners of everything it shows, attributes left out.
     corners: Option<(DVec2, DVec2)>,
+    /// Shapes it shows, those of the blocks in it included.
+    pub(super) shapes: usize,
+    /// How many blocks deep it goes, itself included.
+    pub(super) depth: usize,
 }
+
+/// Most shapes that a drawing may show once its blocks are taken apart: a few blocks inside each
+/// other can stand for more than any computer can draw. Well past what one DXF file may bring.
+pub(super) const MAX_SHAPES: usize = 10_000_000;
 
 /// One side of a piece of equipment: `SPEAKER` from its `top`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +141,10 @@ impl Block {
     pub fn new(name: impl Into<String>, base: DVec2, mut drawing: Drawing, attributes: Vec<AttributeDef>) -> Self {
         drawing.plot_scale = drawing.resolved_scale();
         let corners = drawing.bounds();
-        Self { name: name.into(), base, drawing, attributes, link: None, side: None, corners }
+        let shapes = drawing.shapes_shown().saturating_add(attributes.len());
+        let inside = drawing.entities.iter().filter_map(|e| if let Shape::Insert(i) = &e.shape { Some(i.block.depth) } else { None });
+        let depth = 1 + inside.max().unwrap_or(0);
+        Self { name: name.into(), base, drawing, attributes, link: None, side: None, corners, shapes, depth }
     }
 
     /// How one of its attributes is written: its own way, or that of its layer.

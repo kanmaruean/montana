@@ -16,7 +16,7 @@ use super::{
 use crate::geometry::Polyline;
 
 /// Blocks this deep inside each other are as many as a drawing can use.
-const MAX_DEPTH: usize = 64;
+pub(super) const MAX_DEPTH: usize = 64;
 
 /// The one factor a transform makes every length bigger by, when there is one.
 pub(crate) fn even_scale(m: &DMat2) -> Option<f64> {

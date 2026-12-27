@@ -2109,7 +2109,7 @@ impl NodeOp for SubdivideMeshNode {
         NodeMeta {
             op: "subdivide_mesh".into(),
             category: "mesh".into(),
-            description: "Smoothly refine a triangle mesh using Loop subdivision (4x faces per iteration, max 6).".into(),
+            description: "Smoothly refine a triangle mesh using Loop subdivision (4x faces per iteration, max 6, up to 10 million faces).".into(),
             inputs: vec![
                 port("mesh", ValueType::Mesh, ParamAccess::Item, None, "Input triangle mesh"),
                 port("iterations", ValueType::Int, ParamAccess::Item, Some(json!(1)), "Subdivision iterations (0..=6)"),
