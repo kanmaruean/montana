@@ -369,6 +369,9 @@ fn cut_curves(source: &Source, plane: Plane, tolerance: f64) -> Result<Vec<Polyl
 
 /// Most planes one contour call cuts.
 const MAX_CONTOURS: f64 = 10_000.0;
+/// Farthest a contour may be from the origin, in spacings. A double holds places out there to a
+/// hundredth of a spacing.
+const MAX_SPACINGS_AWAY: f64 = 1e14;
 
 /// Sections at every multiple of `spacing` along `direction` (measured from `origin`), as each
 /// level's distance and curves.
@@ -403,15 +406,19 @@ pub fn contour_curves(
             last - first + 1.0
         )));
     }
+    let farthest = first.abs().max(last.abs());
+    if farthest > MAX_SPACINGS_AWAY {
+        return Err(bad(format!(
+            "the contour origin is {farthest:.0e} spacings from the shape, too far to place contours by; move it nearer"
+        )));
+    }
     let mut out = Vec::new();
-    let mut k = first;
-    while k <= last {
-        let level = k * spacing;
+    for i in 0..=(last - first).max(-1.0) as i64 {
+        let level = (first + i as f64) * spacing;
         let curves = cut_curves(source, Plane { frame: &frame, height: base + level }, tolerance)?;
         if !curves.is_empty() {
             out.push((level, curves));
         }
-        k += 1.0;
     }
     Ok(out)
 }
