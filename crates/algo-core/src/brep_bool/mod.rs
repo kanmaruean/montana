@@ -10,9 +10,7 @@ mod polyline;
 mod sphere_cylinder;
 
 use std::collections::{HashMap, HashSet};
-use truck_meshalgo::prelude::{
-    IncludingPointInDomain, MeshedShape, PolygonMesh, RobustMeshableShape,
-};
+use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape};
 use truck_modeling::{
     BoundedCurve, Curve, InnerSpace, Matrix4, ParameterDivision1D, ParametricCurve,
     ParametricSurface, ParametricSurface3D, Point3, PolylineCurve, Solid, Surface, TOLERANCE,
@@ -238,41 +236,52 @@ fn probe_tolerance(tol: f64) -> f64 {
     tol.max(1e-3)
 }
 
+/// The middles of the triangles of a mesh, the largest first, of the faces that `counts` takes.
+fn middles(meshed: &MeshedShell, counts: impl Fn(&MeshedFace) -> bool) -> Vec<Point3> {
+    let mut found: Vec<(f64, Point3)> = Vec::new();
+    for face in meshed.face_iter().filter(|face| counts(face)) {
+        let Some(mesh) = face.surface() else {
+            continue;
+        };
+        for [a, b, c] in triangles(&mesh) {
+            let area2 = (b - a).cross(c - a).magnitude2();
+            if area2.is_finite() {
+                let middle = Point3::new(
+                    (a.x + b.x + c.x) / 3.0,
+                    (a.y + b.y + c.y) / 3.0,
+                    (a.z + b.z + c.z) / 3.0,
+                );
+                found.push((area2, middle));
+            }
+        }
+    }
+    found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+    found.into_iter().map(|(_, middle)| middle).collect()
+}
+
+/// A component meshed to find points on it. A face narrower than the tolerance could mesh as the
+/// rest of its surface, and the points then lie nowhere near it: thin faces are meshed as strips,
+/// and [`face_mesh_within_bounds`] tells which still went astray.
+fn probe_mesh(comp: &Shell<Point3, Curve, Surface>, probe_tol: f64) -> MeshedShell {
+    let meshed = mesh_by_truck(comp, probe_tol);
+    crate::thin_face::mesh_thin_faces(comp, &meshed, probe_tol);
+    meshed
+}
+
 /// Points on a component to try it at: the middles of its triangles, the largest first. Without
 /// any triangle, the middle of a face's corners.
 fn interior_probe_points(comp: &Shell<Point3, Curve, Surface>, tol: f64) -> Vec<Point3> {
     let probe_tol = probe_tolerance(tol);
-    let middles = |meshed: &Shell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>| {
-        let mut found: Vec<(f64, Point3)> = Vec::new();
-        for f in meshed.face_iter() {
-            let Some(poly) = f.surface() else {
-                continue;
-            };
-            for [a, b, c] in triangles(&poly) {
-                let area2 = (b - a).cross(c - a).magnitude2();
-                if area2.is_finite() {
-                    let middle = Point3::new(
-                        (a.x + b.x + c.x) / 3.0,
-                        (a.y + b.y + c.y) / 3.0,
-                        (a.z + b.z + c.z) / 3.0,
-                    );
-                    found.push((area2, middle));
-                }
-            }
-        }
-        found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
-        found.into_iter().map(|(_, middle)| middle).collect::<Vec<_>>()
-    };
-
-    // A face narrower than the probe tolerance could mesh as the rest of its surface, and the
-    // sample point then lie nowhere near it.
-    let meshed = mesh_by_truck(comp, probe_tol);
-    crate::thin_face::mesh_thin_faces(comp, &meshed, probe_tol);
-    let points = middles(&meshed);
+    let meshed = probe_mesh(comp, probe_tol);
+    let points = middles(&meshed, |face| face_mesh_within_bounds(face, probe_tol));
     if !points.is_empty() {
         return points;
     }
-    let points = middles(&comp.robust_triangulation(probe_tol));
+    let points = middles(&meshed, |_| true);
+    if !points.is_empty() {
+        return points;
+    }
+    let points = middles(&comp.robust_triangulation(probe_tol), |_| true);
     if !points.is_empty() {
         return points;
     }
@@ -332,13 +341,14 @@ fn distance_over(pt: Point3, surface: &[[glam::DVec3; 3]], floor: f64) -> Option
 }
 
 /// The first of `points` that is clear of the other solid's surface by more than `margin`, or
-/// the one farthest from it. Where two solids touch, as a ball does the rod of its radius around
-/// it, their meshes run in and out of each other, and a point there can look inside or outside.
+/// the one farthest from it, and how far that is. Where two solids touch, as a ball does the rod
+/// of its radius around it, their meshes run in and out of each other, and a point there can look
+/// inside or outside.
 fn clear_of_surface(
     points: &[Point3],
     other_meshes: &[(PolygonMesh, bool)],
     margin: f64,
-) -> Option<Point3> {
+) -> Option<(Point3, f64)> {
     let glam = |p: Point3| glam::DVec3::new(p.x, p.y, p.z);
     let surface: Vec<[glam::DVec3; 3]> =
         other_meshes.iter().flat_map(|(mesh, _)| triangles(mesh)).map(|t| t.map(glam)).collect();
@@ -346,13 +356,43 @@ fn clear_of_surface(
     let mut farthest = -1.0;
     for &pt in points {
         if let Some(distance) = distance_over(pt, &surface, farthest) {
-            (best, farthest) = (Some(pt), distance);
+            (best, farthest) = (Some((pt, distance)), distance);
             if distance > margin {
                 break;
             }
         }
     }
     best
+}
+
+/// How far a point has to be from the other solid's surface for its mesh to tell the side the
+/// point is on: twice as far as the two meshes can be off together.
+fn clear_margin(tol: f64) -> f64 {
+    2.0 * (probe_tolerance(tol) + tol)
+}
+
+/// How often a ray from `pt` leaves a mesh, less how often it enters it.
+///
+/// Only signs are compared, and two triangles beside each other work out the same product for
+/// the side they share, so no triangle is too small to count and no ray gets between two.
+/// truck's own count leaves out triangles smaller than about 1e-6, whole meshes at times.
+fn signed_crossings(mesh: &PolygonMesh, pt: Point3, dir: Vector3) -> isize {
+    let mut crossings = 0;
+    for triangle in triangles(mesh) {
+        let [a, b, c] = triangle.map(|corner| corner - pt);
+        let sides = [b.cross(c), c.cross(a), a.cross(b)].map(|side| side.dot(dir));
+        let leaves = sides.iter().all(|&side| side > 0.0);
+        if !leaves && !sides.iter().all(|&side| side < 0.0) {
+            continue;
+        }
+        let ahead = a.dot(dir) * sides[0] + b.dot(dir) * sides[1] + c.dot(dir) * sides[2];
+        if leaves && ahead > 0.0 {
+            crossings += 1;
+        } else if !leaves && ahead < 0.0 {
+            crossings -= 1;
+        }
+    }
+    crossings
 }
 
 fn is_point_inside_mesh(pt: Point3, other_meshes: &[(PolygonMesh, bool)]) -> bool {
@@ -363,7 +403,7 @@ fn is_point_inside_mesh(pt: Point3, other_meshes: &[(PolygonMesh, bool)]) -> boo
             .iter()
             .map(|(mesh, oriented)| {
                 let sign = if *oriented { 1 } else { -1 };
-                sign * mesh.signed_crossing_faces(pt, dir)
+                sign * signed_crossings(mesh, pt, dir)
             })
             .sum();
         if crossings >= 1 {
@@ -379,14 +419,35 @@ fn is_component_inside_mesh(
     tol: f64,
 ) -> Result<bool> {
     let points = interior_probe_points(comp, tol);
-    // Twice as far as the two meshes can be off together.
-    let margin = 2.0 * (probe_tolerance(tol) + tol);
-    let pt = clear_of_surface(&points, other_meshes, margin).ok_or_else(|| {
+    let clear = clear_of_surface(&points, other_meshes, clear_margin(tol));
+    let (pt, _) = clear.ok_or_else(|| {
         CoreError::InvalidParameter(
             "brep boolean failed in classification: unknown component has no sample point".into(),
         )
     })?;
     Ok(is_point_inside_mesh(pt, other_meshes))
+}
+
+/// Whether the pieces cut from one solid lie on the side of the other they were put on.
+///
+/// The side comes from the direction in which the surfaces cross, which says little where they
+/// barely meet, as in the tip of a cone, and the pieces beside it take over a wrong one. A point
+/// well clear of the other solid settles it. A piece without such a point counts as right.
+fn pieces_lie(
+    inside: bool,
+    pieces: &Shell<Point3, Curve, Surface>,
+    other_meshes: &[(PolygonMesh, bool)],
+    tol: f64,
+) -> bool {
+    let margin = clear_margin(tol);
+    shell_connected_components(pieces).iter().all(|piece| {
+        let probe_tol = probe_tolerance(tol);
+        let on_piece = |face: &MeshedFace| face_mesh_within_bounds(face, probe_tol);
+        let points = middles(&probe_mesh(piece, probe_tol), on_piece);
+        clear_of_surface(&points, other_meshes, margin)
+            .filter(|&(_, distance)| distance > margin)
+            .is_none_or(|(pt, _)| is_point_inside_mesh(pt, other_meshes) == inside)
+    })
 }
 
 fn classify_coplanar_subfaces(
@@ -709,10 +770,11 @@ fn boolean_with_meshes(
     let mut first_error = None;
     for (index, &attempt) in attempts.iter().enumerate() {
         let suspect = after_failure || first_error.is_some();
-        match boolean_attempt(a, b, op, tol, attempt) {
+        let check = index > 0 || check_first;
+        match boolean_attempt(a, b, op, tol, attempt, check) {
             // Mesh alignments can also leave a solid that passes the topology checks but has
             // gaps, or a sliver face that meshes as the rest of its surface.
-            Ok(solid) if (index > 0 || check_first) && !result_is_sound(&solid, tol) => {
+            Ok(solid) if check && !result_is_sound(&solid, tol) => {
                 if index == 0 {
                     *rough = Some(solid);
                 }
@@ -954,34 +1016,39 @@ fn is_watertight(mesh: Result<(Vec<glam::DVec3>, Vec<[u32; 3]>)>) -> bool {
         .is_ok_and(|mesh| mesh.stats().is_watertight)
 }
 
+type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
+
 /// Whether every face's mesh stays near the face's own boundary.
+fn faces_mesh_within_bounds(shell: &MeshedShell, tolerance: f64) -> bool {
+    shell.face_iter().all(|face| face_mesh_within_bounds(face, tolerance))
+}
+
+/// Whether a face's mesh stays near the face's own boundary.
 ///
 /// A sliver face (two edges a hair apart along a seam) can be meshed as the rest of its surface
 /// instead of the sliver, which closes up but adds a whole surface's worth of volume.
-fn faces_mesh_within_bounds(shell: &MeshedShell, tolerance: f64) -> bool {
-    shell.face_iter().all(|face| {
-        let Some(mesh) = face.surface() else {
-            return true;
-        };
-        let mut bounds = BBox3::empty();
-        for edge in face.edge_iter() {
-            for &p in edge.curve().iter() {
-                bounds.expand_point(p);
-            }
+fn face_mesh_within_bounds(face: &MeshedFace, tolerance: f64) -> bool {
+    let Some(mesh) = face.surface() else {
+        return true;
+    };
+    let mut bounds = BBox3::empty();
+    for edge in face.edge_iter() {
+        for &p in edge.curve().iter() {
+            bounds.expand_point(p);
         }
-        if bounds.is_empty() {
-            return true;
-        }
-        // A face can bulge past its boundary, as a spherical cap does past its rim, but not by
-        // more than the boundary's own size.
-        let mut allowed = bounds;
-        allowed.expand_pad((bounds.max - bounds.min).magnitude() + tolerance * 4.0);
-        let mut mesh_bounds = BBox3::empty();
-        for &p in mesh.positions() {
-            mesh_bounds.expand_point(p);
-        }
-        mesh_bounds.is_empty() || allowed.contains_box(&mesh_bounds)
-    })
+    }
+    if bounds.is_empty() {
+        return true;
+    }
+    // A face can bulge past its boundary, as a spherical cap does past its rim, but not by more
+    // than the boundary's own size.
+    let mut allowed = bounds;
+    allowed.expand_pad((bounds.max - bounds.min).magnitude() + tolerance * 4.0);
+    let mut mesh_bounds = BBox3::empty();
+    for &p in mesh.positions() {
+        mesh_bounds.expand_point(p);
+    }
+    mesh_bounds.is_empty() || allowed.contains_box(&mesh_bounds)
 }
 
 fn boolean_attempt(
@@ -990,6 +1057,7 @@ fn boolean_attempt(
     op: BoolOp,
     tol: f64,
     attempt: MeshAttempt,
+    check: bool,
 ) -> std::result::Result<Solid, AttemptError> {
     let tess_tol = tol.max(TOLERANCE * 10.0);
     let shell0: Shell<Point3, Curve, Surface> = a.face_iter().cloned().collect();
@@ -1041,6 +1109,18 @@ fn boolean_attempt(
 
     let mut s0: ClassifiedShells<Point3, Curve, Surface> = cls0.partition_shells();
     let mut s1: ClassifiedShells<Point3, Curve, Surface> = cls1.partition_shells();
+
+    if check
+        && !(pieces_lie(true, &s0.and, &meshes1, tess_tol)
+            && pieces_lie(false, &s0.or, &meshes1, tess_tol)
+            && pieces_lie(true, &s1.and, &meshes0, tess_tol)
+            && pieces_lie(false, &s1.or, &meshes0, tess_tol))
+    {
+        return Err(failed(CoreError::InvalidParameter(format!(
+            "{} failed: the surfaces barely meet, and the parts inside and outside can't be told apart",
+            op.op_name()
+        ))));
+    }
 
     if !s0.unknown.is_empty() {
         classify_unknown_into(
@@ -1246,6 +1326,59 @@ mod tests {
                 .unwrap();
                 volumes(&cone, &tool, tol, &format!("size {size}, tip at {tip}"));
             }
+        }
+    }
+
+    #[test]
+    fn small_triangles_count_when_a_point_is_looked_for_inside() {
+        // Every triangle of this box is smaller than those truck's own count leaves out.
+        let cube = Brep::box_centered(DVec3::ZERO, DVec3::splat(8e-4)).unwrap();
+        let shell: Shell<Point3, Curve, Surface> = cube.solid().face_iter().cloned().collect();
+        let meshed = mesh_shell(&shell, 1e-5);
+        let meshes: Vec<(PolygonMesh, bool)> =
+            meshed.face_iter().map(|f| (f.surface().unwrap(), f.orientation())).collect();
+        for i in 0..40 {
+            let t = i as f64;
+            let dir = Vector3::new((1.3 * t).sin(), (2.1 * t).cos(), (0.7 * t + 1.0).sin());
+            let at = |r: f64| Point3::new(0.0, 0.0, 0.0) + dir.normalize() * r;
+            assert!(is_point_inside_mesh(at(3e-4), &meshes), "inside, {i}");
+            assert!(!is_point_inside_mesh(at(8e-4), &meshes), "outside, {i}");
+        }
+    }
+
+    /// Surfaces that pass exactly through the tip of a cone, without going any deeper into it.
+    /// The pieces inside and outside came out the wrong way round there: more was left of the
+    /// cone than there had been, or a ball inside out.
+    #[test]
+    fn a_surface_through_the_tip_of_a_cone_leaves_the_right_side() {
+        let volume = |solid: &Brep| {
+            let mesh = solid.to_mesh(0.005).unwrap();
+            let corner = |i: u32| mesh.vertices()[i as usize];
+            let six = |f: &[u32; 3]| corner(f[0]).dot(corner(f[1]).cross(corner(f[2])));
+            mesh.faces().iter().map(six).sum::<f64>() / 6.0
+        };
+        // The cone's radius and height, the tool's radius, and how the tool is turned.
+        for (radius, height, size, turns, is_ball) in [
+            (0.8, 0.9, 0.9, [129.0, 83.0, 292.0], true),
+            (1.3, 1.45, 1.05, [232.0, 99.0, 149.0], true),
+            (0.95, 1.85, 1.0, [250.0, 86.0, 150.0], false),
+        ] {
+            let cone = turned(&[(0.0, -height), (radius, -height), (0.0, 0.0)], 1.0);
+            let mut tool = if is_ball {
+                Brep::sphere(DVec3::new(size, 0.0, 0.0), size).unwrap()
+            } else {
+                Brep::cylinder(DVec3::new(size, 0.0, -1.0), size, 4.0).unwrap()
+            };
+            for (axis, turn) in [DVec3::Z, DVec3::Y, DVec3::Z].into_iter().zip(turns) {
+                tool = tool.rotate_axis(DVec3::ZERO, axis, turn).unwrap();
+            }
+            let left = volume(&cone.difference(&tool, 0.01).unwrap());
+            let shared = cone.intersection(&tool, 0.01).map_or(0.0, |solid| volume(&solid));
+            let whole = volume(&cone);
+            assert!(
+                shared > -1e-3 && shared < whole && (left + shared - whole).abs() < 0.02,
+                "{left} + {shared} for {whole}"
+            );
         }
     }
 
