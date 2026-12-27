@@ -1,5 +1,5 @@
-//! Groups saved for use in other graphs: one JSON file per group in `~/.locust/groups` (or the
-//! folder in `LOCUST_GROUPS_DIR`, e.g. one a team shares). A graph that uses a saved group gets its
+//! Groups saved for use in other graphs: one JSON file per group in `~/.montana/groups` (or the
+//! folder in `MONTANA_GROUPS_DIR`, e.g. one a team shares). A graph that uses a saved group gets its
 //! own copy of the definition, so graphs stay complete on their own and do not change when a saved
 //! group does.
 
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::preview::write_atomic;
 
-pub const ENV_DIR: &str = "LOCUST_GROUPS_DIR";
+pub const ENV_DIR: &str = "MONTANA_GROUPS_DIR";
 /// Largest group file read.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -24,7 +24,7 @@ pub fn default_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".locust").join("groups"))
+    Some(PathBuf::from(home).join(".montana").join("groups"))
 }
 
 /// [`default_dir`], or why there is none.
@@ -244,7 +244,7 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("locust_groups_{tag}_{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("montana_groups_{tag}_{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
         }

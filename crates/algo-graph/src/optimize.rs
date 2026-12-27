@@ -1169,7 +1169,7 @@ pub fn optimize(doc: &GraphDoc, spec: &OptimizeSpec, registry: &NodeRegistry) ->
         return Err(spec_error(vec![issue(
             "optimize_multi_objective",
             format!("this spec has {} objectives; run it with the Pareto solver", problem.objectives.len()),
-            Some("`locust optimize` and the optimize_graph MCP tool pick it by themselves; in Rust call optimize_pareto".into()),
+            Some("`montana optimize` and the optimize_graph MCP tool pick it by themselves; in Rust call optimize_pareto".into()),
         )]));
     }
     let s = &spec.solver;

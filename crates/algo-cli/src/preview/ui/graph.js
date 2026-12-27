@@ -1,4 +1,4 @@
-// Locust preview: the graph editor. Nodes as boxes on a canvas you can pan and zoom, wires drawn
+// Montana preview: the graph editor. Nodes as boxes on a canvas you can pan and zoom, wires drawn
 // between their ports. Add, move, wire, rename, duplicate and delete nodes, and type inputs'
 // values on the nodes themselves (sliders, boxes, checkboxes, text); every change is an ordinary
 // edit of the graph (undo, live re-run, Save, the AI's view over MCP).
@@ -402,7 +402,7 @@ const graphEditor = (() => {
 
   function noOperator(op) {
     const name = Groups.nameOf(op);
-    return name === null ? `Locust has no operator '${op}'` : `This graph has no group '${name}'`;
+    return name === null ? `Montana has no operator '${op}'` : `This graph has no group '${name}'`;
   }
 
   function curve(a, b) {

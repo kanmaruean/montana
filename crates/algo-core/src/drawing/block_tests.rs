@@ -242,7 +242,7 @@ fn views_for_other_scales_keep_their_text_size() {
         .filter(|r| r[0].1 == "DIMSTYLE")
         .map(|r| (value(r, "2"), value(r, "40")))
         .collect();
-    assert_eq!(styles[1..], [("LOCUST-ARROW-0-2_5MM", "50.0"), ("LOCUST-ARROW-0-2_5MM-AT200", "200.0")]);
+    assert_eq!(styles[1..], [("MONTANA-ARROW-0-2_5MM", "50.0"), ("MONTANA-ARROW-0-2_5MM-AT200", "200.0")]);
     let (_, hi) = d.bounds().unwrap();
     assert!(hi.y > 9000.0 + 12.0 * 200.0);
 }

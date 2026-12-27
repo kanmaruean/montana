@@ -468,7 +468,7 @@ pub fn write_dxf<W: Write>(drawing: &Drawing, writer: &mut W) -> Result<()> {
     let seed = tables.fonts.number_rest(d.next);
 
     let mut d = Dxf::new(writer, FIRST_FREE, &tables);
-    d.put(999, "Written by Locust")?;
+    d.put(999, "Written by Montana")?;
     d.section("HEADER")?;
     d.put(9, "$ACADVER")?;
     d.put(1, "AC1015")?;

@@ -8,7 +8,7 @@ use crate::error::Result;
 /// The first bytes of a binary DXF file.
 const BINARY: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
 
-/// Sections that hold nothing Locust shows; they can be most of a file.
+/// Sections that hold nothing Montana shows; they can be most of a file.
 const SKIPPED: [&[u8]; 3] = [b"CLASSES", b"THUMBNAILIMAGE", b"ACDSDATA"];
 
 /// The only objects of use: sheets, picture files, and the order things are drawn in.

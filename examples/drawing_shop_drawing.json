@@ -1,7 +1,7 @@
 {
  "version": "0.1",
  "name": "drawing_shop_drawing",
- "description": "A shop drawing from a 3D model, on the template of a made-up office. The hall, stage, screen and speakers are solids; `drawing_section` cuts the plan and looks at the front wall, and `equipment_blocks` makes the speaker's blocks for both. `dxf_sheet` takes the paper out of the office's DXF file, with new words in its title block, and `import_dxf` of the same file lends its layers (`drawing_layers`) and its dimension style (`style_from`). Run with: locust eval examples/drawing_shop_drawing.json --file template.file=examples/files/heron_template.dxf --file office.file=examples/files/heron_template.dxf --out hr-07.dxf",
+ "description": "A shop drawing from a 3D model, on the template of a made-up office. The hall, stage, screen and speakers are solids; `drawing_section` cuts the plan and looks at the front wall, and `equipment_blocks` makes the speaker's blocks for both. `dxf_sheet` takes the paper out of the office's DXF file, with new words in its title block, and `import_dxf` of the same file lends its layers (`drawing_layers`) and its dimension style (`style_from`). Run with: montana eval examples/drawing_shop_drawing.json --file template.file=examples/files/heron_template.dxf --file office.file=examples/files/heron_template.dxf --out hr-07.dxf",
  "nodes": [
   {
    "id": "outside",

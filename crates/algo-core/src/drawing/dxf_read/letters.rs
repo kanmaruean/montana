@@ -24,7 +24,7 @@ enum Page {
     Thai,
     /// The upper half of a single-byte page.
     Upper(&'static str),
-    /// Chinese, Japanese or Korean: two bytes to a letter, which Locust has no tables for.
+    /// Chinese, Japanese or Korean: two bytes to a letter, which Montana has no tables for.
     Double,
 }
 

@@ -47,7 +47,7 @@ impl Run {
     fn start(name: &str, graphs: &[&str]) -> Self {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        let home = std::env::temp_dir().join(format!("locust-{name}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("montana-{name}-{}", std::process::id()));
         // File dialogs complain about a user without a desktop.
         for folder in ["temp", "Desktop", "Documents", "Downloads"] {
             fs::create_dir_all(home.join(folder)).unwrap();
@@ -56,14 +56,14 @@ impl Run {
         for graph in &graphs {
             fs::write(graph, GRAPH).unwrap();
         }
-        let app = Command::new(env!("CARGO_BIN_EXE_locust-app"))
+        let app = Command::new(env!("CARGO_BIN_EXE_montana-app"))
             .args(&graphs)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("LOCALAPPDATA", &home)
             .env("TMP", home.join("temp"))
             .env("TEMP", home.join("temp"))
-            .env("LOCUST_APP_TEST", "1")
+            .env("MONTANA_APP_TEST", "1")
             .spawn()
             .unwrap();
         Self {
@@ -74,7 +74,7 @@ impl Run {
     }
 
     fn sessions(&self) -> PathBuf {
-        self.home.join(".locust").join("previews")
+        self.home.join(".montana").join("previews")
     }
 
     /// Try until there is an answer, while the app runs.
@@ -225,7 +225,7 @@ fn the_windows_share_a_menu_bar_and_the_last_one_ends_the_app() {
         run.wait("a menu bar", |_| (bar(window).1 == MENUS).then_some(()));
     }
     run.wait_for_page();
-    let data = run.home.join("Locust").join("WebView2");
+    let data = run.home.join("Montana").join("WebView2");
     assert!(is_there(&data), "WebView2 keeps its data elsewhere");
 
     post(a, WM_CLOSE, 0);
@@ -321,7 +321,7 @@ fn exports_ask_where_to_go() {
 #[ignore = "opens windows"]
 fn the_start_page_shows() {
     let mut run = Run::start("start", &[]);
-    let window = run.wait("a start window", |run| run.window("Locust"));
+    let window = run.wait("a start window", |run| run.window("Montana"));
     run.wait("a locust in the start window", |_| {
         let green = pixels(window).iter().filter(|p| p[..3] == GREEN).count();
         (green > 1000).then_some(())

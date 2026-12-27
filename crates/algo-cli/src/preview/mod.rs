@@ -1,4 +1,4 @@
-//! `locust preview`: a local browser window to look over a graph's model and edit its inputs
+//! `montana preview`: a local browser window to look over a graph's model and edit its inputs
 //! before finalizing it.
 //!
 //! A small server on the loopback interface serves the page (HTML, CSS and a WebGL viewer, all
@@ -9,7 +9,7 @@
 //! wires, renames and removes nodes, and keeps where each node sits in the graph file (`pos`).
 //!
 //! The window also has terminals (shells on this machine, for AI command-line tools) and shows
-//! graphs an AI sends through Locust's MCP server as they arrive. Because a terminal runs any
+//! graphs an AI sends through Montana's MCP server as they arrive. Because a terminal runs any
 //! command, every API call needs the random access token printed with the window's address: a
 //! page on another site, or another user of this machine, cannot use the server without it.
 
@@ -203,7 +203,7 @@ pub fn run(options: PreviewOptions, registry: NodeRegistry) -> Result<(), String
 
     let preview = Preview::start(&options.graph, texts, options.port, options.terminal, registry)?;
     let url = preview.address();
-    println!("Locust preview of '{}' at {url}", options.graph.display());
+    println!("Montana preview of '{}' at {url}", options.graph.display());
     println!("Edits are saved to the graph file only when you press Save. Press Ctrl+C to stop.");
     if preview.state.terminals.is_some() {
         println!(
@@ -228,13 +228,13 @@ pub fn check_graph_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A preview server running on its own thread, for `locust preview` and for each window of the
+/// A preview server running on its own thread, for `montana preview` and for each window of the
 /// desktop app. Dropping it ends its terminals, frees the port and removes the session file.
 pub struct Preview {
     pub state: Arc<PreviewState>,
     /// Something the user should know about, though the preview works.
     pub note: Option<String>,
-    /// Lets Locust's MCP server, started by an AI tool anywhere on this machine, find this window
+    /// Lets Montana's MCP server, started by an AI tool anywhere on this machine, find this window
     /// and show the graphs it works on. Removed when the preview stops normally; a file left by a
     /// preview that was killed is removed by the next MCP server that finds nothing there.
     _session: Option<SessionFile>,
@@ -362,7 +362,7 @@ fn check_token(state: &PreviewState, req: &Request) -> Result<(), Response> {
         Some(given) if same_token(given, &state.token) => Ok(()),
         _ => Err(Response::error(
             401,
-            "this needs the preview's access token: open the address `locust preview` printed, with its ?token=...",
+            "this needs the preview's access token: open the address `montana preview` printed, with its ?token=...",
         )),
     }
 }
@@ -409,7 +409,7 @@ pub fn handle(state: &PreviewState, req: Request) -> Response {
         ("GET", "/favicon.ico") => Response::new(204, "text/plain", ""),
         ("GET", "/api/ping") => Response::json(
             200,
-            &json!({ "ok": true, "app": "locust-preview", "graph_path": state.graph_path.display().to_string() }),
+            &json!({ "ok": true, "app": "montana-preview", "graph_path": state.graph_path.display().to_string() }),
         ),
         ("GET", "/api/state") => api_state(state),
         ("GET", "/api/stamp") => Response::json(200, &json!({ "ok": true, "stamp": file_stamp(&state.graph_path) })),
@@ -565,7 +565,7 @@ struct PushRequest {
     note: Option<String>,
 }
 
-/// Show a graph in every open window (from Locust's MCP server).
+/// Show a graph in every open window (from Montana's MCP server).
 fn api_push(state: &PreviewState, req: &Request) -> Response {
     let body: PushRequest = match serde_json::from_slice(&req.body) {
         Ok(b) => b,
@@ -577,7 +577,7 @@ fn api_push(state: &PreviewState, req: &Request) -> Response {
         (None, None) => return Response::error(400, "send the graph as 'graph_text' or 'graph'"),
     };
     if let Err(e) = serde_json::from_str::<GraphDoc>(&text) {
-        return Response::error(422, &format!("not shown: the graph is not valid JSON for Locust: {e}"));
+        return Response::error(422, &format!("not shown: the graph is not valid JSON for Montana: {e}"));
     }
     let clip = |s: String, n: usize| s.chars().take(n).collect::<String>();
     let source = clip(body.source.unwrap_or_else(|| "mcp".into()), 40);
@@ -777,7 +777,7 @@ fn api_term_new(state: &PreviewState, req: &Request) -> Response {
         env: vec![
             (link::ENV_URL.into(), state.url()),
             (link::ENV_TOKEN.into(), state.token.clone()),
-            ("LOCUST_GRAPH".into(), graph.display().to_string()),
+            ("MONTANA_GRAPH".into(), graph.display().to_string()),
         ],
         cols: size.cols,
         rows: size.rows,
@@ -1152,7 +1152,7 @@ fn api_save(state: &PreviewState, req: &Request) -> Response {
         Err(e) => return Response::error(400, &format!("bad request: {e}")),
     };
     if let Err(e) = serde_json::from_str::<GraphDoc>(&body.text) {
-        return Response::error(422, &format!("not saved: the graph is not valid JSON for Locust: {e}"));
+        return Response::error(422, &format!("not saved: the graph is not valid JSON for Montana: {e}"));
     }
     // From the stamp check to the rename, one save at a time: each connection has its own thread.
     let _saving = state.save_lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1207,7 +1207,7 @@ fn create_temp(dir: &Path, name: &str) -> io::Result<(PathBuf, File)> {
     let mut tries = 0;
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".{name}.locust-preview.{}.{n}.tmp", std::process::id()));
+        let tmp = dir.join(format!(".{name}.montana-preview.{}.{n}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
@@ -1278,13 +1278,13 @@ fn api_export(state: &PreviewState, req: &Request) -> Response {
         .with_header("Content-Disposition", &format!("attachment; filename=\"{stem}.{ext}\""));
     if let Some(step) = step {
         resp = resp
-            .with_header("X-Locust-Step-Mode", step.mode)
-            .with_header("X-Locust-Step-Faces", &step.faces.to_string());
+            .with_header("X-Montana-Step-Mode", step.mode)
+            .with_header("X-Montana-Step-Faces", &step.faces.to_string());
     }
     if let Some(note) = after_download(&out, kind) {
         // Node names go into it, and a header holds plain characters only.
         let plain: String = note.chars().map(|c| if matches!(c, ' '..='~') { c } else { '?' }).collect();
-        resp = resp.with_header("X-Locust-Export-Note", &plain);
+        resp = resp.with_header("X-Montana-Export-Note", &plain);
     }
     resp
 }

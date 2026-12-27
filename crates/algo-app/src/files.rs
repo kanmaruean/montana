@@ -33,7 +33,8 @@ pub fn temp_folder() -> io::Result<PathBuf> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = std::env::temp_dir().join(format!("locust-export-{}-{n}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("montana-export-{}-{n}", std::process::id()));
         match create_private(&folder) {
             // Left by an app that was killed and had the same process number.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}

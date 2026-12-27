@@ -1,7 +1,7 @@
 ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');
-FILE_NAME('wall_speaker.ifc','2026-12-24T00:00:00',(''),(''),'','Written by hand for Locust','');
+FILE_NAME('wall_speaker.ifc','2026-12-24T00:00:00',(''),(''),'','Written by hand for Montana','');
 FILE_SCHEMA(('IFC4'));
 ENDSEC;
 DATA;

@@ -1,7 +1,7 @@
 {
   "version": "0.1",
   "name": "import_step_bracket",
-  "description": "Edit a part made in another CAD program: `import_step` reads an angle bracket from a STEP file as an exact B-Rep solid (60 x 40 x 40 mm, a filleted inner corner and four 8 mm bolt holes), and `brep_difference` cuts a 12 mm cable hole through its base. The result is still an exact solid, so it exports to STEP for CAD. Run with the file: locust eval examples/import_step_bracket.json --file part.file=examples/files/angle_bracket.step -o bracket.step",
+  "description": "Edit a part made in another CAD program: `import_step` reads an angle bracket from a STEP file as an exact B-Rep solid (60 x 40 x 40 mm, a filleted inner corner and four 8 mm bolt holes), and `brep_difference` cuts a 12 mm cable hole through its base. The result is still an exact solid, so it exports to STEP for CAD. Run with the file: montana eval examples/import_step_bracket.json --file part.file=examples/files/angle_bracket.step -o bracket.step",
   "nodes": [
     {
       "id": "part",

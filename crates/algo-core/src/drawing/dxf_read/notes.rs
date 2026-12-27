@@ -54,7 +54,7 @@ impl Notes {
         out.extend(self.counted.iter().map(|(what, n)| what.replacen('#', &n.to_string(), 1)));
         if !self.left_out.is_empty() {
             let kinds: Vec<String> = self.left_out.iter().map(|(kind, n)| format!("{kind} {n}")).collect();
-            out.push(format!("left out, as Locust has no shape for them: {}", kinds.join(", ")));
+            out.push(format!("left out, as Montana has no shape for them: {}", kinds.join(", ")));
         }
         out
     }

@@ -1,5 +1,5 @@
-// Locust preview window: look over a graph's model and edit its inputs with live re-evaluation.
-// Plain JavaScript and WebGL2, nothing loaded from the internet. Served by `locust preview`.
+// Montana preview window: look over a graph's model and edit its inputs with live re-evaluation.
+// Plain JavaScript and WebGL2, nothing loaded from the internet. Served by `montana preview`.
 'use strict';
 
 // ---------------------------------------------------------------------------------------------
@@ -169,9 +169,9 @@ function niceCeil(v) {
   return 10 * p;
 }
 
-// The access token `locust preview` printed with the address: it arrives once as ?token=..., is
+// The access token `montana preview` printed with the address: it arrives once as ?token=..., is
 // kept for this origin (the terminal frame reads it too) and is dropped from the address bar.
-const TOKEN_KEY = 'locust-preview-token';
+const TOKEN_KEY = 'montana-preview-token';
 (() => {
   const params = new URLSearchParams(location.search);
   const token = params.get('token');
@@ -184,7 +184,7 @@ const TOKEN_KEY = 'locust-preview-token';
 })();
 
 async function api(method, path, body) {
-  const init = { method, headers: { 'X-Locust-Token': localStorage.getItem(TOKEN_KEY) || '' } };
+  const init = { method, headers: { 'X-Montana-Token': localStorage.getItem(TOKEN_KEY) || '' } };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -480,7 +480,7 @@ function editCommand(name, onGraph) {
 }
 
 // What the desktop app's menus and its close button call.
-window.locustWindow = {
+window.montanaWindow = {
   undo() { editCommand('undo', undo); },
   redo() { editCommand('redo', redo); },
   save() { save(false); },
@@ -1007,7 +1007,7 @@ function jsonEditor(idx, port, value) {
 // float over the 3D view, with the same controls as on the nodes.
 // ---------------------------------------------------------------------------------------------
 
-const QUICK_KEY = 'locust-preview-inputs-card';
+const QUICK_KEY = 'montana-preview-inputs-card';
 
 const quickInputs = (() => {
   const card = $('quick');
@@ -1169,7 +1169,7 @@ async function runEval() {
       ? decodeScene(await res.arrayBuffer())
       : await res.json();
   } catch (e) {
-    result = { ok: false, error: `The preview server did not answer (${e.message}). Is \`locust preview\` still running?` };
+    result = { ok: false, error: `The preview server did not answer (${e.message}). Is \`montana preview\` still running?` };
   }
   // A layer sent as "you have it" that the viewer no longer holds: ask again for all of them.
   S.sendAll = result.ok && result.layers.some((l) => l.reuse && !viewer.has(l.key));
@@ -2108,7 +2108,7 @@ function loadText(text, stamp) {
   S.ranges = new Map();
   S.rawJson.clear();
   $('graph-desc').textContent = [S.root.name, S.root.description].filter(Boolean).join(' — ');
-  document.title = `${S.root.name || S.path} · Locust preview`;
+  document.title = `${S.root.name || S.path} · Montana preview`;
   renderGraph(true);
   updateDirty();
   updateUndoButtons();
@@ -2201,7 +2201,7 @@ async function exportAs(format) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     reportStepMode(res.headers);
-    const note = res.headers.get('X-Locust-Export-Note');
+    const note = res.headers.get('X-Montana-Export-Note');
     if (note) showBanner(`Exported ${name}. Note: ${note}`, [['OK', () => {}]]);
   } catch (e) {
     showBanner(`Export failed: ${e.message}`, [['OK', () => {}]]);
@@ -2213,8 +2213,8 @@ async function exportAs(format) {
 // Say which kind of STEP file was downloaded: a faceted one (one flat face per triangle) looks
 // like a CAD file but cannot be edited, and large ones are refused by CAD importers.
 function reportStepMode(headers) {
-  const mode = headers.get('X-Locust-Step-Mode');
-  const faces = Number(headers.get('X-Locust-Step-Faces') || 0).toLocaleString();
+  const mode = headers.get('X-Montana-Step-Mode');
+  const faces = Number(headers.get('X-Montana-Step-Faces') || 0).toLocaleString();
   if (mode === 'faceted_brep') {
     showBanner(`Faceted STEP: the graph outputs meshes, so its ${faces} triangles were written as flat faces, not exact surfaces. ` +
       'CAD tools cannot edit it and may refuse a file this large. For an editable part, end the graph in B-Rep nodes such as brep_pipe.',
@@ -2248,7 +2248,7 @@ async function watchFile() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Live updates: graphs an AI sends through Locust's MCP server
+// Live updates: graphs an AI sends through Montana's MCP server
 // ---------------------------------------------------------------------------------------------
 
 function toast(text) {
@@ -2360,7 +2360,7 @@ async function saveGroup(name, replace = false) {
 // Terminal dock
 // ---------------------------------------------------------------------------------------------
 
-const DOCK_KEY = 'locust-preview-terminal-height';
+const DOCK_KEY = 'montana-preview-terminal-height';
 
 function toggleTerminal(show) {
   const dock = $('term-dock');
@@ -2410,8 +2410,8 @@ function toggleTerminal(show) {
 // The middle: 3D model, node graph, or both
 // ---------------------------------------------------------------------------------------------
 
-const CENTER_KEY = 'locust-preview-center';
-const SPLIT_KEY = 'locust-preview-split';
+const CENTER_KEY = 'montana-preview-center';
+const SPLIT_KEY = 'montana-preview-split';
 
 function setCenter(mode) {
   if (!['model', 'graph', 'split'].includes(mode)) mode = 'split';

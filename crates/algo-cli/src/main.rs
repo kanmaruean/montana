@@ -18,7 +18,7 @@ use crate::export_io::{Picture, ExportKind, StepRequirement, StepWritten, after_
 
 #[derive(Parser)]
 #[command(
-    name = "locust",
+    name = "montana",
     version,
     about = "AI-first Grasshopper-inspired algorithmic design CLI & MCP server in Rust"
 )]
@@ -175,7 +175,7 @@ enum Commands {
     /// when Save is pressed.
     ///
     /// The window has a terminal (Ctrl+`) for AI command-line tools such as Claude Code or Codex
-    /// CLI. Graphs an AI sends through `locust mcp` (preview_show_graph, or eval_graph /
+    /// CLI. Graphs an AI sends through `montana mcp` (preview_show_graph, or eval_graph /
     /// render_graph) appear in the window as they arrive, and the AI can read the window's graph
     /// with preview_get_graph.
     Preview {
@@ -202,7 +202,7 @@ enum Commands {
     /// Save node groups for use in other graphs, and copy saved ones into a graph.
     ///
     /// A group is a set of nodes used as one node (`"op": "group:NAME"`), defined under `groups` in
-    /// the graph. Saved groups are JSON files in ~/.locust/groups, or in the folder LOCUST_GROUPS_DIR
+    /// the graph. Saved groups are JSON files in ~/.montana/groups, or in the folder MONTANA_GROUPS_DIR
     /// names. A graph gets its own copy, so it does not change when a saved group does.
     Group {
         #[command(subcommand)]
@@ -210,11 +210,11 @@ enum Commands {
     },
     /// Start an MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
     ///
-    /// When a `locust preview` window is open (found through LOCUST_PREVIEW_URL and
-    /// LOCUST_PREVIEW_TOKEN, set in its terminal, or else the newest one in ~/.locust/previews),
+    /// When a `montana preview` window is open (found through MONTANA_PREVIEW_URL and
+    /// MONTANA_PREVIEW_TOKEN, set in its terminal, or else the newest one in ~/.montana/previews),
     /// graphs that evaluate are shown there live, and preview_get_graph reads it.
     Mcp {
-        /// Never connect to a preview window (also LOCUST_PREVIEW=off).
+        /// Never connect to a preview window (also MONTANA_PREVIEW=off).
         #[arg(long)]
         no_preview: bool,
     },

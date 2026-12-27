@@ -198,7 +198,7 @@ fn letters_are_text_in_fonts_that_come_with_the_file() {
     let latin = page.lines().find(|l| l.contains(">]TJ")).unwrap();
     assert!(!latin.trim_start_matches("[<").trim_end_matches(">]TJ").contains('>'), "{latin}");
     assert!(page.contains(" 0.000000 0.000000 1.000000 10 20 Tm\n"), "{page}");
-    // Thai says what it says in one piece, and so does a sign no font of Locust has.
+    // Thai says what it says in one piece, and so does a sign no font of Montana has.
     assert!(page.contains(&format!("/Span<</ActualText<FEFF{}>>>BDC", file::utf16("ห้องน้ำ"))), "{page}");
     assert!(page.contains(&format!("/Span<</ActualText<FEFF{}>>>BDC", file::utf16(" 漢"))), "{page}");
     assert_eq!(page.matches("BDC").count(), page.matches("EMC").count());

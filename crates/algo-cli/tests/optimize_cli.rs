@@ -1,4 +1,4 @@
-//! End-to-end checks of `locust optimize` through the built binary: exit codes, `--out`, and the
+//! End-to-end checks of `montana optimize` through the built binary: exit codes, `--out`, and the
 //! `--method` / `--seed` / `--max-evaluations` / `--spec` overrides.
 
 use std::fs;
@@ -15,11 +15,11 @@ fn tmp(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
 
-fn locust(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_locust"))
+fn montana(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_montana"))
         .args(args)
         .output()
-        .expect("run locust")
+        .expect("run montana")
 }
 
 fn stdout_json(out: &Output) -> Value {
@@ -37,7 +37,7 @@ fn optimize_writes_the_best_graph_and_applies_overrides() {
     let best_path = tmp("optimize_cli_best.json");
     let _ = fs::remove_file(&best_path);
     let graph = example("truss_tower_sizing.json");
-    let out = locust(&[
+    let out = montana(&[
         "optimize",
         graph.to_str().unwrap(),
         "--method",
@@ -71,7 +71,7 @@ fn optimize_writes_the_best_graph_and_applies_overrides() {
 #[test]
 fn optimize_sizes_the_portal_frame() {
     let graph = example("portal_frame_sizing.json");
-    let out = locust(&["optimize", graph.to_str().unwrap(), "--max-evaluations", "300", "--json"]);
+    let out = montana(&["optimize", graph.to_str().unwrap(), "--max-evaluations", "300", "--json"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let report = &stdout_json(&out)["report"];
     assert_eq!(report["best"]["feasible"], true);
@@ -96,7 +96,7 @@ fn optimize_sizes_a_frame_for_every_load_combination() {
     });
     let spec_path = tmp("optimize_cli_combinations_spec.json");
     fs::write(&spec_path, spec.to_string()).unwrap();
-    let out = locust(&["optimize", graph.to_str().unwrap(), "--spec", spec_path.to_str().unwrap(), "--json"]);
+    let out = montana(&["optimize", graph.to_str().unwrap(), "--spec", spec_path.to_str().unwrap(), "--json"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let report = &stdout_json(&out)["report"];
     let best = report["best"]["genes"][0]["value"].as_f64().unwrap();
@@ -111,7 +111,7 @@ fn optimize_sizes_a_frame_for_every_load_combination() {
         }
         let path = tmp("optimize_cli_combinations.json");
         fs::write(&path, doc.to_string()).unwrap();
-        let out = stdout_json(&locust(&["eval", path.to_str().unwrap(), "--json"]));
+        let out = stdout_json(&montana(&["eval", path.to_str().unwrap(), "--json"]));
         let outputs = out["report"]["outputs"].as_array().unwrap();
         outputs.iter().find(|o| o["endpoint"] == "fe.max_utilization").unwrap()["values"][0].as_f64().unwrap()
     };
@@ -129,7 +129,7 @@ fn optimize_exits_with_failure_when_no_design_is_feasible() {
     let spec_path = tmp("optimize_cli_infeasible_spec.json");
     fs::write(&spec_path, spec.to_string()).unwrap();
 
-    let out = locust(&[
+    let out = montana(&[
         "optimize",
         graph.to_str().unwrap(),
         "--spec",
@@ -147,7 +147,7 @@ fn optimize_exits_with_failure_when_no_design_is_feasible() {
 #[test]
 fn optimize_without_a_setup_fails_with_a_hint() {
     let graph = example("pipe_truss_tower.json");
-    let out = locust(&["optimize", graph.to_str().unwrap()]);
+    let out = montana(&["optimize", graph.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("no `optimize` block"), "{text}");
@@ -165,7 +165,7 @@ fn optimize_with_several_objectives_writes_the_pareto_front() {
     let csv = tmp("optimize_cli_front.csv");
     let balanced = tmp("optimize_cli_balanced.json");
     let graph = example("truss_tower_tradeoff.json");
-    let out = locust(&[
+    let out = montana(&[
         "optimize",
         graph.to_str().unwrap(),
         "--max-evaluations",
@@ -209,9 +209,9 @@ fn optimize_with_several_objectives_writes_the_pareto_front() {
     assert_eq!(leg_d["inputs"]["start"], front[b]["genes"][0]["value"]);
 
     // Annealing handles one objective only, and the front options need several.
-    let out = locust(&["optimize", graph.to_str().unwrap(), "--method", "annealing"]);
+    let out = montana(&["optimize", graph.to_str().unwrap(), "--method", "annealing"]);
     assert_eq!(out.status.code(), Some(1));
-    let out = locust(&["optimize", example("truss_tower_sizing.json").to_str().unwrap(), "--front-csv", csv.to_str().unwrap()]);
+    let out = montana(&["optimize", example("truss_tower_sizing.json").to_str().unwrap(), "--front-csv", csv.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("two or more `objectives`"), "{text}");
@@ -230,7 +230,7 @@ fn several_objectives_with_nothing_feasible_name_the_least_violating_design() {
     fs::write(dir.join("front_01.json"), "{}").unwrap();
     let csv = tmp("optimize_cli_infeasible_front.csv");
     let least = tmp("optimize_cli_least_violating.json");
-    let out = locust(&[
+    let out = montana(&[
         "optimize",
         graph.to_str().unwrap(),
         "--max-evaluations",
@@ -256,7 +256,7 @@ fn several_objectives_with_nothing_feasible_name_the_least_violating_design() {
     assert!(table.lines().nth(1).unwrap().starts_with("1,false,false,"), "{table}");
 
     // The text report shows the binding constraint of the least-violating design.
-    let out = locust(&["optimize", graph.to_str().unwrap(), "--max-evaluations", "120"]);
+    let out = montana(&["optimize", graph.to_str().unwrap(), "--max-evaluations", "120"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("constraints at the least-violating design"), "{text}");
     assert!(text.contains("VIOLATED"), "{text}");

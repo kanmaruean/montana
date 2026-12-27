@@ -24,7 +24,7 @@ pub const STAYS_OPEN: bool = false;
 pub const PAGE_SHORTCUTS: bool = true;
 
 /// Name of the `.desktop` file and of the icon: the desktop finds both by the windows' class.
-const NAME: &str = "locust-app";
+const NAME: &str = "montana-app";
 
 thread_local! {
     /// The shortcuts of the menu items, by title: `attach_menu` writes them in the menus.
@@ -35,10 +35,10 @@ thread_local! {
 
 pub fn event_loop() -> EventLoop<AppEvent> {
     glib::set_prgname(Some(NAME));
-    glib::set_application_name("Locust");
+    glib::set_application_name("Montana");
     if gtk::init().is_err() {
         eprintln!(
-            "Locust found no screen to open its window on. `locust preview GRAPH.json` serves the same page to a browser."
+            "Montana found no screen to open its window on. `montana preview GRAPH.json` serves the same page to a browser."
         );
         std::process::exit(1);
     }
@@ -103,8 +103,8 @@ pub fn note_unsaved(any: bool) {
             let window = None::<&gtk::Window>;
             let flags = gtk::ApplicationInhibitFlags::LOGOUT;
             // It answers 0 where nothing can be held up. GNOME knows the app only by the reason: an id
-            // would let only one Locust run, and it would not hear of graphs opened later.
-            let id = app.inhibit(window, flags, Some("Locust has unsaved changes."));
+            // would let only one Montana run, and it would not hear of graphs opened later.
+            let id = app.inhibit(window, flags, Some("Montana has unsaved changes."));
             *hold = Some(id).filter(|id| *id != 0);
         } else if !any && let Some(id) = hold.take() {
             app.uninhibit(id);

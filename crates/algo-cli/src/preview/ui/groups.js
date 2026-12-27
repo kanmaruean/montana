@@ -1,4 +1,4 @@
-// Locust preview: node groups. Changes to a graph that involve groups (making one from nodes,
+// Montana preview: node groups. Changes to a graph that involve groups (making one from nodes,
 // taking one apart, renaming its ports, copying one in), and the ports a group node has. Everything
 // here works on plain graph objects: no page and no state, so it can be checked on its own.
 // Functions that change a graph do so in place, and those that give { error } may leave it half

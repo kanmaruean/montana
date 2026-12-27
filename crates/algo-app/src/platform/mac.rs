@@ -78,7 +78,7 @@ pub fn fill_bar(
     about: &PredefinedMenuItem,
 ) {
     let line = PredefinedMenuItem::separator;
-    let app = Submenu::new("Locust", true);
+    let app = Submenu::new("Montana", true);
     let _ = app.append_items(&[
         about,
         &line(),

@@ -28,21 +28,21 @@ impl Drop for App {
 #[test]
 #[ignore = "opens a window"]
 fn a_graph_opens_in_a_window_and_its_page_runs() {
-    let home = std::env::temp_dir().join(format!("locust-window-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("montana-window-{}", std::process::id()));
     fs::create_dir_all(&home).unwrap();
     let graph = home.join("graph.json");
     fs::write(&graph, GRAPH).unwrap();
-    let mut app = App(Command::new(env!("CARGO_BIN_EXE_locust-app"))
+    let mut app = App(Command::new(env!("CARGO_BIN_EXE_montana-app"))
         .arg(&graph)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         // On Windows, where the browser keeps its data, and errors in the log instead of a box.
         .env("LOCALAPPDATA", &home)
-        .env("LOCUST_APP_TEST", "1")
+        .env("MONTANA_APP_TEST", "1")
         .spawn()
         .unwrap());
 
-    let sessions = home.join(".locust").join("previews");
+    let sessions = home.join(".montana").join("previews");
     let deadline = Instant::now() + Duration::from_secs(60);
     let page = loop {
         if let Some(status) = app.0.try_wait().unwrap() {

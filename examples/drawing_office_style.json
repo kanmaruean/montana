@@ -1,7 +1,7 @@
 {
   "version": "0.1",
   "name": "drawing_office_style",
-  "description": "The front wall of a made-up lecture hall, drawn in the style of an office. `import_dxf` reads one of the office's DXF files, and `drawing_dimensions` takes its dimension style from there (`style_from`, `style`): text, ticks, offsets, the MM after each size and the red lines are the office's own, and the DXF written has that style and its tick under their own names. Fonts, text heights, arrows and gaps of the notes, the title and the title block are given to the hundredth of a millimetre and written exactly so. Run with the office's file: locust eval examples/drawing_office_style.json --file office.file=examples/files/heron_office.dxf --out front_wall.dxf",
+  "description": "The front wall of a made-up lecture hall, drawn in the style of an office. `import_dxf` reads one of the office's DXF files, and `drawing_dimensions` takes its dimension style from there (`style_from`, `style`): text, ticks, offsets, the MM after each size and the red lines are the office's own, and the DXF written has that style and its tick under their own names. Fonts, text heights, arrows and gaps of the notes, the title and the title block are given to the hundredth of a millimetre and written exactly so. Run with the office's file: montana eval examples/drawing_office_style.json --file office.file=examples/files/heron_office.dxf --out front_wall.dxf",
   "nodes": [
     {"id": "office", "op": "import_dxf"},
     {"id": "wall", "op": "rectangle", "inputs": {"center": [0.0, 1500.0, 0.0], "width": 7400.0, "depth": 3000.0}},

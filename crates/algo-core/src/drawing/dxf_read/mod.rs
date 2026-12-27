@@ -3,7 +3,7 @@
 //!
 //! Everything comes in as seen from the top, in millimetres. Blocks stay blocks, each made once
 //! and shared. Dimensions, tables and leaders come in as the lines and text they show. What
-//! Locust has no shape for is left out and counted in the notes.
+//! Montana has no shape for is left out and counted in the notes.
 //!
 //! Files are not trusted: blocks that hold themselves, impossible numbers and blocks inside blocks
 //! that multiply into millions of shapes are left out with a note, never followed.

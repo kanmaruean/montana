@@ -30,7 +30,7 @@ use crate::section::SectionShape;
 /// Longest text an IFC label or identifier holds.
 const MAX_LABEL: usize = 255;
 
-/// Mid-depth centre: where Locust's centre lines run through a section.
+/// Mid-depth centre: where Montana's centre lines run through a section.
 const CARDINAL_CENTRE: u8 = 5;
 
 /// How far glass is seen through, from 0 to 1.
@@ -40,7 +40,7 @@ const GLASS_TRANSPARENCY: f64 = 0.6;
 pub fn write_ifc<W: Write>(building: &Building, project: &str, writer: &mut W) -> Result<()> {
     building.check()?;
     let b = building.clone().in_metres();
-    let project = [b.project.as_str(), project, "Locust model"].into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default();
+    let project = [b.project.as_str(), project, "Montana model"].into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default();
     let name = if b.name.trim().is_empty() { "Building" } else { b.name.as_str() };
     let levels = b.levels();
     let labels = [project, name].into_iter().chain(levels.iter().map(|l| l.name.as_str()));
@@ -65,7 +65,7 @@ pub fn write_ifc<W: Write>(building: &Building, project: &str, writer: &mut W) -
     // The date is left at zero on purpose: the same graph gives the same file.
     writeln!(
         writer,
-        "FILE_NAME({},'1970-01-01T00:00:00',(''),(''),'Locust {version}','Locust {version}','');",
+        "FILE_NAME({},'1970-01-01T00:00:00',(''),(''),'Montana {version}','Montana {version}','');",
         text(&format!("{project}.ifc")),
         version = env!("CARGO_PKG_VERSION")
     )?;

@@ -17,7 +17,7 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// The user's list, in `~/.locust/recent.json`.
+    /// The user's list, in `~/.montana/recent.json`.
     pub fn of_user() -> Self {
         Self::load(link::sessions_dir().and_then(|dir| Some(dir.parent()?.join("recent.json"))))
     }
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn keeps_the_newest_first_once_each_and_only_what_exists() {
-        let dir = std::env::temp_dir().join(format!("locust-recent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana-recent-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("lists").join("recent.json");
         let graph = |i: usize| dir.join(format!("{i}.json"));

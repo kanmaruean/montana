@@ -1,5 +1,5 @@
 //! The fonts texts are written in: what CAD programs and Windows call them, and how high and wide
-//! their letters are, measured from their files. Locust doesn't have those: its own pictures show
+//! their letters are, measured from their files. Montana doesn't have those: its own pictures show
 //! letters like them (`glyphs.rs`).
 
 use std::collections::{BTreeSet, HashMap};

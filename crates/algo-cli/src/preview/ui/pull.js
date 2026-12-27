@@ -1,4 +1,4 @@
-// Locust preview: pulling points of a form-found shape. Finding the point under the pointer, moving
+// Montana preview: pulling points of a form-found shape. Finding the point under the pointer, moving
 // it with the pointer, and the edit that keeps it there. Everything here works on plain values: no
 // page and no state, so it can be checked on its own. Loaded before app.js.
 //

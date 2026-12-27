@@ -152,11 +152,11 @@ impl CadStyle {
         format!("{}°", self.number(degrees, decimals, (zeros & 1) * 4 + (zeros & 2) * 4))
     }
 
-    /// Whether Locust can draw what it says.
+    /// Whether Montana can draw what it says.
     fn check(&self) -> Result<()> {
         let out = |what: &str, way: &str| {
             Err(bad(format!(
-                "dimension style `{}` writes {what}, which Locust can't draw yet; {way} in the CAD program and save the DXF again, or leave `style` out and use `ends`, `decimals` and `text_height_mm`",
+                "dimension style `{}` writes {what}, which Montana can't draw yet; {way} in the CAD program and save the DXF again, or leave `style` out and use `ends`, `decimals` and `text_height_mm`",
                 self.name
             )))
         };
@@ -217,7 +217,7 @@ impl DimStyle {
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         let style: &'static CadStyle = match kept.iter().find(|k| ***k == *style) {
             Some(known) => known,
-            None if kept.len() >= MOST => return Err(bad("too many dimension styles were read; start Locust again")),
+            None if kept.len() >= MOST => return Err(bad("too many dimension styles were read; start Montana again")),
             None => {
                 kept.push(Box::leak(Box::new(style.clone())));
                 kept[kept.len() - 1]

@@ -39,7 +39,7 @@ pub(super) fn holds_font(raw: &[u8]) -> bool {
 }
 
 /// Wrap a text to its width, but into no more lines than CAD made of it, told by the height it takes
-/// there: with narrower fonts than Locust counts with, more fits on a line.
+/// there: with narrower fonts than Montana counts with, more fits on a line.
 fn wrap_as_shown(text: &str, width: f64, height: Option<f64>, letters: Lettering) -> String {
     let most = height.filter(|h| *h > 0.0).map(|h| ((h - 1.0) / LINE_PITCH).round().max(0.0) as usize + 1);
     let most = most.unwrap_or(usize::MAX).max(text.split('\n').count());
@@ -119,7 +119,7 @@ impl<'a, 'f> Build<'a, 'f> {
         self.note_stored(t.stored);
         if let Some(font) = t.font.as_ref().filter(|_| t.text.chars().any(|c| c.is_ascii_alphabetic())) {
             self.notes.name(
-                "texts are shown in Locust's own letters. If one of these SHX fonts shows Latin letters as Thai or as symbols, the Latin letters are seen here: #",
+                "texts are shown in Montana's own letters. If one of these SHX fonts shows Latin letters as Thai or as symbols, the Latin letters are seen here: #",
                 font,
             );
         }

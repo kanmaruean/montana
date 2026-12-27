@@ -2710,7 +2710,7 @@ impl NodeOp for TrussAnalysisNode {
                 out_port("reactions_kn", ValueType::Vector, "Reaction force per support in kN, in the order of `supports`"),
                 out_port("max_displacement_mm", ValueType::Number, "Largest node displacement in mm"),
                 out_port("max_utilization", ValueType::Number, "Largest member utilization"),
-                out_port("mass_kg", ValueType::Number, "Total member mass in kg (length x area x density), e.g. as an objective for `locust optimize`"),
+                out_port("mass_kg", ValueType::Number, "Total member mass in kg (length x area x density), e.g. as an objective for `montana optimize`"),
                 out_port("mesh", ValueType::Mesh, "Members as prisms coloured by utilization: blue 0, green 0.5, yellow 0.75, red 1, magenta above 1"),
             ],
         }

@@ -10,7 +10,7 @@ mod icon;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon.rs");
-    println!("cargo:rerun-if-changed=windows/locust.manifest");
+    println!("cargo:rerun-if-changed=windows/montana.manifest");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -28,15 +28,15 @@ fn main() {
 fn add_resources() {
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     let folder = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    let ico = format!("{out}/locust.ico");
+    let ico = format!("{out}/montana.ico");
     std::fs::write(&ico, icon::ico()).expect("the icon can be written");
     winresource::WindowsResource::new()
         .set_icon(&ico)
-        .set_manifest_file(&format!("{folder}/windows/locust.manifest"))
+        .set_manifest_file(&format!("{folder}/windows/montana.manifest"))
         .set_language(0x0409) // English (United States)
-        .set("ProductName", "Locust")
-        .set("FileDescription", "Locust")
-        .set("OriginalFilename", "Locust.exe")
+        .set("ProductName", "Montana")
+        .set("FileDescription", "Montana")
+        .set("OriginalFilename", "Montana.exe")
         .compile()
         .expect("the resources compile (they need rc.exe from the Windows SDK)");
 }

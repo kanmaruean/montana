@@ -48,8 +48,8 @@ fn need_webview2() {
         return;
     }
     let text = format!(
-        "Locust needs the Microsoft Edge WebView2 Runtime, which is not installed on this PC.\n\n\
-         Run its installer from Microsoft, then start Locust again:\n{GET_WEBVIEW2}"
+        "Montana needs the Microsoft Edge WebView2 Runtime, which is not installed on this PC.\n\n\
+         Run its installer from Microsoft, then start Montana again:\n{GET_WEBVIEW2}"
     );
     let buttons = MessageButtons::OkCancelCustom(GET.into(), "Close".into());
     if show_error(&text, buttons) == MessageDialogResult::Custom(GET.into()) {
@@ -59,15 +59,15 @@ fn need_webview2() {
 }
 
 /// Show an error that no window of the app can show, and wait for the answer. The window tests
-/// set `LOCUST_APP_TEST`, as nobody is there to answer: then it is only printed.
+/// set `MONTANA_APP_TEST`, as nobody is there to answer: then it is only printed.
 fn show_error(text: &str, buttons: MessageButtons) -> MessageDialogResult {
     eprintln!("{text}");
-    if std::env::var_os("LOCUST_APP_TEST").is_some() {
+    if std::env::var_os("MONTANA_APP_TEST").is_some() {
         return MessageDialogResult::Cancel;
     }
     MessageDialog::new()
         .set_level(MessageLevel::Error)
-        .set_title("Locust")
+        .set_title("Montana")
         .set_description(text)
         .set_buttons(buttons)
         .show()
@@ -124,7 +124,7 @@ fn data_folder() -> PathBuf {
         .filter(|folder| folder.is_absolute())
         .or_else(|| Some(std::env::home_dir()?.join(r"AppData\Local")))
         .unwrap_or_else(std::env::temp_dir)
-        .join(r"Locust\WebView2")
+        .join(r"Montana\WebView2")
 }
 
 /// When a web view fails there is mostly no window to show a message in, and no console to print
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn webview2_keeps_its_data_in_the_users_folder() {
         let folder = data_folder();
-        assert!(folder.is_absolute() && folder.ends_with(r"Locust\WebView2"));
+        assert!(folder.is_absolute() && folder.ends_with(r"Montana\WebView2"));
         assert!(!folder.starts_with(std::env::current_exe().unwrap().parent().unwrap()));
     }
 }

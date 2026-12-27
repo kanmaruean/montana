@@ -18,7 +18,7 @@ fn free_name(wanted: String, taken: impl Fn(&str) -> bool) -> String {
     std::iter::once(wanted.clone()).chain(more).find(|n| !taken(n)).unwrap_or(wanted)
 }
 
-/// Line types that came with files. They keep their names, and Locust's own of the same name get
+/// Line types that came with files. They keep their names, and Montana's own of the same name get
 /// others.
 #[derive(Default)]
 pub(super) struct OwnLineTypes {
@@ -57,9 +57,9 @@ impl OwnLineTypes {
 #[derive(Default)]
 pub(super) struct OwnStyles {
     styles: Vec<(Arc<TextStyle>, String)>,
-    /// Those that are just like the ones Locust has for these letters.
+    /// Those that are just like the ones Montana has for these letters.
     shared: Vec<(Arc<TextStyle>, Letters)>,
-    /// Something on the drawing has Thai letters, which can change Locust's usual font.
+    /// Something on the drawing has Thai letters, which can change Montana's usual font.
     thai: bool,
     first: Cell<u32>,
 }
@@ -109,13 +109,13 @@ impl OwnStyles {
     }
 
     fn keep(&mut self, style: &Arc<TextStyle>) {
-        // The usual style is Locust's; a file's own of that name is another.
+        // The usual style is Montana's; a file's own of that name is another.
         let taken = |n: &str| n.eq_ignore_ascii_case(STYLE_STANDARD_NAME) || self.styles.iter().any(|s| s.1.eq_ignore_ascii_case(n));
         let name = free_name(dxf_text(&layer_name(&style.name)), taken);
         self.styles.push((Arc::clone(style), name));
     }
 
-    /// Once all styles are added: those in Locust's usual font stand alone when that can change.
+    /// Once all styles are added: those in Montana's usual font stand alone when that can change.
     /// Gives the letters of the shared ones.
     pub fn settle(&mut self) -> Vec<Letters> {
         let thai = self.thai;

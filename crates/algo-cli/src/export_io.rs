@@ -430,7 +430,7 @@ mod tests {
         assert!(err.contains("1 B-Rep solid(s) and 1 mesh(es)"), "{err}");
 
         // No file is left behind either.
-        let path = std::env::temp_dir().join(format!("locust_mixed_step_{}.step", std::process::id()));
+        let path = std::env::temp_dir().join(format!("montana_mixed_step_{}.step", std::process::id()));
         let _ = fs::remove_file(&path);
         assert!(export_eval_output(&out, &path, ExportKind::Step, StepRequirement::Auto, None).is_err());
         assert!(!path.exists());
@@ -452,7 +452,7 @@ mod tests {
           "wires": [],
           "outputs": ["m.mesh"]
         }"#;
-        let path = std::env::temp_dir().join(format!("locust_far_stl_{}.stl", std::process::id()));
+        let path = std::env::temp_dir().join(format!("montana_far_stl_{}.stl", std::process::id()));
         let _ = fs::remove_file(&path);
         let err = export_eval_output(&eval(far), &path, ExportKind::Stl, StepRequirement::Auto, None).unwrap_err();
         assert!(err.contains("STL stores 32-bit coordinates"), "{err}");
@@ -507,7 +507,7 @@ mod tests {
         assert!(err.contains("faceted (12 triangles"), "{err}");
 
         // No file is left behind.
-        let path = std::env::temp_dir().join(format!("locust_exact_step_{}.step", std::process::id()));
+        let path = std::env::temp_dir().join(format!("montana_exact_step_{}.step", std::process::id()));
         let _ = fs::remove_file(&path);
         assert!(export_eval_output(&meshes, &path, ExportKind::Step, StepRequirement::Exact, None).is_err());
         assert!(!path.exists());
@@ -562,7 +562,7 @@ mod tests {
           ],
           "outputs": ["b.drawing"]
         }"#);
-        let path = |ext: &str| std::env::temp_dir().join(format!("locust_sheets_{}.{ext}", std::process::id()));
+        let path = |ext: &str| std::env::temp_dir().join(format!("montana_sheets_{}.{ext}", std::process::id()));
         let write = |ext: &str, sheet| {
             let kind = ExportKind::from_str_or_ext(&path(ext), None).unwrap();
             export_eval_output(&out, &path(ext), kind, StepRequirement::Auto, sheet)?;
@@ -610,7 +610,7 @@ mod tests {
 
     /// An empty folder for one test.
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("locust_{name}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("montana_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
