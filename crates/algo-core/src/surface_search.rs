@@ -16,7 +16,7 @@
 
 use std::f64::consts::TAU;
 
-use truck_meshalgo::prelude::{MeshableShape, PolylineableCurve};
+use truck_meshalgo::prelude::{MeshableShape, PolygonMesh, PolylineableCurve};
 use truck_modeling::{
     BoundedCurve, Curve, D2, Homogeneous, InnerSpace, KnotVec, Matrix4, MetricSpace,
     ParameterDivision2D, ParameterRange, ParametricCurve, ParametricSurface, ParametricSurface3D,
@@ -68,9 +68,24 @@ fn past_axis(revolved: &RevolutedCurve<Curve>, along: f64) -> bool {
     };
     let profile = revolved.entity_curve();
     let (t0, t1) = profile.range_tuple();
+    if (t0..=t1).contains(&along) {
+        return false;
+    }
     let middle = from_axis(profile.subs(0.5 * (t0 + t1)));
-    !(t0..=t1).contains(&along)
-        && from_axis(profile.subs(along)).dot(middle) < -1e-6 * middle.magnitude2()
+    from_axis(profile.subs(along)).dot(middle) < -1e-6 * middle.magnitude2()
+}
+
+/// Whether a face's mesh has places past the axis its surface turns around, where the surface
+/// goes through its own points again. Near the pole of a ball truck's search can go on there, and
+/// the mesh then covers much more than the face, or another part of the ball.
+pub(crate) fn runs_past_axis(surface: &Surface, mesh: &PolygonMesh) -> bool {
+    let Surface::RevolutedCurve(turned) = surface else {
+        return false;
+    };
+    mesh.uv_coords().iter().any(|uv| {
+        let along = if turned.orientation() { uv.x } else { uv.y };
+        past_axis(turned.entity(), along)
+    })
 }
 
 /// The parameters of the point of `surface` nearest to `point`. The angle around a revolved
@@ -746,6 +761,40 @@ mod tests {
                         "end {off_axis:e} off the axis, hint {hair:e} off: {along}, {angle}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn coarse_meshes_beside_a_pole_cover_the_face_alone() {
+        let turned = |solid: Brep, axis: DVec3, at: DVec3| {
+            let solid = solid.rotate_axis(DVec3::ZERO, axis, 45.0).unwrap();
+            solid.translate(at).unwrap()
+        };
+        let ball = |radius| Brep::sphere(DVec3::ZERO, radius).unwrap();
+        let rod = Brep::cylinder(DVec3::new(0.0, 0.0, -0.5), 0.75, 1.0).unwrap();
+        let big = turned(ball(1.5), DVec3::Z, DVec3::new(-1.0, 0.0, 0.0));
+        let small = turned(ball(0.5), DVec3::Z, DVec3::new(0.5, 0.0, -1.0));
+        let bead = ball(0.25).translate(DVec3::new(-0.5, 1.0, 0.0)).unwrap();
+        let rod = turned(rod, DVec3::Y, DVec3::new(0.0, 1.0, 0.0));
+        let solids = [
+            big.intersection(&small, 0.01).unwrap(),
+            bead.difference(&rod, 0.01).unwrap(),
+        ];
+        for solid in solids {
+            let props = crate::finish::measure(&solid, None).unwrap();
+            for tol in [0.05, 0.02, 0.01] {
+                let mesh = solid.to_mesh(tol).unwrap();
+                let stats = mesh.stats();
+                assert!(stats.is_watertight, "{tol}: {stats:?}");
+                let corners = |f: &[u32; 3]| f.map(|i| mesh.vertices()[i as usize]);
+                let parts = mesh.faces().iter().map(corners);
+                let volume: f64 = parts.map(|[a, b, c]| a.dot(b.cross(c)) / 6.0).sum();
+                assert!(
+                    (volume - props.volume).abs() < tol * props.area,
+                    "{tol}: {volume} {props:?}"
+                );
+                assert!(stats.surface_area < 1.05 * props.area, "{tol}: {stats:?}");
             }
         }
     }
