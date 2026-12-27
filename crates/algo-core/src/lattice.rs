@@ -431,14 +431,14 @@ fn closest_point_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
 // ============================================================================
 
 /// Merges points closer than `tol` into one index (the first one seen keeps its position).
-struct Welder {
+pub(crate) struct Welder {
     tol: f64,
     points: Vec<DVec3>,
     cells: HashMap<[i64; 3], Vec<u32>>,
 }
 
 impl Welder {
-    fn new(tol: f64) -> Self {
+    pub(crate) fn new(tol: f64) -> Self {
         Self { tol: tol.max(1e-300), points: Vec::new(), cells: HashMap::new() }
     }
 
@@ -447,7 +447,7 @@ impl Welder {
         [q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64]
     }
 
-    fn insert(&mut self, p: DVec3) -> u32 {
+    pub(crate) fn insert(&mut self, p: DVec3) -> u32 {
         let k = self.key(p);
         let tol_sq = self.tol * self.tol;
         for dz in -1..=1 {
