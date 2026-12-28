@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
 use std::ops::{Deref, DerefMut};
 
 use truck_geometry::prelude::IntersectionCurve;
@@ -15,6 +16,7 @@ use crate::surface_search::search_nearest_parameter;
 
 use super::BBox3;
 use super::analytic::{AnalyticSurface, SurfaceContact, recognize_surface, surface_contact};
+use super::closed_form::{self, ExactFace};
 use super::coplanar::{
     CoplanarImprintInput, CoplanarInfo, FaceLoopRef, GrazingTols, PlanarFace2D,
     imprint_coplanar_faces, is_boundary_grazing_polyline,
@@ -324,13 +326,17 @@ impl<P: Copy, C: Clone> Loops<P, C> {
 
     fn swap_edge_into_wire(&mut self, edge_id: EdgeID<C>, new_wire: &Wire<P, C>) {
         self.iter_mut().for_each(|wire| {
-            let mut iter = wire.iter().enumerate();
-            if let Some((idx, edge)) = iter.find(|(_, edge)| edge.id() == edge_id) {
-                if edge.orientation() {
+            // A cut that doesn't reach across the face yet stands in its wire twice, there and
+            // back.
+            let mut from = 0;
+            while let Some(idx) = wire.iter().skip(from).position(|edge| edge.id() == edge_id) {
+                let idx = from + idx;
+                if wire[idx].orientation() {
                     wire.swap_edge_into_wire(idx, new_wire.clone());
                 } else {
                     wire.swap_edge_into_wire(idx, new_wire.inverse());
                 }
+                from = idx + new_wire.len();
             }
         });
     }
@@ -341,17 +347,13 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         self.push(r#loop);
     }
 
-    fn add_edge(&mut self, edge0: Edge<P, C>, status: ShapesOpStatus) -> Result<()> {
-        let a = self.iter().enumerate().find_map(|(i, wire)| {
-            wire.iter()
-                .enumerate()
-                .find_map(|(j, edge)| (edge.front() == edge0.back()).then_some((i, j)))
-        });
-        let b = self.iter().enumerate().find_map(|(i, wire)| {
-            wire.iter()
-                .enumerate()
-                .find_map(|(j, edge)| (edge.front() == edge0.front()).then_some((i, j)))
-        });
+    /// Adds a cut between the corners `[start, end]`, as [`Loops::corners`] gives them.
+    fn add_edge(
+        &mut self,
+        edge0: Edge<P, C>,
+        status: ShapesOpStatus,
+        [b, a]: [Option<Corner>; 2],
+    ) -> Result<()> {
         if let (Some((w0, e0)), Some((w1, e1))) = (a, b)
             && w0 == w1
             && (self[w0].len() < 2 || e0 == e1)
@@ -395,6 +397,95 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         }
         Ok(())
     }
+}
+
+/// A place in the loops of a face where one edge ends and the next begins: the wire, and the edge
+/// that begins there.
+type Corner = (usize, usize);
+
+impl Loops<Point3, Curve> {
+    /// The corners at the start and the end of `edge` that it runs into the face from, if its
+    /// ends are on the loops at all.
+    ///
+    /// Several cuts may meet in one point of the face, and the loops then pass it several times,
+    /// once for each part of the face around it. An edge belongs to the part it runs into:
+    /// between any other two edges it would join parts that lie across each other.
+    fn corners(&self, edge: &Edge<Point3, Curve>, surface: &Surface) -> [Option<Corner>; 2] {
+        [edge.clone(), edge.inverse()].map(|edge| {
+            let here = |&(w, e): &Corner| self[w][e].front() == edge.front();
+            let all = self.iter().enumerate();
+            let all = all.flat_map(|(w, wire)| (0..wire.len()).map(move |e| (w, e)));
+            let found: Vec<Corner> = all.filter(here).collect();
+            if found.len() < 2 {
+                return found.first().copied();
+            }
+            self.sector_holding(&found, &edge, surface).or(found.first().copied())
+        })
+    }
+
+    /// Which of the `corners` at the start of `edge` it runs into: the one with the edge between
+    /// the edge that comes in and the one that goes out, the face being to the left of both.
+    fn sector_holding(
+        &self,
+        corners: &[Corner],
+        edge: &Edge<Point3, Curve>,
+        surface: &Surface,
+    ) -> Option<Corner> {
+        let center = edge.front().point();
+        let sides = |&(w, e): &Corner| {
+            let wire = &self[w];
+            let before = &wire[(e + wire.len() - 1) % wire.len()];
+            [before.inverse().oriented_curve(), wire[e].oriented_curve()]
+        };
+        let sides: Vec<[Curve; 2]> = corners.iter().map(sides).collect();
+        let curve = edge.oriented_curve();
+        // All of them are looked at where they are equally far from the corner, so that curves
+        // that set out the same way are told apart by how they bend.
+        let far = |curve: &Curve| {
+            let (t0, t1) = curve.range_tuple();
+            let away = |i: usize| curve.subs(t0 + (t1 - t0) * i as f64 / 8.0).distance(center);
+            (1..=8).map(away).fold(0.0, f64::max)
+        };
+        let reach = sides.iter().flatten().chain([&curve]).map(far).fold(f64::INFINITY, f64::min);
+        let (u, v) = search_nearest_parameter(surface, center, None, 100)?;
+        let up = surface.normal(u, v);
+        let out = [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()]
+            .into_iter()
+            .map(|axis| up.cross(axis))
+            .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?
+            .normalize();
+        let across = up.cross(out);
+        let angle = |curve: &Curve| {
+            let to = point_at_distance(curve, center, 0.25 * reach)? - center;
+            let angle = to.dot(across).atan2(to.dot(out));
+            angle.is_finite().then_some(angle)
+        };
+        let at = angle(&curve)?;
+        for (&corner, [before, after]) in corners.iter().zip(&sides) {
+            let (before, after) = (angle(before)?, angle(after)?);
+            let turn = |to: f64| (before - to).rem_euclid(TAU);
+            let whole = if turn(after) <= 1e-9 { TAU } else { turn(after) };
+            if turn(at) > 0.0 && turn(at) < whole {
+                return Some(corner);
+            }
+        }
+        None
+    }
+}
+
+/// The first point of `curve` that is `distance` away from `center`, where it starts.
+fn point_at_distance(curve: &Curve, center: Point3, distance: f64) -> Option<Point3> {
+    let (t0, t1) = curve.range_tuple();
+    let at = |f: f64| curve.subs(t0 + (t1 - t0) * f);
+    let is_far = |f: f64| at(f).distance(center) >= distance;
+    let steps = 64;
+    let step = (1..=steps).find(|&i| is_far(i as f64 / steps as f64))?;
+    let (mut near, mut far) = ((step - 1) as f64 / steps as f64, step as f64 / steps as f64);
+    for _ in 0..40 {
+        let middle = 0.5 * (near + far);
+        if is_far(middle) { far = middle } else { near = middle }
+    }
+    Some(at(far))
 }
 
 impl<P: Copy + Tolerance, C: Clone> LoopsStore<P, C> {
@@ -543,9 +634,11 @@ fn inspect_endpoint(
                 )
             });
 
-            let projected = projected.map(|(pt, t, _)| (pt, t)).or_else(|| {
-                nearest_on_edge_lying_on(&geom_curve, another_surface, query.ic_pt, query.snap_tol)
-            });
+            let projected = projected
+                .map(|(pt, t, _)| touching_point(&geom_curve, another_surface, t).unwrap_or((pt, t)))
+                .or_else(|| {
+                    nearest_on_edge_lying_on(&geom_curve, another_surface, query.ic_pt, query.snap_tol)
+                });
             let (geom_pt, t_geom) = match projected {
                 Some(found) => found,
                 None => {
@@ -594,6 +687,42 @@ fn inspect_endpoint(
             })))
         }
     }
+}
+
+/// Where `curve` touches `surface` near `t`, if it does.
+///
+/// A curve that only touches a surface, as the rim of a disc does the flat sides of a hexagon
+/// around it, is within rounding of it for a good way on both sides. A search for the crossing
+/// ends anywhere there, and cuts that come in from two sides end at two points instead of one.
+/// Where the curve runs along the surface is a single place, and found exactly.
+fn touching_point(curve: &Curve, surface: &Surface, t: f64) -> Option<(Point3, f64)> {
+    let (t0, t1) = curve.range_tuple();
+    // How fast the curve climbs off the surface, for its speed, and how far off it is.
+    let climb = |t: f64| {
+        let (p, along) = (curve.subs(t), curve.der(t));
+        let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+        let climb = along.dot(surface.normal(u, v)) / along.magnitude();
+        climb.is_finite().then(|| (climb, surface.subs(u, v).distance(p)))
+    };
+    let step = (t1 - t0) * if t < (t0 + t1) * 0.5 { 1e-3 } else { -1e-3 };
+    let (mut last, mut at) = (t, t + step);
+    let (mut before, _) = climb(last)?;
+    // It crosses, or it runs along the surface, where no place is the one it touches at.
+    if before.abs() > 1e-2 || (climb(at)?.0 - before).abs() <= 1e-6 {
+        return None;
+    }
+    for _ in 0..20 {
+        let (here, off) = climb(at)?;
+        if here.abs() <= 1e-12 || (at - last).abs() <= (t1 - t0) * 1e-14 {
+            return (off <= TOLERANCE * 0.1).then(|| (curve.subs(at), at));
+        }
+        let next = at - here * (at - last) / (here - before);
+        if !(t0..=t1).contains(&next) {
+            return None;
+        }
+        (last, before, at) = (at, here, next);
+    }
+    None
 }
 
 /// Where `point` sits on `curve` when the curve lies on `surface` there.
@@ -871,6 +1000,16 @@ fn create_poly_independent_loop(
     Ok(vec![edge0, edge1].into())
 }
 
+/// Where a cut comes from.
+#[derive(Clone, Copy, Debug)]
+enum Origin {
+    Meshes,
+    /// A boundary edge of the first or the second face.
+    Edge(usize),
+    /// The closed form of the crossing, and which of the two faces have an edge along it.
+    ClosedForm([bool; 2]),
+}
+
 pub(crate) struct LoopsStoreQuadruple {
     pub(crate) geom_loops_store0: LoopsStore<Point3, Curve>,
     pub(crate) geom_loops_store1: LoopsStore<Point3, Curve>,
@@ -889,6 +1028,7 @@ pub(crate) fn create_loops_stores(
     poly_shell1: &Shell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>,
     tol: f64,
     nudge: Vector3,
+    from_closed_form: bool,
 ) -> Result<LoopsStoreQuadruple> {
     let mut geom_loops_store0: LoopsStore<_, _> = geom_shell0.face_iter().collect();
     let mut poly_loops_store0: LoopsStore<_, _> = poly_shell0.face_iter().collect();
@@ -959,6 +1099,9 @@ pub(crate) fn create_loops_stores(
     let mut domains0: Vec<Option<Option<FaceDomain>>> = (0..store0_len).map(|_| None).collect();
     let mut domains1: Vec<Option<Option<FaceDomain>>> = (0..store1_len).map(|_| None).collect();
 
+    let mut exact0: Vec<Option<Option<ExactFace>>> = (0..store0_len).map(|_| None).collect();
+    let mut exact1: Vec<Option<Option<ExactFace>>> = (0..store1_len).map(|_| None).collect();
+
     let mut crossings = Vec::new();
 
     for face_index0 in 0..store0_len {
@@ -981,6 +1124,32 @@ pub(crate) fn create_loops_stores(
             }
             let surface0 = geom_shell0[face_index0].surface();
             let surface1 = geom_shell1[face_index1].surface();
+            if from_closed_form {
+                let (face0, face1) = (&geom_shell0[face_index0], &geom_shell1[face_index1]);
+                let surfaces = [
+                    face_analytic(&mut analytic0[face_index0], face0),
+                    face_analytic(&mut analytic1[face_index1], face1),
+                ];
+                let exact0 = exact0[face_index0]
+                    .get_or_insert_with(|| ExactFace::new(face0, surfaces[0]?, tol));
+                let exact1 = exact1[face_index1]
+                    .get_or_insert_with(|| ExactFace::new(face1, surfaces[1]?, tol));
+                if let (Some(exact0), Some(exact1)) = (exact0, exact1)
+                    && let Some(pieces) = closed_form::pieces([exact0, exact1])
+                {
+                    for piece in pieces {
+                        let ic = IntersectionCurveWithParameters::try_new(
+                            surface0.clone(),
+                            surface1.clone(),
+                            piece.points.clone(),
+                            tol,
+                        );
+                        let curve = (piece.points, ic, Origin::ClosedForm(piece.along));
+                        crossings.push(([face_index0, face_index1], curve));
+                    }
+                    continue;
+                }
+            }
             let polygon0 = poly_shell0[face_index0].surface().ok_or_else(|| {
                 CoreError::InvalidParameter(format!(
                     "brep boolean failed in loops: missing polygon mesh for shell 0 face {face_index0}"
@@ -1001,7 +1170,11 @@ pub(crate) fn create_loops_stores(
                 nudge,
             )
             .into_iter()
-            .map(|(polyline, ic)| (polyline, ic, None))
+            .flat_map(|cut| {
+                let faces = [&geom_shell0[face_index0], &geom_shell1[face_index1]];
+                parted_at_corners(&cut, faces, tol).unwrap_or_else(|| vec![cut])
+            })
+            .map(|(polyline, ic)| (polyline, ic, Origin::Meshes))
             .collect();
             // Where a boundary edge of one face lies on the other face's surface, the meshes
             // only graze along it and give broken pieces: take the edge itself instead.
@@ -1043,7 +1216,7 @@ pub(crate) fn create_loops_stores(
                         piece.clone(),
                         tol,
                     );
-                    curves.push((piece, ic, Some(side)));
+                    curves.push((piece, ic, Origin::Edge(side)));
                 }
             }
             let contacts = curves.into_iter().map(|curve| ([face_index0, face_index1], curve));
@@ -1051,13 +1224,18 @@ pub(crate) fn create_loops_stores(
         }
     }
     // Edges of a face first: their ends are exact, and the curves from the meshes join onto them.
-    crossings.sort_by_key(|(_, (_, _, from_edge))| from_edge.is_none());
-    for ([face_index0, face_index1], (polyline, maybe_ic, from_edge)) in crossings {
+    crossings.sort_by_key(|(_, (_, _, origin))| match origin {
+        Origin::Edge(_) | Origin::ClosedForm([true, _] | [_, true]) => 0,
+        Origin::ClosedForm(_) => 1,
+        Origin::Meshes => 2,
+    });
+    for ([face_index0, face_index1], (polyline, maybe_ic, origin)) in crossings {
         let ori0 = geom_shell0[face_index0].orientation();
         let ori1 = geom_shell1[face_index1].orientation();
         let surface0 = geom_shell0[face_index0].surface();
         let surface1 = geom_shell1[face_index1].surface();
         if let Some((ref pre_g0, ref pre_p0, ref pre_g1, ref pre_p1)) = pre_transverse
+            && !matches!(origin, Origin::ClosedForm(_))
             && coplanar.pair_touches_coplanar(face_index0, face_index1)
         {
             let face0_ref = FaceLoopRef {
@@ -1085,14 +1263,17 @@ pub(crate) fn create_loops_stores(
                 [&geom_shell0[face_index0], &geom_shell1[face_index1]],
             )
         });
-        if along[0] && along[1] {
+        if along[0] && along[1] && !matches!(origin, Origin::ClosedForm(_)) {
             continue;
         }
-        match from_edge {
-            Some(side) => along = [side == 0, side == 1],
+        match origin {
+            Origin::Edge(side) => along = [side == 0, side == 1],
+            Origin::ClosedForm(edges) => along = edges,
             // A curve the meshes give along a boundary edge is that edge itself.
-            None if along[0] || along[1] => continue,
-            None => {}
+            Origin::Meshes if along[0] || along[1] => continue,
+            // Only the meshes cross there.
+            Origin::Meshes if maybe_ic.is_none() && stay_apart(&polyline, [&surface0, &surface1]) => continue,
+            Origin::Meshes => {}
         }
         let ic_with_params = maybe_ic.ok_or_else(|| {
             CoreError::InvalidParameter(format!(
@@ -1143,55 +1324,63 @@ pub(crate) fn create_loops_stores(
                 geom0: &mut geom_loops_store0,
                 geom1: &mut geom_loops_store1,
             };
-            let l0 = format!("endpoint0({face_index0},{face_index1})");
-            let r0 = resolve_and_attach_endpoint(
-                &mut stores,
-                &EndpointQuery {
-                    face0: face_index0,
-                    surface0: &surface0,
-                    face1: face_index1,
-                    surface1: &surface1,
-                    raw_pt: raw0,
-                    ic_pt: ic0,
-                    snap_tol,
-                    label: &l0,
-                },
-            )?;
-            let (mut pv0, mut gv0) = (r0.pv, r0.gv);
-            let l1 = format!("endpoint1({face_index0},{face_index1})");
-            let r1 = resolve_and_attach_endpoint(
-                &mut stores,
-                &EndpointQuery {
-                    face0: face_index0,
-                    surface0: &surface0,
-                    face1: face_index1,
-                    surface1: &surface1,
-                    raw_pt: raw1,
-                    ic_pt: ic1,
-                    snap_tol,
-                    label: &l1,
-                },
-            )?;
-            if let Some((old_pv, new_pv)) = r1.merged_poly
-                && pv0 == old_pv
-            {
-                pv0 = new_pv;
-            }
-            if let Some((old_gv, new_gv)) = r1.merged_geom
-                && gv0 == old_gv
-            {
-                gv0 = new_gv;
-            }
-            let (pv1, gv1) = (r1.pv, r1.gv);
-
-            if from_edge.is_some() && gv0 != gv1 {
-                // The ends are exact here, and the meshed edges they were looked for on
-                // can pass them by.
-                for (pv, gv) in [(&pv0, &gv0), (&pv1, &gv1)] {
-                    put_vertex_on_boundary(&mut stores, 0, face_index0, pv, gv)?;
-                    put_vertex_on_boundary(&mut stores, 1, face_index1, pv, gv)?;
+            let ends = if matches!(origin, Origin::ClosedForm(_)) {
+                let faces = [face_index0, face_index1];
+                let start = exact_vertex(&mut stores, faces, raw0)?;
+                [start, exact_vertex(&mut stores, faces, raw1)?]
+            } else {
+                let l0 = format!("endpoint0({face_index0},{face_index1})");
+                let r0 = resolve_and_attach_endpoint(
+                    &mut stores,
+                    &EndpointQuery {
+                        face0: face_index0,
+                        surface0: &surface0,
+                        face1: face_index1,
+                        surface1: &surface1,
+                        raw_pt: raw0,
+                        ic_pt: ic0,
+                        snap_tol,
+                        label: &l0,
+                    },
+                )?;
+                let (mut pv0, mut gv0) = (r0.pv, r0.gv);
+                let l1 = format!("endpoint1({face_index0},{face_index1})");
+                let r1 = resolve_and_attach_endpoint(
+                    &mut stores,
+                    &EndpointQuery {
+                        face0: face_index0,
+                        surface0: &surface0,
+                        face1: face_index1,
+                        surface1: &surface1,
+                        raw_pt: raw1,
+                        ic_pt: ic1,
+                        snap_tol,
+                        label: &l1,
+                    },
+                )?;
+                if let Some((old_pv, new_pv)) = r1.merged_poly
+                    && pv0 == old_pv
+                {
+                    pv0 = new_pv;
                 }
-            }
+                if let Some((old_gv, new_gv)) = r1.merged_geom
+                    && gv0 == old_gv
+                {
+                    gv0 = new_gv;
+                }
+                let (pv1, gv1) = (r1.pv, r1.gv);
+
+                if matches!(origin, Origin::Edge(_)) && gv0 != gv1 {
+                    // The ends are exact here, and the meshed edges they were looked for on
+                    // can pass them by.
+                    for (pv, gv) in [(&pv0, &gv0), (&pv1, &gv1)] {
+                        put_vertex_on_boundary(&mut stores, 0, face_index0, pv, gv)?;
+                        put_vertex_on_boundary(&mut stores, 1, face_index1, pv, gv)?;
+                    }
+                }
+                [(pv0, gv0), (pv1, gv1)]
+            };
+            let [(pv0, gv0), (pv1, gv1)] = ends;
 
             if pv0 == pv1 || gv0 == gv1 {
                 // A crumb at a corner can go. A curve that runs out into the faces and
@@ -1207,6 +1396,11 @@ pub(crate) fn create_loops_stores(
                 continue;
             }
 
+            if along[0] && along[1] {
+                // Edges of both: with one pair of ends, `share_edges` makes them one edge.
+                continue;
+            }
+
             if along[0] || along[1] {
                 // The curve is a boundary edge of one face crossing the other: that
                 // edge, split where the curve ends, divides the other face.
@@ -1216,6 +1410,14 @@ pub(crate) fn create_loops_stores(
                 } else {
                     (face_index1, face_index0, status0)
                 };
+                let (src_shell, dst_surface) = if along[0] {
+                    (geom_shell0, &surface1)
+                } else {
+                    (geom_shell1, &surface0)
+                };
+                if parts_nothing(src_shell, dst_surface, leader) == Some(true) {
+                    continue;
+                }
                 let src_geom = if along[0] {
                     &geom_loops_store0
                 } else {
@@ -1245,6 +1447,7 @@ pub(crate) fn create_loops_stores(
                 if !ends_match {
                     continue;
                 }
+                let dst_surface = if along[0] { surface1 } else { surface0 };
                 let (dst_geom, dst_poly) = if along[0] {
                     (&mut geom_loops_store1, &mut poly_loops_store1)
                 } else {
@@ -1255,8 +1458,9 @@ pub(crate) fn create_loops_stores(
                         continue;
                     }
                     imprinted.push(gedge.curve());
-                    dst_poly[dst].add_edge(pedge, dst_status)?;
-                    dst_geom[dst].add_edge(gedge, dst_status)?;
+                    let corners = dst_geom[dst].corners(&gedge, &dst_surface);
+                    dst_poly[dst].add_edge(pedge, dst_status, corners)?;
+                    dst_geom[dst].add_edge(gedge, dst_status, corners)?;
                 }
                 continue;
             }
@@ -1286,14 +1490,18 @@ pub(crate) fn create_loops_stores(
                     "brep boolean failed adding geometry intersection edge ({face_index0}, {face_index1}): {e}"
                 ))
             })?;
-            poly_loops_store0[face_index0].add_edge(pedge.clone(), status0)?;
-            geom_loops_store0[face_index0].add_edge(gedge.clone(), status0)?;
-            poly_loops_store1[face_index1].add_edge(pedge, status1)?;
-            geom_loops_store1[face_index1].add_edge(gedge, status1)?;
+            // The meshed loops run along the exact ones, edge by edge, and are cut at the same
+            // corners.
+            let corners = geom_loops_store0[face_index0].corners(&gedge, &surface0);
+            poly_loops_store0[face_index0].add_edge(pedge.clone(), status0, corners)?;
+            geom_loops_store0[face_index0].add_edge(gedge.clone(), status0, corners)?;
+            let corners = geom_loops_store1[face_index1].corners(&gedge, &surface1);
+            poly_loops_store1[face_index1].add_edge(pedge, status1, corners)?;
+            geom_loops_store1[face_index1].add_edge(gedge, status1, corners)?;
         }
     }
 
-    let shared = share_edges(&geom_loops_store0, &mut geom_loops_store1);
+    let shared = share_edges(&geom_loops_store0, &mut geom_loops_store1)?;
     close_slits_along_seams(
         [&mut geom_loops_store0, &mut geom_loops_store1],
         [geom_shell0, geom_shell1],
@@ -1391,6 +1599,27 @@ fn put_vertex_on_boundary(
     split_both_stores_with_vertex(stores, &split, &pv_split, &gv_split, "edge imprint")?;
     change_vertex_both(stores.poly0, stores.poly1, &pv_split, pv)?;
     change_vertex_both(stores.geom0, stores.geom1, &gv_split, gv)
+}
+
+/// The vertex at `p` in the loops of the two faces, put in where there is none yet.
+fn exact_vertex(
+    stores: &mut StoreBundle<'_>,
+    faces: [usize; 2],
+    p: Point3,
+) -> Result<(Vertex<Point3>, Vertex<Point3>)> {
+    let sides = [(&*stores.poly0, &*stores.geom0), (&*stores.poly1, &*stores.geom1)];
+    let there = sides.into_iter().zip(faces).find_map(|((poly, geom), face)| {
+        let wires = poly[face].iter().zip(geom[face].iter());
+        let mut edges = wires.flat_map(|(poly, geom)| poly.iter().zip(geom.iter()));
+        edges
+            .find(|(_, edge)| edge.front().point().distance(p) <= TOLERANCE * 10.0)
+            .map(|(poly, geom)| (poly.front().clone(), geom.front().clone()))
+    });
+    let (pv, gv) = there.unwrap_or_else(|| (Vertex::new(p), Vertex::new(p)));
+    for (side, face) in faces.into_iter().enumerate() {
+        put_vertex_on_boundary(stores, side, face, &pv, &gv)?;
+    }
+    Ok((pv, gv))
 }
 
 fn oriented<C: Clone>(edge: &Edge<Point3, C>, forward: bool) -> Edge<Point3, C> {
@@ -1552,6 +1781,64 @@ fn polyline_distance(poly: &PolylineCurve<Point3>, p: Point3) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// Whether the edge of `shell` that `leader` runs along lies on `surface` with the solid on neither
+/// or on both sides of it there, as the rim of a cone does on the wall of a rod it stands in.
+/// Such an edge only touches the surface and divides nothing. `None` where that can't be told.
+fn parts_nothing(
+    shell: &Shell<Point3, Curve, Surface>,
+    surface: &Surface,
+    leader: &PolylineCurve<Point3>,
+) -> Option<bool> {
+    let middle = leader.len() / 2;
+    let at = leader[middle];
+    let length: f64 = leader.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let step = length * 1e-3;
+    // The point of a surface nearest to `p`, and the normal there.
+    let on = |surface: &Surface, p: Point3| {
+        let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+        Some((surface.subs(u, v), surface.normal(u, v)))
+    };
+    // The two faces at the edge: their surfaces, the way out of the solid, and which way the face
+    // lies from the edge.
+    let mut sides = Vec::new();
+    for face in shell.face_iter() {
+        for edge in face.absolute_boundaries().iter().flat_map(|wire| wire.edge_iter()) {
+            let curve = edge.oriented_curve();
+            let (t0, t1) = curve.range_tuple();
+            let Some(t) = curve.search_nearest_parameter(at, None, 100) else {
+                continue;
+            };
+            let t = t.clamp(t0, t1);
+            if curve.subs(t).distance(at) <= TOLERANCE * 10.0 {
+                let surface = face.surface();
+                let (_, normal) = on(&surface, at)?;
+                let out = if face.orientation() { 1.0 } else { -1.0 };
+                sides.push((surface, out, normal.cross(curve.der(t)).normalize()));
+            }
+        }
+    }
+    let [first, second] = &sides[..] else {
+        return None;
+    };
+    // How far `p` is outside of a face's surface.
+    let off = |(surface, out, _): &(Surface, f64, Vector3), p: Point3| {
+        let (foot, normal) = on(surface, p)?;
+        let off = (p - foot).dot(normal) * out;
+        (off.abs() > step * 1e-7).then_some(off)
+    };
+    let (beside, _) = on(&second.0, at + second.2 * step)?;
+    let ridge = off(first, beside).is_none_or(|off| off < 0.0);
+    let inside = |p: Point3| {
+        let (p, _) = on(surface, p)?;
+        let (a, b) = (off(first, p)? < 0.0, off(second, p)? < 0.0);
+        Some(if ridge { a && b } else { a || b })
+    };
+    let (_, normal) = on(surface, at)?;
+    let along = leader[middle + 1.min(leader.len() - 1 - middle)] - leader[middle - 1.min(middle)];
+    let across = normal.cross(along).normalize() * step;
+    Some(inside(at + across)? == inside(at - across)?)
+}
+
 /// The run of edges in `loops` from `from` to `to` that follows `leader`, as (wire, edge,
 /// forward) positions, each edge taken in its wire's direction or against it.
 fn edge_path_along(
@@ -1610,7 +1897,7 @@ fn edge_path_along(
 fn share_edges(
     store0: &LoopsStore<Point3, Curve>,
     store1: &mut LoopsStore<Point3, Curve>,
-) -> Vec<EdgeID<Curve>> {
+) -> Result<Vec<EdgeID<Curve>>> {
     let ends = |edge: &Edge<Point3, Curve>| {
         let (a, b) = (edge.front().id(), edge.back().id());
         [(a, b), (b, a)]
@@ -1619,6 +1906,11 @@ fn share_edges(
     for edge in store0.iter().flat_map(|loops| loops.iter()).flat_map(|wire| wire.edge_iter()) {
         between.entry(ends(edge)[0]).or_default().push(edge.clone());
     }
+    // truck gives up on curves without a range, which cuts a hair apart leave between them.
+    let is_empty = |edge: &Edge<Point3, Curve>| {
+        let (t0, t1) = edge.curve().range_tuple();
+        t1 - t0 <= TOLERANCE
+    };
     let along = |edge: &Edge<Point3, Curve>, other: &Edge<Point3, Curve>| {
         let (curve, other) = (edge.curve(), other.curve());
         let ((t0, t1), (o0, o1)) = (curve.range_tuple(), other.range_tuple());
@@ -1631,6 +1923,12 @@ fn share_edges(
     let mut shared = Vec::new();
     for wire in store1.iter_mut().flat_map(|loops| loops.iter_mut()) {
         for edge in wire.wire.iter_mut() {
+            let mut others = ends(edge).into_iter().filter_map(|ends| between.get(&ends)).flatten();
+            if others.any(|other| other.id() != edge.id() && (is_empty(other) || is_empty(edge))) {
+                return Err(CoreError::InvalidParameter(
+                    "brep boolean failed: two cuts ended a hair apart".into(),
+                ));
+            }
             let found = ends(edge).into_iter().enumerate().find_map(|(turned, ends)| {
                 let same = |e: &&Edge<Point3, Curve>| e.id() == edge.id() || along(e, edge);
                 Some((turned == 1, between.get(&ends)?.iter().find(same)?))
@@ -1643,7 +1941,7 @@ fn share_edges(
             }
         }
     }
-    shared
+    Ok(shared)
 }
 
 /// The edges in the loops of either solid that lie along one of `curves`.
@@ -1771,7 +2069,8 @@ fn close_slits_along_seams(
             let Some((edge, other_ori, (status, other_status))) = found else {
                 break;
             };
-            if store[face_index].add_edge(edge.clone(), status).is_err() {
+            let corners = store[face_index].corners(&edge, &face.surface());
+            if store[face_index].add_edge(edge.clone(), status, corners).is_err() {
                 break;
             }
             for (other_index, loops) in other_store.iter_mut().enumerate() {
@@ -1848,6 +2147,102 @@ fn runs_along_an_edge(
                 })
             })
     })
+}
+
+/// Whether two surfaces don't meet along a cut that their meshes give: put on either of them, its
+/// points all lie on one side of the other. The tip of a cone that just reaches a ball from the
+/// inside pokes through the ball's mesh, as that lies a little inside the ball.
+fn stay_apart(polyline: &PolylineCurve<Point3>, surfaces: [&Surface; 2]) -> bool {
+    let nearest = |surface: &Surface, p: Point3| search_nearest_parameter(surface, p, None, 100);
+    [surfaces, [surfaces[1], surfaces[0]]].iter().all(|&[on, other]| {
+        let height = |&p: &Point3| {
+            let (u, v) = nearest(on, p)?;
+            let p = on.subs(u, v);
+            let (u, v) = nearest(other, p)?;
+            Some((p - other.subs(u, v)).dot(other.normal(u, v)))
+        };
+        let heights: Option<Vec<f64>> = polyline.iter().map(height).collect();
+        heights.is_some_and(|heights| {
+            heights.iter().all(|&h| h > TOLERANCE * 10.0) || heights.iter().all(|&h| h < -TOLERANCE * 10.0)
+        })
+    })
+}
+
+/// A cut as the meshes give it, and moved onto both surfaces.
+type FoundCut = (PolylineCurve<Point3>, Option<IntersectionCurveWithParameters>);
+
+/// The parts of a cut between the corners of either face that it passes, where some run along an
+/// edge and others don't; `None` for any other cut. The edge is there already: put in along with
+/// the rest of the cut, the outline would run out along it and back.
+fn parted_at_corners(
+    (polyline, ic): &FoundCut,
+    faces: [&Face<Point3, Curve, Surface>; 2],
+    tol: f64,
+) -> Option<Vec<FoundCut>> {
+    let leader = ic.as_ref()?.leader();
+    let surfaces = faces.map(|face| face.surface());
+    let on_tol = TOLERANCE * 10.0;
+    let is_on = |surface: &Surface, p: Point3| {
+        let nearest = search_nearest_parameter(surface, p, None, 100);
+        nearest.is_some_and(|(u, v)| surface.subs(u, v).distance(p) <= on_tol)
+    };
+    let ends = [leader.front(), leader.back()];
+    let closed = ends[0].near(&ends[1]);
+
+    // The points of the cut by their place on it, and whether they are corners.
+    let mut points: Vec<(f64, Point3, bool)> =
+        leader.iter().enumerate().map(|(i, &p)| (i as f64, p, false)).collect();
+    for (k, face) in faces.iter().enumerate() {
+        for p in face.boundaries().iter().flat_map(|wire| wire.vertex_iter()).map(|v| v.point()) {
+            let (at, off) = place_on(leader, p);
+            let at_an_end = !closed && ends.iter().any(|end| end.distance(p) <= tol);
+            if off <= tol && !at_an_end && is_on(&surfaces[1 - k], p) {
+                points.retain(|(_, q, _)| q.distance(p) > on_tol);
+                points.push((at, p, true));
+            }
+        }
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let first = points.iter().position(|&(_, _, corner)| corner)?;
+    if closed {
+        if points.last()?.1.near(&points[0].1) {
+            points.pop();
+        }
+        points.rotate_left(first);
+        points.push(points[0]);
+    } else {
+        points[0].1 = polyline.front();
+        points.last_mut()?.1 = polyline.back();
+    }
+
+    let mut parts = vec![vec![points[0].1]];
+    for &(_, p, corner) in &points[1..] {
+        parts.last_mut()?.push(p);
+        if corner {
+            parts.push(vec![p]);
+        }
+    }
+    let mut cuts = Vec::with_capacity(parts.len());
+    let mut along = Vec::with_capacity(parts.len());
+    for part in parts.into_iter().filter(|part| part.len() > 1).map(PolylineCurve) {
+        let [surface0, surface1] = surfaces.clone();
+        let ic = IntersectionCurveWithParameters::try_new(surface0, surface1, part.clone(), tol)?;
+        along.push(runs_along_an_edge(ic.leader(), faces).contains(&true));
+        cuts.push((part, Some(ic)));
+    }
+    (along.contains(&true) && along.contains(&false)).then_some(cuts)
+}
+
+/// The place on a polyline nearest to a point, in pieces from its start, and how far off that is.
+fn place_on(line: &PolylineCurve<Point3>, p: Point3) -> (f64, f64) {
+    let to = |(k, piece): (usize, &[Point3])| {
+        let (along, to) = (piece[1] - piece[0], p - piece[0]);
+        let part = to.dot(along) / along.magnitude2().max(f64::MIN_POSITIVE);
+        let part = part.clamp(0.0, 1.0);
+        (k as f64 + part, (to - along * part).magnitude())
+    };
+    let places = line.windows(2).enumerate().map(to);
+    places.min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0.0, f64::INFINITY))
 }
 
 /// The loose ends of the cuts in one face's loops: where a wire runs out along an edge and turns
@@ -1927,6 +2322,42 @@ mod tests {
     /// Looking for the seams that close a cut fits a surface to each face of the two solids at
     /// most once. It did so again for every edge of every face, so merging a truss of 21 pieces
     /// spent most of its time there.
+    #[test]
+    fn a_curve_touches_a_surface_at_one_point() {
+        // A rim of radius 25 around z, and flat faces square to x at different distances.
+        let rod = Brep::cylinder(DVec3::ZERO, 25.0, 1.0).unwrap();
+        let rims = rod.solid().edge_iter().map(|edge| edge.curve());
+        let rim = rims
+            .filter(|c| !matches!(c, Curve::Line(_)))
+            .find(|c| {
+                let (t0, t1) = c.range_tuple();
+                (1..100).any(|i| c.subs(t0 + (t1 - t0) * i as f64 / 100.0).x > 24.9)
+            })
+            .unwrap();
+        let (t0, t1) = rim.range_tuple();
+        let out = |t: &f64| rim.subs(*t).x;
+        let near = (1..1000).map(|i| t0 + (t1 - t0) * i as f64 / 1000.0);
+        let near = near.max_by(|a, b| out(a).total_cmp(&out(b))).unwrap();
+        let wall = |x: f64| {
+            let block = Brep::box_centered(DVec3::X * (x + 5.0), DVec3::splat(10.0)).unwrap();
+            let faces: Vec<_> = block.solid().face_iter().map(|face| face.surface()).collect();
+            let on = |s: &Surface| matches!(s, Surface::Plane(p) if (p.origin().x - x).abs() < 1e-9 && p.normal().x.abs() > 0.9);
+            faces.into_iter().find(on).unwrap()
+        };
+        let (point, _) = touching_point(&rim, &wall(25.0), near).unwrap();
+        assert!((point.x - 25.0).abs() < 1e-12 && point.y.abs() < 1e-9, "{point:?}");
+        // Too far off, or through it.
+        assert!(touching_point(&rim, &wall(25.001), near).is_none());
+        assert!(touching_point(&rim, &wall(24.9), near).is_none());
+        // The rod's own end runs along the rim.
+        let end = rod.solid().face_iter().map(|face| face.surface());
+        let end = end.filter(|s| matches!(s, Surface::Plane(_))).min_by(|a, b| {
+            let off = |s: &Surface| (s.subs(0.0, 0.0).z - rim.subs(t0).z).abs();
+            off(a).total_cmp(&off(b))
+        });
+        assert!(touching_point(&rim, &end.unwrap(), near).is_none());
+    }
+
     #[test]
     fn seam_search_recognizes_each_face_at_most_once() {
         let block = Brep::box_centered(DVec3::ZERO, DVec3::splat(4.0)).unwrap();
