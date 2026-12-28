@@ -959,6 +959,8 @@ pub(crate) fn create_loops_stores(
     let mut domains0: Vec<Option<Option<FaceDomain>>> = (0..store0_len).map(|_| None).collect();
     let mut domains1: Vec<Option<Option<FaceDomain>>> = (0..store1_len).map(|_| None).collect();
 
+    let mut crossings = Vec::new();
+
     for face_index0 in 0..store0_len {
         for face_index1 in 0..store1_len {
             if coplanar.are_coplanar(face_index0, face_index1) {
@@ -977,8 +979,6 @@ pub(crate) fn create_loops_stores(
                 }
                 continue;
             }
-            let ori0 = geom_shell0[face_index0].orientation();
-            let ori1 = geom_shell1[face_index1].orientation();
             let surface0 = geom_shell0[face_index0].surface();
             let surface1 = geom_shell1[face_index1].surface();
             let polygon0 = poly_shell0[face_index0].surface().ok_or_else(|| {
@@ -1034,7 +1034,9 @@ pub(crate) fn create_loops_stores(
                 else {
                     continue;
                 };
-                for piece in edge_pieces_on(face_a, &surface_b, analytic_b, domain_b) {
+                let outline_b: Vec<Curve> =
+                    face_b.boundaries().iter().flatten().map(|edge| edge.curve()).collect();
+                for piece in edge_pieces_on(face_a, &surface_b, analytic_b, domain_b, &outline_b) {
                     let ic = IntersectionCurveWithParameters::try_new(
                         surface0.clone(),
                         surface1.clone(),
@@ -1044,256 +1046,254 @@ pub(crate) fn create_loops_stores(
                     curves.push((piece, ic, Some(side)));
                 }
             }
-            for (polyline, maybe_ic, from_edge) in curves {
-                if let Some((ref pre_g0, ref pre_p0, ref pre_g1, ref pre_p1)) = pre_transverse
-                    && coplanar.pair_touches_coplanar(face_index0, face_index1)
-                {
-                    let face0_ref = FaceLoopRef {
-                        geom: &pre_g0[face_index0],
-                        poly: &pre_p0[face_index0],
-                    };
-                    let face1_ref = FaceLoopRef {
-                        geom: &pre_g1[face_index1],
-                        poly: &pre_p1[face_index1],
-                    };
-                    let (check_poly, grazing_tols) = match maybe_ic.as_ref() {
-                        Some(ic_with_params) => {
-                            (ic_with_params.leader(), GrazingTols::for_leader(tol))
-                        }
-                        None => (&polyline, GrazingTols::for_mesh_polyline(tol)),
-                    };
-                    if is_boundary_grazing_polyline(face0_ref, face1_ref, check_poly, grazing_tols)
-                    {
-                        continue;
-                    }
+            let contacts = curves.into_iter().map(|curve| ([face_index0, face_index1], curve));
+            crossings.extend(contacts);
+        }
+    }
+    // Edges of a face first: their ends are exact, and the curves from the meshes join onto them.
+    crossings.sort_by_key(|(_, (_, _, from_edge))| from_edge.is_none());
+    for ([face_index0, face_index1], (polyline, maybe_ic, from_edge)) in crossings {
+        let ori0 = geom_shell0[face_index0].orientation();
+        let ori1 = geom_shell1[face_index1].orientation();
+        let surface0 = geom_shell0[face_index0].surface();
+        let surface1 = geom_shell1[face_index1].surface();
+        if let Some((ref pre_g0, ref pre_p0, ref pre_g1, ref pre_p1)) = pre_transverse
+            && coplanar.pair_touches_coplanar(face_index0, face_index1)
+        {
+            let face0_ref = FaceLoopRef {
+                geom: &pre_g0[face_index0],
+                poly: &pre_p0[face_index0],
+            };
+            let face1_ref = FaceLoopRef {
+                geom: &pre_g1[face_index1],
+                poly: &pre_p1[face_index1],
+            };
+            let (check_poly, grazing_tols) = match maybe_ic.as_ref() {
+                Some(ic_with_params) => {
+                    (ic_with_params.leader(), GrazingTols::for_leader(tol))
                 }
-                let mut along = maybe_ic.as_ref().map_or([false; 2], |ic| {
-                    runs_along_an_edge(
-                        ic.leader(),
-                        [&geom_shell0[face_index0], &geom_shell1[face_index1]],
-                    )
-                });
-                if along[0] && along[1] {
-                    continue;
-                }
-                match from_edge {
-                    Some(side) => along = [side == 0, side == 1],
-                    // A curve the meshes give along a boundary edge is that edge itself.
-                    None if along[0] || along[1] => continue,
-                    None => {}
-                }
-                let ic_with_params = maybe_ic.ok_or_else(|| {
-                    CoreError::InvalidParameter(format!(
-                        "brep boolean failed in intersection_curves between faces ({face_index0}, {face_index1})"
-                    ))
-                })?;
-                let is_or = ic_with_params.leader_status().ok_or_else(|| {
-                    CoreError::InvalidParameter(format!(
-                        "brep boolean failed in status classification between faces ({face_index0}, {face_index1})"
-                    ))
-                })?;
-                let status = if is_or {
-                    ShapesOpStatus::Or
-                } else {
-                    ShapesOpStatus::And
-                };
-                let (status0, status1) = match (ori0, ori1) {
-                    (true, true) => (status, status.not()),
-                    (true, false) => (status.not(), status.not()),
-                    (false, true) => (status, status),
-                    (false, false) => (status.not(), status),
-                };
+                None => (&polyline, GrazingTols::for_mesh_polyline(tol)),
+            };
+            if is_boundary_grazing_polyline(face0_ref, face1_ref, check_poly, grazing_tols)
+            {
+                continue;
+            }
+        }
+        let mut along = maybe_ic.as_ref().map_or([false; 2], |ic| {
+            runs_along_an_edge(
+                ic.leader(),
+                [&geom_shell0[face_index0], &geom_shell1[face_index1]],
+            )
+        });
+        if along[0] && along[1] {
+            continue;
+        }
+        match from_edge {
+            Some(side) => along = [side == 0, side == 1],
+            // A curve the meshes give along a boundary edge is that edge itself.
+            None if along[0] || along[1] => continue,
+            None => {}
+        }
+        let ic_with_params = maybe_ic.ok_or_else(|| {
+            CoreError::InvalidParameter(format!(
+                "brep boolean failed in intersection_curves between faces ({face_index0}, {face_index1})"
+            ))
+        })?;
+        let is_or = ic_with_params.leader_status().ok_or_else(|| {
+            CoreError::InvalidParameter(format!(
+                "brep boolean failed in status classification between faces ({face_index0}, {face_index1})"
+            ))
+        })?;
+        let status = if is_or {
+            ShapesOpStatus::Or
+        } else {
+            ShapesOpStatus::And
+        };
+        let (status0, status1) = match (ori0, ori1) {
+            (true, true) => (status, status.not()),
+            (true, false) => (status.not(), status.not()),
+            (false, true) => (status, status),
+            (false, false) => (status.not(), status),
+        };
 
-                let mut ic: IntersectionCurve<PolylineCurve<Point3>, Surface> =
-                    ic_with_params.into_ic();
+        let mut ic: IntersectionCurve<PolylineCurve<Point3>, Surface> =
+            ic_with_params.into_ic();
 
-                if polyline.front().near(&polyline.back()) {
-                    let poly_wire = create_poly_independent_loop(polyline)?;
-                    poly_loops_store0[face_index0]
-                        .add_independent_loop(BoundaryWire::new(poly_wire.clone(), status0));
-                    poly_loops_store1[face_index1]
-                        .add_independent_loop(BoundaryWire::new(poly_wire, status1));
+        if polyline.front().near(&polyline.back()) {
+            let poly_wire = create_poly_independent_loop(polyline)?;
+            poly_loops_store0[face_index0]
+                .add_independent_loop(BoundaryWire::new(poly_wire.clone(), status0));
+            poly_loops_store1[face_index1]
+                .add_independent_loop(BoundaryWire::new(poly_wire, status1));
 
-                    let promoted = promote_intersection_curve(&ic, tol, 0.0, 0.0)?;
-                    let geom_wire = create_independent_loop(promoted)?;
-                    geom_loops_store0[face_index0]
-                        .add_independent_loop(BoundaryWire::new(geom_wire.clone(), status0));
-                    geom_loops_store1[face_index1]
-                        .add_independent_loop(BoundaryWire::new(geom_wire, status1));
-                } else {
-                    let raw0 = polyline.front();
-                    let raw1 = polyline.back();
-                    let ic0 = ic.leader().front();
-                    let ic1 = ic.leader().back();
-                    let mut stores = StoreBundle {
-                        poly0: &mut poly_loops_store0,
-                        poly1: &mut poly_loops_store1,
-                        geom0: &mut geom_loops_store0,
-                        geom1: &mut geom_loops_store1,
-                    };
-                    let l0 = format!("endpoint0({face_index0},{face_index1})");
-                    let r0 = resolve_and_attach_endpoint(
-                        &mut stores,
-                        &EndpointQuery {
-                            face0: face_index0,
-                            surface0: &surface0,
-                            face1: face_index1,
-                            surface1: &surface1,
-                            raw_pt: raw0,
-                            ic_pt: ic0,
-                            snap_tol,
-                            label: &l0,
-                        },
-                    )?;
-                    let (mut pv0, mut gv0) = (r0.pv, r0.gv);
-                    let l1 = format!("endpoint1({face_index0},{face_index1})");
-                    let r1 = resolve_and_attach_endpoint(
-                        &mut stores,
-                        &EndpointQuery {
-                            face0: face_index0,
-                            surface0: &surface0,
-                            face1: face_index1,
-                            surface1: &surface1,
-                            raw_pt: raw1,
-                            ic_pt: ic1,
-                            snap_tol,
-                            label: &l1,
-                        },
-                    )?;
-                    if let Some((old_pv, new_pv)) = r1.merged_poly
-                        && pv0 == old_pv
-                    {
-                        pv0 = new_pv;
-                    }
-                    if let Some((old_gv, new_gv)) = r1.merged_geom
-                        && gv0 == old_gv
-                    {
-                        gv0 = new_gv;
-                    }
-                    let (pv1, gv1) = (r1.pv, r1.gv);
+            let promoted = promote_intersection_curve(&ic, tol, 0.0, 0.0)?;
+            let geom_wire = create_independent_loop(promoted)?;
+            geom_loops_store0[face_index0]
+                .add_independent_loop(BoundaryWire::new(geom_wire.clone(), status0));
+            geom_loops_store1[face_index1]
+                .add_independent_loop(BoundaryWire::new(geom_wire, status1));
+        } else {
+            let raw0 = polyline.front();
+            let raw1 = polyline.back();
+            let ic0 = ic.leader().front();
+            let ic1 = ic.leader().back();
+            let mut stores = StoreBundle {
+                poly0: &mut poly_loops_store0,
+                poly1: &mut poly_loops_store1,
+                geom0: &mut geom_loops_store0,
+                geom1: &mut geom_loops_store1,
+            };
+            let l0 = format!("endpoint0({face_index0},{face_index1})");
+            let r0 = resolve_and_attach_endpoint(
+                &mut stores,
+                &EndpointQuery {
+                    face0: face_index0,
+                    surface0: &surface0,
+                    face1: face_index1,
+                    surface1: &surface1,
+                    raw_pt: raw0,
+                    ic_pt: ic0,
+                    snap_tol,
+                    label: &l0,
+                },
+            )?;
+            let (mut pv0, mut gv0) = (r0.pv, r0.gv);
+            let l1 = format!("endpoint1({face_index0},{face_index1})");
+            let r1 = resolve_and_attach_endpoint(
+                &mut stores,
+                &EndpointQuery {
+                    face0: face_index0,
+                    surface0: &surface0,
+                    face1: face_index1,
+                    surface1: &surface1,
+                    raw_pt: raw1,
+                    ic_pt: ic1,
+                    snap_tol,
+                    label: &l1,
+                },
+            )?;
+            if let Some((old_pv, new_pv)) = r1.merged_poly
+                && pv0 == old_pv
+            {
+                pv0 = new_pv;
+            }
+            if let Some((old_gv, new_gv)) = r1.merged_geom
+                && gv0 == old_gv
+            {
+                gv0 = new_gv;
+            }
+            let (pv1, gv1) = (r1.pv, r1.gv);
 
-                    if pv0 == pv1 || gv0 == gv1 {
-                        // A crumb at a corner can go. A curve that runs out into the faces and
-                        // back to the same boundary point is a real cut: without it the solids
-                        // would look apart, or one inside the other, and the result be wrong
-                        // with no sign of it. Other meshes tell its two ends apart.
-                        let reach = polyline.iter().map(|p| p.distance(raw0)).fold(0.0, f64::max);
-                        if reach > tol * 4.0 {
-                            return Err(CoreError::InvalidParameter(format!(
-                                "brep boolean failed: the ends of an intersection curve between faces ({face_index0}, {face_index1}) fell together"
-                            )));
-                        }
-                        continue;
-                    }
-
-                    if along[0] || along[1] {
-                        // The curve is a boundary edge of one face crossing the other: that
-                        // edge, split where the curve ends, divides the other face.
-                        let leader = ic.leader();
-                        let (src, dst, dst_status) = if along[0] {
-                            (face_index0, face_index1, status1)
-                        } else {
-                            (face_index1, face_index0, status0)
-                        };
-                        let src_geom = if along[0] {
-                            &geom_loops_store0
-                        } else {
-                            &geom_loops_store1
-                        };
-                        let mut path = edge_path_along(&src_geom[src], &gv0, &gv1, leader, tol);
-                        if path.is_none() {
-                            // An end of the piece where it leaves the other face is on this
-                            // face's edge too, which the end search did not split there.
-                            let mut stores = StoreBundle {
-                                poly0: &mut poly_loops_store0,
-                                poly1: &mut poly_loops_store1,
-                                geom0: &mut geom_loops_store0,
-                                geom1: &mut geom_loops_store1,
-                            };
-                            let src_side = usize::from(along[1]);
-                            for (pv, gv) in [(&pv0, &gv0), (&pv1, &gv1)] {
-                                put_vertex_on_boundary(&mut stores, src_side, src, pv, gv)?;
-                            }
-                            let src_geom = if along[0] {
-                                &geom_loops_store0
-                            } else {
-                                &geom_loops_store1
-                            };
-                            path = edge_path_along(&src_geom[src], &gv0, &gv1, leader, tol);
-                        }
-                        let (src_geom, src_poly) = if along[0] {
-                            (&geom_loops_store0, &poly_loops_store0)
-                        } else {
-                            (&geom_loops_store1, &poly_loops_store1)
-                        };
-                        let Some(path) = path else {
-                            // No run of boundary edges between the ends: leave this piece
-                            // out, as pieces along an edge always were.
-                            continue;
-                        };
-                        let gedges: Vec<Edge<Point3, Curve>> = path
-                            .iter()
-                            .map(|&(w, e, forward)| oriented(&src_geom[src][w][e], forward))
-                            .collect();
-                        let pedges: Vec<Edge<Point3, PolylineCurve<Point3>>> = path
-                            .iter()
-                            .map(|&(w, e, forward)| oriented(&src_poly[src][w][e], forward))
-                            .collect();
-                        let ends_match = pedges.first().is_some_and(|e| e.front() == &pv0)
-                            && pedges.last().is_some_and(|e| e.back() == &pv1);
-                        if !ends_match {
-                            continue;
-                        }
-                        let (dst_geom, dst_poly) = if along[0] {
-                            (&mut geom_loops_store1, &mut poly_loops_store1)
-                        } else {
-                            (&mut geom_loops_store0, &mut poly_loops_store0)
-                        };
-                        for (pedge, gedge) in pedges.into_iter().zip(gedges) {
-                            if !imprinted_ids.insert((along[0], dst, gedge.id())) {
-                                continue;
-                            }
-                            imprinted.push(gedge.curve());
-                            dst_poly[dst].add_edge(pedge, dst_status)?;
-                            dst_geom[dst].add_edge(gedge, dst_status)?;
-                        }
-                        continue;
-                    }
-
-                    let gv0_pt = gv0.point();
-                    let gv1_pt = gv1.point();
-                    let start_shift = ic0.distance(gv0_pt);
-                    let end_shift = ic1.distance(gv1_pt);
-                    {
-                        let leader = ic.editor().leader;
-                        if let Some(first) = leader.first_mut() {
-                            *first = gv0_pt;
-                        }
-                        if let Some(last) = leader.last_mut() {
-                            *last = gv1_pt;
-                        }
-                    }
-
-                    let promoted = promote_intersection_curve(&ic, tol, start_shift, end_shift)?;
-                    let pedge = Edge::try_new(&pv0, &pv1, polyline).map_err(|e| {
-                        CoreError::InvalidParameter(format!(
-                            "brep boolean failed adding polygon intersection edge ({face_index0}, {face_index1}): {e}"
-                        ))
-                    })?;
-                    let gedge = Edge::try_new(&gv0, &gv1, promoted).map_err(|e| {
-                        CoreError::InvalidParameter(format!(
-                            "brep boolean failed adding geometry intersection edge ({face_index0}, {face_index1}): {e}"
-                        ))
-                    })?;
-                    poly_loops_store0[face_index0].add_edge(pedge.clone(), status0)?;
-                    geom_loops_store0[face_index0].add_edge(gedge.clone(), status0)?;
-                    poly_loops_store1[face_index1].add_edge(pedge, status1)?;
-                    geom_loops_store1[face_index1].add_edge(gedge, status1)?;
+            if from_edge.is_some() && gv0 != gv1 {
+                // The ends are exact here, and the meshed edges they were looked for on
+                // can pass them by.
+                for (pv, gv) in [(&pv0, &gv0), (&pv1, &gv1)] {
+                    put_vertex_on_boundary(&mut stores, 0, face_index0, pv, gv)?;
+                    put_vertex_on_boundary(&mut stores, 1, face_index1, pv, gv)?;
                 }
             }
+
+            if pv0 == pv1 || gv0 == gv1 {
+                // A crumb at a corner can go. A curve that runs out into the faces and
+                // back to the same boundary point is a real cut: without it the solids
+                // would look apart, or one inside the other, and the result be wrong
+                // with no sign of it. Other meshes tell its two ends apart.
+                let reach = polyline.iter().map(|p| p.distance(raw0)).fold(0.0, f64::max);
+                if reach > tol * 4.0 {
+                    return Err(CoreError::InvalidParameter(format!(
+                        "brep boolean failed: the ends of an intersection curve between faces ({face_index0}, {face_index1}) fell together"
+                    )));
+                }
+                continue;
+            }
+
+            if along[0] || along[1] {
+                // The curve is a boundary edge of one face crossing the other: that
+                // edge, split where the curve ends, divides the other face.
+                let leader = ic.leader();
+                let (src, dst, dst_status) = if along[0] {
+                    (face_index0, face_index1, status1)
+                } else {
+                    (face_index1, face_index0, status0)
+                };
+                let src_geom = if along[0] {
+                    &geom_loops_store0
+                } else {
+                    &geom_loops_store1
+                };
+                let path = edge_path_along(&src_geom[src], &gv0, &gv1, leader, tol);
+                let (src_geom, src_poly) = if along[0] {
+                    (&geom_loops_store0, &poly_loops_store0)
+                } else {
+                    (&geom_loops_store1, &poly_loops_store1)
+                };
+                let Some(path) = path else {
+                    // No run of boundary edges between the ends: leave this piece
+                    // out, as pieces along an edge always were.
+                    continue;
+                };
+                let gedges: Vec<Edge<Point3, Curve>> = path
+                    .iter()
+                    .map(|&(w, e, forward)| oriented(&src_geom[src][w][e], forward))
+                    .collect();
+                let pedges: Vec<Edge<Point3, PolylineCurve<Point3>>> = path
+                    .iter()
+                    .map(|&(w, e, forward)| oriented(&src_poly[src][w][e], forward))
+                    .collect();
+                let ends_match = pedges.first().is_some_and(|e| e.front() == &pv0)
+                    && pedges.last().is_some_and(|e| e.back() == &pv1);
+                if !ends_match {
+                    continue;
+                }
+                let (dst_geom, dst_poly) = if along[0] {
+                    (&mut geom_loops_store1, &mut poly_loops_store1)
+                } else {
+                    (&mut geom_loops_store0, &mut poly_loops_store0)
+                };
+                for (pedge, gedge) in pedges.into_iter().zip(gedges) {
+                    if !imprinted_ids.insert((along[0], dst, gedge.id())) {
+                        continue;
+                    }
+                    imprinted.push(gedge.curve());
+                    dst_poly[dst].add_edge(pedge, dst_status)?;
+                    dst_geom[dst].add_edge(gedge, dst_status)?;
+                }
+                continue;
+            }
+
+            let gv0_pt = gv0.point();
+            let gv1_pt = gv1.point();
+            let start_shift = ic0.distance(gv0_pt);
+            let end_shift = ic1.distance(gv1_pt);
+            {
+                let leader = ic.editor().leader;
+                if let Some(first) = leader.first_mut() {
+                    *first = gv0_pt;
+                }
+                if let Some(last) = leader.last_mut() {
+                    *last = gv1_pt;
+                }
+            }
+
+            let promoted = promote_intersection_curve(&ic, tol, start_shift, end_shift)?;
+            let pedge = Edge::try_new(&pv0, &pv1, polyline).map_err(|e| {
+                CoreError::InvalidParameter(format!(
+                    "brep boolean failed adding polygon intersection edge ({face_index0}, {face_index1}): {e}"
+                ))
+            })?;
+            let gedge = Edge::try_new(&gv0, &gv1, promoted).map_err(|e| {
+                CoreError::InvalidParameter(format!(
+                    "brep boolean failed adding geometry intersection edge ({face_index0}, {face_index1}): {e}"
+                ))
+            })?;
+            poly_loops_store0[face_index0].add_edge(pedge.clone(), status0)?;
+            geom_loops_store0[face_index0].add_edge(gedge.clone(), status0)?;
+            poly_loops_store1[face_index1].add_edge(pedge, status1)?;
+            geom_loops_store1[face_index1].add_edge(gedge, status1)?;
         }
     }
 
+    let shared = share_edges(&geom_loops_store0, &mut geom_loops_store1);
     close_slits_along_seams(
         [&mut geom_loops_store0, &mut geom_loops_store1],
         [geom_shell0, geom_shell1],
@@ -1305,7 +1305,8 @@ pub(crate) fn create_loops_stores(
         tol,
     );
 
-    let contact_edges = edges_along([&geom_loops_store0, &geom_loops_store1], &imprinted, tol);
+    let mut contact_edges = edges_along([&geom_loops_store0, &geom_loops_store1], &imprinted, tol);
+    contact_edges.extend(shared);
 
     Ok(LoopsStoreQuadruple {
         geom_loops_store0,
@@ -1316,8 +1317,8 @@ pub(crate) fn create_loops_stores(
     })
 }
 
-/// Makes `gv` (and `pv`) a vertex of the loops of face `face` of solid `side`, splitting the
-/// boundary edge it lies on, unless it is one already.
+/// Makes `gv` (and `pv`) a vertex of the loops of face `face` of solid `side`, unless it is one
+/// already: in place of the one that is there, or by splitting the boundary edge it lies on.
 fn put_vertex_on_boundary(
     stores: &mut StoreBundle<'_>,
     side: usize,
@@ -1341,6 +1342,12 @@ fn put_vertex_on_boundary(
         return Ok(());
     }
     let p = gv.point();
+    let here = edges().find(|(_, _, edge)| edge.front().point().distance(p) <= TOLERANCE * 10.0);
+    if let Some((w, e, edge)) = here {
+        let (old_gv, old_pv) = (edge.front().clone(), poly[face][w][e].front().clone());
+        change_vertex_both(stores.poly0, stores.poly1, &old_pv, pv)?;
+        return change_vertex_both(stores.geom0, stores.geom1, &old_gv, gv);
+    }
     let near_tol = TOLERANCE * 100.0;
     let mut best: Option<(f64, usize, usize, f64)> = None;
     for (w, e, edge) in edges() {
@@ -1394,13 +1401,38 @@ fn oriented<C: Clone>(edge: &Edge<Point3, C>, forward: bool) -> Edge<Point3, C> 
     }
 }
 
+/// Where `curve` crosses `other` near `t`: both followed along their tangents to where they come
+/// closest. `None` if they don't meet close by.
+fn crossing_near(curve: &Curve, t: f64, other: &Curve) -> Option<f64> {
+    let ((t0, t1), (o0, o1)) = (curve.range_tuple(), other.range_tuple());
+    let start = curve.subs(t);
+    let mut at = (t, other.search_nearest_parameter(start, None, 100)?.clamp(o0, o1));
+    for _ in 0..8 {
+        let (along, across) = (curve.der(at.0), other.der(at.1));
+        let gap = other.subs(at.1) - curve.subs(at.0);
+        let (aa, ab, bb) = (along.magnitude2(), along.dot(across), across.magnitude2());
+        let square = aa * bb - ab * ab;
+        if square <= 1e-6 * aa * bb {
+            return None;
+        }
+        let (ga, gb) = (gap.dot(along), gap.dot(across));
+        at.0 = (at.0 + (ga * bb - gb * ab) / square).clamp(t0, t1);
+        at.1 = (at.1 + (ga * ab - gb * aa) / square).clamp(o0, o1);
+    }
+    let p = curve.subs(at.0);
+    (p.distance(other.subs(at.1)) <= TOLERANCE && p.distance(start) <= TOLERANCE * 100.0)
+        .then_some(at.0)
+}
+
 /// The parts of the boundary edges of `face` that lie on `surface` inside `domain`, each as a
-/// polyline from end to end.
+/// polyline from end to end. `outline` holds the exact edges around `domain`, which knows them
+/// as polygons only: where a part ends at one of them, it ends on the exact edge.
 fn edge_pieces_on(
     face: &Face<Point3, Curve, Surface>,
     surface: &Surface,
     analytic: Option<AnalyticSurface>,
     domain: &FaceDomain,
+    outline: &[Curve],
 ) -> Vec<PolylineCurve<Point3>> {
     const SAMPLES: usize = 48;
     const PIECE_POINTS: usize = 32;
@@ -1433,7 +1465,12 @@ fn edge_pieces_on(
                     t_out = mid;
                 }
             }
-            (t_in + t_out) * 0.5
+            let t = (t_in + t_out) * 0.5;
+            let p = curve.subs(t);
+            let mut exact = outline.iter().filter_map(|edge| crossing_near(&curve, t, edge));
+            let away = |t: &f64| curve.subs(*t).distance(p);
+            let first = exact.next();
+            exact.fold(first, |best, t| best.filter(|b| away(b) <= away(&t)).or(Some(t))).unwrap_or(t)
         };
         let n = samples.len();
         let mut i = 0;
@@ -1565,6 +1602,48 @@ fn edge_path_along(
         }
     }
     None
+}
+
+/// Where an edge of one solid runs along an edge of the other between the same two vertices, puts
+/// the first in place of the second, so that the parts of both are joined there. Tells which
+/// edges of `store0` were put in.
+fn share_edges(
+    store0: &LoopsStore<Point3, Curve>,
+    store1: &mut LoopsStore<Point3, Curve>,
+) -> Vec<EdgeID<Curve>> {
+    let ends = |edge: &Edge<Point3, Curve>| {
+        let (a, b) = (edge.front().id(), edge.back().id());
+        [(a, b), (b, a)]
+    };
+    let mut between: HashMap<_, Vec<Edge<Point3, Curve>>> = HashMap::new();
+    for edge in store0.iter().flat_map(|loops| loops.iter()).flat_map(|wire| wire.edge_iter()) {
+        between.entry(ends(edge)[0]).or_default().push(edge.clone());
+    }
+    let along = |edge: &Edge<Point3, Curve>, other: &Edge<Point3, Curve>| {
+        let (curve, other) = (edge.curve(), other.curve());
+        let ((t0, t1), (o0, o1)) = (curve.range_tuple(), other.range_tuple());
+        [0.25, 0.5, 0.75].iter().all(|f| {
+            let p = curve.subs(t0 + (t1 - t0) * f);
+            let nearest = other.search_nearest_parameter(p, None, 100);
+            nearest.is_some_and(|t| other.subs(t.clamp(o0, o1)).distance(p) <= TOLERANCE * 10.0)
+        })
+    };
+    let mut shared = Vec::new();
+    for wire in store1.iter_mut().flat_map(|loops| loops.iter_mut()) {
+        for edge in wire.wire.iter_mut() {
+            let found = ends(edge).into_iter().enumerate().find_map(|(turned, ends)| {
+                let same = |e: &&Edge<Point3, Curve>| e.id() == edge.id() || along(e, edge);
+                Some((turned == 1, between.get(&ends)?.iter().find(same)?))
+            });
+            if let Some((turned, other)) = found
+                && other.id() != edge.id()
+            {
+                shared.push(other.id());
+                *edge = oriented(other, !turned);
+            }
+        }
+    }
+    shared
 }
 
 /// The edges in the loops of either solid that lie along one of `curves`.
@@ -1820,7 +1899,8 @@ fn seam_status(
     let (normal, other_normal, der) = normals?;
     // The same rule as for an intersection curve between the two faces.
     let sign = normal.cross(der).dot(other_normal);
-    if !sign.is_finite() || sign.abs() <= 1e-18 {
+    // Faces that only touch along the edge don't cross there.
+    if !sign.is_finite() || sign.abs() <= TOLERANCE * der.magnitude() {
         return None;
     }
     let status = if sign > 0.0 {

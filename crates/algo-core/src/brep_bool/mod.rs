@@ -1390,6 +1390,36 @@ mod tests {
         }
     }
 
+    /// A bar as wide as the rod it joins, as in a link arm: its sides touch the rod along lines
+    /// that are its own edges, and turned by 30° one of them is the rod's seam too.
+    #[test]
+    fn a_bar_as_wide_as_a_rod_joins_it_exactly() {
+        // The turn, where the bar starts from the rod's axis, its heights (the rod's is 1), and
+        // the size of it all.
+        for (turn, start, low, high, size) in [
+            (0.0, 0.0, 0.5, 1.5, 20.0),
+            (0.0, 0.0, -0.5, 1.5, 1.0),
+            (30.0, 0.0, 0.25, 0.75, 1.0),
+            (30.0, -0.2, 0.25, 0.75, 20.0),
+        ] {
+            let case = format!("turn {turn}, from {start}, {low} to {high}");
+            let rod = Brep::cylinder(DVec3::ZERO, 0.5 * size, size).unwrap();
+            let middle = DVec3::new(start + 2.0, 0.0, low + high) * 0.5;
+            let sides = DVec3::new(2.0 - start, 1.0, high - low);
+            let bar = Brep::box_centered(middle * size, sides * size).unwrap();
+            let bar = bar.rotate_axis(DVec3::ZERO, DVec3::Z, turn).unwrap();
+            let both = rod.union(&bar, 0.01).unwrap();
+            let volume = crate::finish::measure(&both, None).unwrap().volume / size.powi(3);
+            let segment = 0.25 * (2.0 * start).acos() - start * (0.25 - start * start).sqrt();
+            let shared = segment * (high.min(1.0) - low.max(0.0));
+            let exact = std::f64::consts::PI * 0.25 + sides.x * sides.z - shared;
+            assert!((volume - exact).abs() < 1e-8, "{case}: {volume} for {exact}");
+            // Another cut through the place where they join.
+            let tool = Brep::box_centered(DVec3::Y * 5.125 * size, DVec3::splat(10.0 * size));
+            assert!(both.difference(&tool.unwrap(), 0.01).is_ok(), "{case}");
+        }
+    }
+
     #[test]
     fn booleans_of_twisted_lofts_work() {
         let section = |r: f64, z: f64, turn: f64| {
