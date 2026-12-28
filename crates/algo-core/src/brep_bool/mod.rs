@@ -5,6 +5,7 @@ mod divide;
 mod intersection;
 mod loops;
 mod multi;
+mod outline;
 mod pipe;
 mod polyline;
 mod sphere_cylinder;
@@ -992,14 +993,21 @@ fn boolean_at_finer_tolerance(
     })
 }
 
+/// How far the outline of a face may run past itself, as a fraction of the tolerance: about as
+/// far as the curves a boolean writes are off the exact ones.
+const OUTLINE_CLEAR: f64 = 0.03;
+
 /// Whether the solid meshes the way export and preview will see it: closed, with every face's
-/// mesh near the face's own boundary.
+/// mesh near the face's own boundary, and no face's outline crosses itself.
 fn result_is_sound(solid: &Solid, tol: f64) -> bool {
     let (lo, hi) = crate::brep::vertex_bounds(solid);
     // The finer of the boolean's tolerance and the automatic preview tessellation, and a much
     // finer one: gaps along a short or grazing edge often show at one tolerance only.
     let tolerance = tol.min((hi - lo).length() * 2e-3).max(TOLERANCE * 10.0);
     let fine = (tolerance * 0.2).max(TOLERANCE * 10.0);
+    if outline::crosses_itself(solid, (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0)) {
+        return false;
+    }
     let meshed = mesh_faces(solid, tolerance);
     meshed
         .iter()
