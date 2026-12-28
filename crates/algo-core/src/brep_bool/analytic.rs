@@ -37,10 +37,16 @@ pub(crate) enum AnalyticSurface {
 impl AnalyticSurface {
     /// Unsigned distance from `point` to the full analytic surface (free of patch-domain poles).
     pub(crate) fn distance_to_point(self, point: Point3) -> f64 {
+        self.signed_distance(point).abs()
+    }
+
+    /// Distance from `point` to the full analytic surface, below zero on the side its axis or
+    /// center is on, and for a plane on the side its normal points away from.
+    pub(crate) fn signed_distance(self, point: Point3) -> f64 {
         let p = to_dvec3(point);
         match self {
-            Self::Plane { origin, normal } => (p - origin).dot(normal).abs(),
-            Self::Sphere { center, radius, .. } => (p.distance(center) - radius).abs(),
+            Self::Plane { origin, normal } => (p - origin).dot(normal),
+            Self::Sphere { center, radius, .. } => p.distance(center) - radius,
             Self::Cylinder {
                 origin,
                 axis,
@@ -48,7 +54,7 @@ impl AnalyticSurface {
                 ..
             } => {
                 let d = p - origin;
-                ((d - axis * d.dot(axis)).length() - radius).abs()
+                (d - axis * d.dot(axis)).length() - radius
             }
             Self::Cone {
                 apex,
@@ -63,7 +69,7 @@ impl AnalyticSurface {
                 } else {
                     let dist = (d - axis * h).length();
                     let (sin, cos) = half_angle.sin_cos();
-                    (dist * cos - h * sin).abs()
+                    dist * cos - h * sin
                 }
             }
         }
@@ -1468,6 +1474,30 @@ pub(crate) fn project_polyline_to_analytic(
         return Some((PolylineCurve(pts), PolylineCurve(p0s), PolylineCurve(p1s)));
     }
     None
+}
+
+/// `steps` + 1 points from `from` to `to` along the line or conic that two surfaces meet in, the
+/// shorter way round. `None` where no such curve passes both points.
+pub(crate) fn exact_path(
+    s0: &Surface,
+    s1: &Surface,
+    from: Point3,
+    to: Point3,
+    steps: usize,
+) -> Option<Vec<Point3>> {
+    let ends = [from, to].map(to_dvec3);
+    let curves = analytic_ssi_candidates(recognize_surface(s0)?, recognize_surface(s1)?);
+    let curve = curves.into_iter().find(|curve| {
+        ends.iter()
+            .all(|&p| curve.distance_to_point(p) <= TOLERANCE * 10.0)
+    })?;
+    let [start, end] = ends.map(|p| curve.closest_param(p));
+    let turn = match curve {
+        AnalyticCurve::Line { .. } => end - start,
+        AnalyticCurve::Conic { .. } => (end - start + PI).rem_euclid(TAU) - PI,
+    };
+    let at = |k: usize| to_pt3(curve.point_at(start + turn * k as f64 / steps as f64));
+    Some((0..=steps).map(at).collect())
 }
 
 fn build_line_for_polyline(

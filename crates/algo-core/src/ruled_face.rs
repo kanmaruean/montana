@@ -84,8 +84,8 @@ pub(crate) fn mesh_curved_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) {
 fn bring_near(shell: &Shell, meshed: &MeshedShell, tol: f64, curved: bool) {
     for (face, meshed_face) in shell.face_iter().zip(meshed.face_iter()) {
         let surface = face.surface();
-        // Neither a patch nor turned around an axis, so left for the other call.
-        if !curved && is_curved_spline(&surface) {
+        // A spline that isn't a patch is left for the other call.
+        if matches!(surface, Surface::Plane(_)) || (!curved && is_curved_spline(&surface)) {
             continue;
         }
         let mesh = meshed_face
@@ -102,39 +102,61 @@ fn bring_near(shell: &Shell, meshed: &MeshedShell, tol: f64, curved: bool) {
 /// A face's number, and a side of its mesh.
 type FaceSide = (usize, (usize, usize));
 
-/// Parts the sides inside extruded faces that join the same two points as a side of another face.
+/// The faces whose sides [`part_shared_sides`] parts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Parting {
+    /// Extruded faces, which have no points inside, so that this happens to them easily.
+    Extruded,
+    /// All of them. Only worth the time for a mesh that has such a side.
+    Any,
+}
+
+/// Parts the sides inside faces that join the same two points as a side of another face. Says
+/// whether there were any.
 ///
 /// Both walls of a sliver can do that, as they share their boundary, and four triangles would meet
-/// along the side. With a point of its own surface over the middle, one wall leaves it to the
-/// other.
-pub(crate) fn part_shared_sides(shells: &[Shell], meshed: &[MeshedShell]) {
+/// along the side. So would they where a face runs past both ends of a short edge between two
+/// others, and joins them, or where a rod touches a wall along a line. With a point of its own
+/// surface over the middle, one face leaves the side to the others.
+pub(crate) fn part_shared_sides(shells: &[Shell], meshed: &[MeshedShell], parting: Parting) -> bool {
     let meshed: Vec<_> = meshed.iter().flat_map(|shell| shell.face_iter()).collect();
-    let splines: Vec<Option<Surface>> = shells
+    let any = parting == Parting::Any;
+    let surfaces: Vec<Option<Surface>> = shells
         .iter()
         .flat_map(|shell| shell.face_iter())
-        .map(|face| Some(face.surface()).filter(is_curved_spline))
+        .map(|face| Some(face.surface()).filter(|surface| any || is_curved_spline(surface)))
         .collect();
-    if splines.iter().all(Option::is_none) {
-        return;
+    if surfaces.iter().all(Option::is_none) {
+        return false;
     }
     let polygons: Vec<Option<PolygonMesh>> = meshed.iter().map(|face| face.surface()).collect();
-    let mut extruded: BTreeMap<usize, FaceMesh> = splines
+    let mut meshes: BTreeMap<usize, FaceMesh> = surfaces
         .iter()
         .zip(&polygons)
         .enumerate()
         .filter_map(|(face, (surface, poly))| {
             let mesh = FaceMesh::new(surface.as_ref()?, poly.as_ref()?)?;
-            matches!(mesh.layout, Layout::Extruded(_)).then_some((face, mesh))
+            (any || matches!(mesh.layout, Layout::Extruded(_))).then_some((face, mesh))
         })
         .collect();
+
+    let near = |p: Point3, q: Point3| (p - q).magnitude2() <= SAME_POINT * SAME_POINT;
+    // A triangle with two corners in one place goes when the faces are welded, and its long sides
+    // are one side then.
+    let is_inside = |mesh: &FaceMesh, (a, b): (usize, usize)| {
+        let ends = [a, b].map(|i| mesh.positions[i]);
+        mesh.across((a, b)).is_some_and(|beside| {
+            beside.iter().all(|&(_, corner)| !ends.iter().any(|&end| near(end, mesh.positions[corner])))
+        })
+    };
 
     // The sides inside them, by the cells near their middles.
     let middle = |p: Point3, q: Point3| p + (q - p) * 0.5;
     let cell = |p: Point3| [p.x, p.y, p.z].map(|x| (x / SAME_CELL).floor() as i64);
     let mut inside: HashMap<[i64; 3], Vec<FaceSide>> = HashMap::new();
-    for (&face, mesh) in &extruded {
+    for (&face, mesh) in &meshes {
         for (a, b) in mesh.triangles.iter().flat_map(|&corners| sides_of(corners)) {
-            if a < b && mesh.sides.contains_key(&(b, a)) {
+            if a < b && is_inside(mesh, (a, b)) {
                 let at = middle(mesh.positions[a], mesh.positions[b]);
                 let reach = Vector3::new(SAME_POINT, SAME_POINT, SAME_POINT);
                 let (low, high) = (cell(at - reach), cell(at + reach));
@@ -148,17 +170,17 @@ pub(crate) fn part_shared_sides(shells: &[Shell], meshed: &[MeshedShell]) {
             }
         }
     }
-    let near = |p: Point3, q: Point3| (p - q).magnitude2() <= SAME_POINT * SAME_POINT;
     let mut shared: BTreeSet<FaceSide> = BTreeSet::new();
     for (other, poly) in polygons.iter().enumerate() {
         let Some(poly) = poly else { continue };
         for triangle in poly.tri_faces() {
-            let corners = triangle.map(|v| poly.positions()[v.pos]);
-            for (p, q) in [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (corners[i], corners[j])) {
+            for (i, j) in sides_of(triangle.map(|v| v.pos)) {
+                let [p, q] = [i, j].map(|i| poly.positions()[i]);
+                let inside_other = meshes.get(&other).is_some_and(|mesh| is_inside(mesh, (i, j)));
                 for &(face, (a, b)) in inside.get(&cell(middle(p, q))).into_iter().flatten() {
-                    let [a_at, b_at] = [a, b].map(|i| extruded[&face].positions[i]);
-                    // Of two extruded faces the first keeps the side.
-                    if (other < face || (other > face && !extruded.contains_key(&other)))
+                    let [a_at, b_at] = [a, b].map(|i| meshes[&face].positions[i]);
+                    // Of two faces with the side inside them the first keeps it.
+                    if (other < face || (other > face && !inside_other))
                         && ((near(p, a_at) && near(q, b_at)) || (near(p, b_at) && near(q, a_at)))
                     {
                         shared.insert((face, (a, b)));
@@ -169,12 +191,38 @@ pub(crate) fn part_shared_sides(shells: &[Shell], meshed: &[MeshedShell]) {
     }
     let changed: BTreeSet<usize> = shared.iter().map(|&(face, _)| face).collect();
     for (face, side) in shared {
-        extruded.get_mut(&face).expect("the side was found in it").split(side);
+        meshes.get_mut(&face).expect("the side was found in it").split(side);
     }
-    for face in changed {
-        let mesh = extruded.remove(&face).expect("a side of it was split");
+    for &face in &changed {
+        let mesh = meshes.remove(&face).expect("a side of it was split");
         meshed[face].set_surface(Some(mesh.into_polygon()));
     }
+    !changed.is_empty()
+}
+
+/// A face's mesh made again from the points of its outline in `poly` and the sides between them,
+/// which have the face on their left. A point that lies on another side counts as a hair inside
+/// it. `None` where the outline crosses itself, or for a spline that is neither pushed along a line
+/// nor a patch between four corners.
+pub(crate) fn mesh_in_outline(
+    surface: &Surface,
+    poly: &PolygonMesh,
+    outline: &[(usize, usize)],
+    tol: f64,
+) -> Option<PolygonMesh> {
+    let mut points = FaceMesh::with_points_of(surface, poly)?;
+    points.move_off_sides(outline);
+    let mut mesh = points.filled(outline.iter().copied(), |kept, sides| {
+        let flat: Vec<Vector2> = kept.iter().map(|&i| points.flat[i]).collect();
+        match points.layout {
+            Layout::Curved => crate::even_points::fill(surface, &flat, sides, tol),
+            _ => Some((Vec::new(), crate::even_points::join(&flat, sides)?)),
+        }
+    })?;
+    if !matches!(mesh.layout, Layout::Level) {
+        mesh.mend(tol);
+    }
+    Some(mesh.into_polygon())
 }
 
 /// Whether a surface is a spline with more to it than a patch between four corners.
@@ -435,16 +483,18 @@ enum Layout<'a> {
     Patch,
     /// A curve turned around an axis: its parameters.
     Curved,
+    /// A plane: its parameters.
+    Level,
 }
 
 impl<'a> Layout<'a> {
-    /// `None` for any other surface.
+    /// `None` for a spline that is neither of these.
     fn new(surface: &'a Surface, middle: f64) -> Option<Self> {
         match surface {
             Surface::RevolutedCurve(_) => {
                 Some(Unrolled::new(surface, middle).map_or(Self::Curved, Self::Unrolled))
             }
-            Surface::Plane(_) => None,
+            Surface::Plane(_) => Some(Self::Level),
             _ if is_curved_spline(surface) => Extruded::new(surface).map(Self::Extruded),
             _ => Some(Self::Patch),
         }
@@ -454,7 +504,7 @@ impl<'a> Layout<'a> {
         match self {
             Self::Unrolled(unrolled) => unrolled.flat(uv),
             Self::Extruded(extruded) => extruded.flat(uv),
-            Self::Patch | Self::Curved => uv,
+            Self::Patch | Self::Curved | Self::Level => uv,
         }
     }
 
@@ -462,14 +512,14 @@ impl<'a> Layout<'a> {
         match self {
             Self::Unrolled(unrolled) => unrolled.uv(flat),
             Self::Extruded(extruded) => extruded.uv(flat),
-            Self::Patch | Self::Curved => flat,
+            Self::Patch | Self::Curved | Self::Level => flat,
         }
     }
 
     fn is_tip(&self, uv: Vector2) -> bool {
         match self {
             Self::Unrolled(unrolled) => unrolled.is_tip(uv),
-            Self::Extruded(_) | Self::Patch | Self::Curved => false,
+            Self::Extruded(_) | Self::Patch | Self::Curved | Self::Level => false,
         }
     }
 }
@@ -492,12 +542,11 @@ struct FaceMesh<'a> {
 }
 
 impl<'a> FaceMesh<'a> {
-    /// `None` for a flat surface or one that isn't swept, and for a mesh that isn't plain triangles,
-    /// each side used once each way, with a parameter and a normal for every position.
-    fn new(surface: &'a Surface, poly: &PolygonMesh) -> Option<Self> {
+    /// The points of `poly` without its triangles. `None` for a surface that isn't swept, and for a
+    /// mesh that isn't plain triangles, with a parameter and a normal for every position.
+    fn with_points_of(surface: &'a Surface, poly: &PolygonMesh) -> Option<Self> {
         let count = poly.positions().len();
-        if matches!(surface, Surface::Plane(_))
-            || poly.tri_faces().len() != poly.faces().len()
+        if poly.tri_faces().len() != poly.faces().len()
             || poly.uv_coords().len() != count
             || poly.normals().len() != count
         {
@@ -523,7 +572,7 @@ impl<'a> FaceMesh<'a> {
             .map(|(&uv, &at_tip)| if at_tip { Vector2::new(0.0, 0.0) } else { layout.flat(uv) })
             .collect();
         let size = flat.iter().map(|p| (p - flat[0]).magnitude2()).fold(0.0, f64::max);
-        let mut mesh = Self {
+        Some(Self {
             surface,
             layout,
             positions: poly.positions().clone(),
@@ -535,36 +584,60 @@ impl<'a> FaceMesh<'a> {
             clockwise: false,
             least_area: 1e-12 * size,
             uvs,
+        })
+    }
+
+    /// `None` where [`FaceMesh::with_points_of`] is, and for a mesh with a side used twice the
+    /// same way.
+    fn new(surface: &'a Surface, poly: &PolygonMesh) -> Option<Self> {
+        let points = Self::with_points_of(surface, poly)?;
+        if poly.tri_faces().iter().flatten().any(|v| v.uv != Some(v.pos) || v.nor != Some(v.pos)) {
+            return None;
+        }
+        // Truck winds each triangle by its normal in space, which a folded one has wrong and one
+        // with two corners at the tip doesn't have. In (u, v) all are sound, but for those without
+        // area that close a gap: they have no other way round than their own.
+        let turned = |[a, b, c]: [usize; 3]| {
+            let area = (points.uvs[b] - points.uvs[a]).perp_dot(points.uvs[c] - points.uvs[a]);
+            let [p, q, r] = [a, b, c].map(|i| points.positions[i]);
+            (area < 0.0, (q - p).cross(r - p).magnitude())
         };
-        let mut turn = 0.0;
-        for triangle in poly.tri_faces() {
-            if triangle.iter().any(|v| v.uv != Some(v.pos) || v.nor != Some(v.pos)) {
-                return None;
-            }
-            // Truck winds each triangle by its normal in space, which a folded one has wrong and
-            // one with two corners at the tip doesn't have. In (u, v) all are sound.
+        let turn = |&(clockwise, area): &(bool, f64)| if clockwise { -area } else { area };
+        let turns: Vec<_> = poly.tri_faces().iter().map(|t| turned(t.map(|v| v.pos))).collect();
+        let clockwise = turns.iter().map(turn).sum::<f64>() < 0.0;
+        points.with_triangles(poly, clockwise, |k| turns[k].0).or_else(|| {
+            Self::with_points_of(surface, poly)?.with_triangles(poly, clockwise, |_| clockwise)
+        })
+    }
+
+    /// The triangles of `poly` between its points, those turned over that `is_clockwise` names by
+    /// their number; `None` where a side is then used twice the same way.
+    fn with_triangles(
+        mut self,
+        poly: &PolygonMesh,
+        clockwise: bool,
+        is_clockwise: impl Fn(usize) -> bool,
+    ) -> Option<Self> {
+        for (k, triangle) in poly.tri_faces().iter().enumerate() {
             let mut corners = triangle.map(|v| v.pos);
-            let [a, b, c] = corners.map(|i| mesh.uvs[i]);
-            let [p, q, r] = corners.map(|i| mesh.positions[i]);
-            let area = (q - p).cross(r - p).magnitude();
-            if (b - a).perp_dot(c - a) < 0.0 {
+            if is_clockwise(k) {
                 corners.swap(1, 2);
-                turn -= area;
-            } else {
-                turn += area;
             }
-            let corners = corners.map(|i| if at_tip[i] { tip.unwrap_or(i) } else { i });
+            let corners = corners.map(|i| match self.tip {
+                Some(tip) if self.layout.is_tip(self.uvs[i]) => tip,
+                _ => i,
+            });
             let sides = sides_of(corners);
             if sides.iter().any(|(a, b)| a == b) {
                 continue;
             }
-            if sides.iter().any(|side| mesh.sides.contains_key(side)) {
+            if sides.iter().any(|side| self.sides.contains_key(side)) {
                 return None;
             }
-            mesh.add_triangle(corners);
+            self.add_triangle(corners);
         }
-        mesh.clockwise = turn < 0.0;
-        Some(mesh)
+        self.clockwise = clockwise;
+        Some(self)
     }
 
     fn into_polygon(mut self) -> PolygonMesh {
@@ -688,7 +761,7 @@ impl<'a> FaceMesh<'a> {
         let again = match self.layout {
             Layout::Curved => self.with_even_points(tol),
             Layout::Extruded(_) => self.with_no_points_inside(),
-            Layout::Unrolled(_) | Layout::Patch => None,
+            Layout::Unrolled(_) | Layout::Patch | Layout::Level => None,
         };
         let again = again.map(|mut again| {
             again.mend(tol);
@@ -721,25 +794,33 @@ impl<'a> FaceMesh<'a> {
         })
     }
 
-    /// The mesh with other points inside it. `fill` gets the numbers of the boundary's points and
-    /// the boundary's sides between them, and gives the parameters of the points inside and the
-    /// triangles, which number the boundary's points first.
+    /// The mesh with other points inside it, filled as in [`FaceMesh::filled`].
     fn with_points_inside(
         &self,
+        fill: impl FnOnce(&[usize], &[[usize; 2]]) -> Option<(Vec<Vector2>, Vec<[usize; 3]>)>,
+    ) -> Option<Self> {
+        let sides = self.triangles.iter().flat_map(|&corners| sides_of(corners));
+        self.filled(sides.filter(|&(a, b)| !self.sides.contains_key(&(b, a))), fill)
+    }
+
+    /// A mesh of what `boundary` goes around, with the points on it and others inside. `fill` gets
+    /// the numbers of the boundary's points and the boundary's sides between them, and gives the
+    /// parameters of the points inside and the triangles, which number the boundary's points first.
+    fn filled(
+        &self,
+        boundary: impl Iterator<Item = (usize, usize)>,
         fill: impl FnOnce(&[usize], &[[usize; 2]]) -> Option<(Vec<Vector2>, Vec<[usize; 3]>)>,
     ) -> Option<Self> {
         let mut number = vec![None; self.positions.len()];
         let mut kept = Vec::new();
         let mut sides = Vec::new();
-        for (a, b) in self.triangles.iter().flat_map(|&corners| sides_of(corners)) {
-            if !self.sides.contains_key(&(b, a)) {
-                sides.push([a, b].map(|i| {
-                    *number[i].get_or_insert_with(|| {
-                        kept.push(i);
-                        kept.len() - 1
-                    })
-                }));
-            }
+        for (a, b) in boundary {
+            sides.push([a, b].map(|i| {
+                *number[i].get_or_insert_with(|| {
+                    kept.push(i);
+                    kept.len() - 1
+                })
+            }));
         }
         let (inside, triangles) = fill(&kept, &sides)?;
         let mut uvs: Vec<Vector2> = kept.iter().map(|&i| self.uvs[i]).collect();
@@ -759,7 +840,7 @@ impl<'a> FaceMesh<'a> {
             uvs,
             sides: HashMap::with_capacity(triangles.len() * 3),
             triangles: Vec::with_capacity(triangles.len()),
-            tip: None,
+            tip: kept.iter().position(|&i| self.layout.is_tip(self.uvs[i])),
             clockwise: self.clockwise,
             least_area: self.least_area,
         };
@@ -767,6 +848,35 @@ impl<'a> FaceMesh<'a> {
             mesh.add_triangle(corners);
         }
         Some(mesh)
+    }
+
+    /// Moves the points that lie on another side of `boundary`, or past it by rounding, a hair to
+    /// the left of it on the flat face, where the face is.
+    fn move_off_sides(&mut self, boundary: &[(usize, usize)]) {
+        let widest = self.flat.iter().map(|p| (p - self.flat[0]).magnitude2()).fold(0.0, f64::max);
+        let hair = 1e-9 * widest.sqrt();
+        // The length in space of a step on the flat face.
+        let middle = self.flat.iter().sum::<Vector2>() / self.flat.len() as f64;
+        let (along_u, along_v) = match self.layout {
+            Layout::Unrolled(_) | Layout::Extruded(_) => (Vector3::unit_x(), Vector3::unit_y()),
+            Layout::Patch | Layout::Curved | Layout::Level => {
+                (self.surface.uder(middle.x, middle.y), self.surface.vder(middle.x, middle.y))
+            }
+        };
+        for &(a, b) in boundary {
+            let along = self.flat[b] - self.flat[a];
+            let left = Vector2::new(-along.y, along.x) / along.magnitude();
+            for &(p, _) in boundary {
+                let from_a = self.flat[p] - self.flat[a];
+                let (part, off) = (from_a.dot(along) / along.magnitude2(), from_a.dot(left));
+                let step = left * off;
+                let in_space = (along_u * step.x + along_v * step.y).magnitude();
+                let beside = p != a && p != b && part > 0.0 && part < 1.0;
+                if beside && off < hair && in_space <= SAME_POINT {
+                    self.flat[p] += left * (hair - off);
+                }
+            }
+        }
     }
 
     /// The mesh with its sides brought nearer the surface and no folds; `None` when nothing needs
@@ -877,7 +987,7 @@ fn crossing([a, b, c, d]: [Vector2; 4]) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brep::{Brep, mesh_faces, mesh_faces_closely, triangulate_shell_robust, weld_meshed_shells};
+    use crate::brep::{Brep, Outlines, mesh_faces, mesh_faces_closely, triangulate_shell_robust, weld_meshed_shells};
     use crate::geometry::{Mesh, Polyline};
     use glam::{DQuat, DVec2, DVec3};
 
@@ -1020,7 +1130,7 @@ mod tests {
                 // The flat faces are left out: one with a corner narrower than the tolerance can
                 // have an outline that crosses itself.
                 let mut off: f64 = 0.0;
-                for (shell, meshed) in extruded.solid().boundaries().iter().zip(&mesh_faces_closely(extruded.solid(), tol)) {
+                for (shell, meshed) in extruded.solid().boundaries().iter().zip(&mesh_faces_closely(extruded.solid(), tol, Outlines::AsMeshed)) {
                     for (face, meshed) in shell.face_iter().zip(meshed.face_iter()) {
                         if matches!(face.surface(), Surface::NurbsSurface(_)) {
                             let poly = meshed.surface().unwrap();
@@ -1052,7 +1162,7 @@ mod tests {
         for (name, solid) in [("oval", oval), ("leaning", leaning)] {
             for solid in [solid.clone(), solid.difference(&tool, 0.01).unwrap(), tool.difference(&solid, 0.01).unwrap()] {
                 let mut round = 0;
-                for (shell, now) in solid.solid().boundaries().iter().zip(&mesh_faces_closely(solid.solid(), 0.01)) {
+                for (shell, now) in solid.solid().boundaries().iter().zip(&mesh_faces_closely(solid.solid(), 0.01, Outlines::AsMeshed)) {
                     let before = triangulate_shell_robust(shell, 0.01);
                     for ((face, was), is) in shell.face_iter().zip(before.face_iter()).zip(now.face_iter()) {
                         let surface = face.surface();
@@ -1082,7 +1192,7 @@ mod tests {
         let rod = Brep::cylinder(DVec3::new(0.0035, 0.5, 0.5), 1.5, 3.0).unwrap();
         let sliver = ball.difference(&rod, 0.01).unwrap();
         for tol in [0.01, 0.005, 0.0002] {
-            let meshed = mesh_faces_closely(sliver.solid(), tol);
+            let meshed = mesh_faces_closely(sliver.solid(), tol, Outlines::AsMeshed);
             let (vertices, faces) = weld_meshed_shells(sliver.solid(), &meshed).unwrap();
             let stats = Mesh::new(vertices, faces).unwrap().stats();
             assert!(stats.is_watertight, "tolerance {tol}: {} crowded sides", stats.non_manifold_edges);

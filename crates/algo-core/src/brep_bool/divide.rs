@@ -2,14 +2,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 
 use truck_modeling::{
-    BoundedCurve, Curve, InnerSpace, MetricSpace, Origin, ParameterDivision1D, ParametricCurve,
-    ParametricSurface, Point2, Point3, PolylineCurve, Surface, TOLERANCE, Tolerance,
+    BoundedCurve, Curve, InnerSpace, Line, MetricSpace, Origin, ParameterDivision1D,
+    ParametricCurve, ParametricSurface, ParametricSurface3D, Plane, Point2, Point3, PolylineCurve,
+    Surface, TOLERANCE, Tolerance,
 };
 use truck_topology::{Edge, EdgeID, Face, FaceID, Shell, Wire};
 
 use crate::error::{CoreError, Result};
 use crate::surface_search::{search_nearest_parameter, search_parameter};
 
+use super::analytic::{build_analytic_curve_for_polyline, exact_path};
 use super::intersection::{SurfaceSeed, double_projection_with_fallback};
 use super::loops::{BoundaryWire, Loops, LoopsStore, ShapesOpStatus};
 
@@ -395,16 +397,33 @@ pub(crate) struct FaceDomain {
 impl FaceDomain {
     pub(crate) fn new(face: &Face<Point3, Curve, Surface>, tol: f64) -> Option<Self> {
         let mut polys = HashMap::new();
-        let wires = face
+        let outlines = face
             .boundaries()
             .iter()
             .map(|wire| create_parameter_boundary(face, wire, &mut polys, tol).ok())
             .collect::<Option<Vec<_>>>()?;
-        Some(Self {
+        Some(Self::around(face, outlines, tol))
+    }
+
+    /// The part of the surface of `face` within `outlines`.
+    fn around(
+        face: &Face<Point3, Curve, Surface>,
+        outlines: impl IntoIterator<Item = PolylineCurve<Point2>>,
+        tol: f64,
+    ) -> Self {
+        // truck takes nothing to be inside a clockwise outline. Those of holes are, and those
+        // around a face that is turned round, such as the wall of a drilled hole.
+        let counterclockwise = |mut outline: PolylineCurve<Point2>| {
+            if outline.area() < 0.0 {
+                outline.reverse();
+            }
+            outline
+        };
+        Self {
             surface: face.surface(),
-            wires,
+            wires: outlines.into_iter().map(counterclockwise).collect(),
             near_tol: (tol * 0.1).max(TOLERANCE * 100.0),
-        })
+        }
     }
 
     /// Whether `point`, which lies on the face's surface, is inside the face.
@@ -431,10 +450,12 @@ impl FaceDomain {
     }
 }
 
+/// One of the outlines a face is divided along: its place in the list of them, and the outline in
+/// the parameters of the surface.
 #[derive(Clone, Debug)]
-struct WireChunk<'a, C> {
+struct WireChunk {
     poly: PolylineCurve<Point2>,
-    wire: &'a BoundaryWire<Point3, C>,
+    wire: usize,
 }
 
 fn poly_include_periodic(
@@ -443,33 +464,23 @@ fn poly_include_periodic(
     u_period: Option<f64>,
     v_period: Option<f64>,
 ) -> bool {
-    let ku_range = if u_period.is_some() { -1..=1 } else { 0..=0 };
-    let kv_range = if v_period.is_some() { -1..=1 } else { 0..=0 };
-    let up = u_period.unwrap_or(0.0);
-    let vp = v_period.unwrap_or(0.0);
+    let middle = hole.windows(2).take(1).map(|w| w[0] + (w[1] - w[0]) * 0.5);
+    let mut probes = middle.chain(hole.iter().take(4).copied());
+    probes.any(|p| point_include_periodic(outer, p, u_period, v_period))
+}
 
-    let mut probe_pts: Vec<Point2> = Vec::with_capacity(6);
-    if hole.len() >= 2 {
-        probe_pts.push(Point2::new(
-            (hole[0].x + hole[1].x) * 0.5,
-            (hole[0].y + hole[1].y) * 0.5,
-        ));
-    }
-    for &p in hole.iter().take(4) {
-        probe_pts.push(p);
-    }
-
-    for pt in probe_pts {
-        for ku in ku_range.clone() {
-            for kv in kv_range.clone() {
-                let shifted = Point2::new(pt.x + ku as f64 * up, pt.y + kv as f64 * vp);
-                if outer.include(shifted) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+fn point_include_periodic(
+    outer: &PolylineCurve<Point2>,
+    p: Point2,
+    u_period: Option<f64>,
+    v_period: Option<f64>,
+) -> bool {
+    let turns = |period: Option<f64>| if period.is_some() { -1..=1 } else { 0..=0 };
+    let (up, vp) = (u_period.unwrap_or(0.0), v_period.unwrap_or(0.0));
+    turns(u_period).any(|ku| {
+        turns(v_period)
+            .any(|kv| outer.include(Point2::new(p.x + ku as f64 * up, p.y + kv as f64 * vp)))
+    })
 }
 
 type FaceWithShapesOpStatus = (Face<Point3, Curve, Surface>, ShapesOpStatus);
@@ -496,11 +507,82 @@ fn divide_one_face(
         }
     }
 
+    let mut wires: Vec<BoundaryWire<Point3, Curve>> = loops.iter().flat_map(simple_parts).collect();
+    let mut regions = regions_within(face, &wires, tol)?;
+    // Every bridge parts one region in two, so that there are never many.
+    for _ in 0..wires.len() {
+        let Some(([i, j], joined)) = bridge(face, &wires, &regions, tol) else {
+            break;
+        };
+        [wires[i], wires[j]] = joined;
+        regions = regions_within(face, &wires, tol)?;
+    }
+
+    let mut out = Vec::with_capacity(regions.len());
+    for region in regions {
+        let statuses = region.iter().map(|chunk| wires[chunk.wire].status());
+        let known = statuses
+            .into_iter()
+            .find(|&status| status != ShapesOpStatus::Unknown);
+        let status = known.unwrap_or(ShapesOpStatus::Unknown);
+        let wires: Vec<Wire<Point3, Curve>> = region
+            .iter()
+            .map(|chunk| wires[chunk.wire].deref().clone())
+            .collect();
+        let mut new_face = Face::try_new(wires.clone(), face.surface()).map_err(|e| {
+            let wire_info: Vec<String> = wires
+                .iter()
+                .enumerate()
+                .map(|(wi, w)| {
+                    let verts: Vec<_> = w.vertex_iter().map(|v| format!("{:?}@({:.3},{:.3},{:.3})", v.id(), v.point().x, v.point().y, v.point().z)).collect();
+                    format!("w{wi}[closed={},simple={},verts={verts:?}]", w.is_closed(), w.is_simple())
+                })
+                .collect();
+            CoreError::InvalidParameter(format!(
+                "brep boolean failed in divide_faces(face={face_idx}): invalid trimmed face: {e}; {wire_info:?}"
+            ))
+        })?;
+        if !face.orientation() {
+            new_face.invert();
+        }
+        out.push((new_face, status));
+    }
+    Ok(out)
+}
+
+/// The simple outlines `wire` is made of: cut where it comes back to a corner it has passed, as
+/// where two parts of a face meet in one point only, or a cut ends where it began on the rim.
+fn simple_parts(wire: &BoundaryWire<Point3, Curve>) -> Vec<BoundaryWire<Point3, Curve>> {
+    let edges: HashSet<_> = wire.edge_iter().map(|edge| edge.id()).collect();
+    // One that runs along an edge there and back encloses no part of its own beside it.
+    if wire.is_simple() || edges.len() < wire.len() {
+        return vec![wire.clone()];
+    }
+    let (mut parts, mut path) = (Vec::new(), Vec::<Edge<Point3, Curve>>::new());
+    for edge in wire.edge_iter() {
+        path.push(edge.clone());
+        if let Some(start) = path.iter().position(|begun| begun.front() == edge.back()) {
+            parts.push(BoundaryWire::new(
+                path.split_off(start).into(),
+                wire.status(),
+            ));
+        }
+    }
+    parts
+}
+
+/// The parts of `face` that `wires` divide it into: for each, its outer outline and then those of
+/// its holes.
+fn regions_within(
+    face: &Face<Point3, Curve, Surface>,
+    wires: &[BoundaryWire<Point3, Curve>],
+    tol: f64,
+) -> Result<Vec<Vec<WireChunk>>> {
     let (mut pre_faces, mut negative_wires) = (Vec::new(), Vec::new());
     let mut map = HashMap::default();
     let mut saw_zero_area = false;
-    for wire in loops.iter() {
-        let poly = create_parameter_boundary(face, wire, &mut map, tol)?;
+    for (wire, edges) in wires.iter().enumerate() {
+        let poly = create_parameter_boundary(face, edges, &mut map, tol)?;
         let area = poly.area();
         if !area.is_finite() {
             return Err(CoreError::InvalidParameter(
@@ -528,13 +610,24 @@ fn divide_one_face(
     let (up, vp) = (surface.u_period(), surface.v_period());
     for chunk in negative_wires {
         let hole_area = chunk.poly.area();
-        let hole_verts: HashSet<_> = chunk.wire.vertex_iter().map(|v| v.id()).collect();
         let host = pre_faces
             .iter_mut()
             .filter(|cand| {
-                cand[0].poly.area() + hole_area > 1e-12
-                    && !cand[0].wire.vertex_iter().any(|v| hole_verts.contains(&v.id()))
-                    && poly_include_periodic(&cand[0].poly, &chunk.poly, up, vp)
+                let outer = &cand[0].poly;
+                if outer.area() + hole_area <= 1e-12 {
+                    return false;
+                }
+                match shared_corners(&wires[cand[0].wire], &wires[chunk.wire]).len() {
+                    0 => poly_include_periodic(outer, &chunk.poly, up, vp),
+                    // It touches the outline in one point, from inside or from outside.
+                    1 => {
+                        let middles = chunk.poly.windows(2).map(|w| w[0] + (w[1] - w[0]) * 0.5);
+                        let held = middles.filter(|&p| point_include_periodic(outer, p, up, vp));
+                        2 * held.count() > chunk.poly.len()
+                    }
+                    // The outline of a part that was cut out is the hole itself.
+                    _ => false,
+                }
             })
             .min_by(|a, b| a[0].poly.area().total_cmp(&b[0].poly.area()))
             .ok_or_else(|| {
@@ -545,36 +638,88 @@ fn divide_one_face(
             })?;
         host.push(chunk);
     }
+    Ok(pre_faces)
+}
 
-    let mut out = Vec::with_capacity(pre_faces.len());
-    for pre_face in pre_faces {
-        let status = pre_face
-            .iter()
-            .find(|chunk| chunk.wire.status() != ShapesOpStatus::Unknown)
-            .map_or(ShapesOpStatus::Unknown, |chunk| chunk.wire.status());
-        let wires: Vec<Wire<Point3, Curve>> = pre_face
-            .into_iter()
-            .map(|chunk| chunk.wire.deref().clone())
+/// Where the edges of each of two wires begin at a corner that both have.
+fn shared_corners<C>(a: &Wire<Point3, C>, b: &Wire<Point3, C>) -> Vec<[usize; 2]> {
+    let corners = a.edge_iter().enumerate().flat_map(|(i, edge)| {
+        let same = b
+            .edge_iter()
+            .enumerate()
+            .filter(|(_, other)| other.front() == edge.front());
+        same.map(move |(j, _)| [i, j])
+    });
+    corners.collect()
+}
+
+type Bridged = ([usize; 2], [BoundaryWire<Point3, Curve>; 2]);
+
+/// Joins two outlines of one region that touch in a point, which no face may have: an edge from a
+/// corner of one to a corner of the other parts the region in two there. Tells which two outlines
+/// of `wires` it joins, and what becomes of them. `None` where none touch, or no such edge fits.
+fn bridge(
+    face: &Face<Point3, Curve, Surface>,
+    wires: &[BoundaryWire<Point3, Curve>],
+    regions: &[Vec<WireChunk>],
+    tol: f64,
+) -> Option<Bridged> {
+    let pairs = regions.iter().flat_map(|region| {
+        let pairs = (0..region.len()).flat_map(|i| (i + 1..region.len()).map(move |j| (i, j)));
+        pairs.map(move |(i, j)| (region, [region[i].wire, region[j].wire]))
+    });
+    for (region, [i, j]) in pairs {
+        let [corner] = shared_corners(&wires[i], &wires[j])[..] else {
+            continue;
+        };
+        // Both from the shared corner on.
+        let [a, b] = [(i, corner[0]), (j, corner[1])].map(|(wire, at)| {
+            let mut edges: Vec<_> = wires[wire].edge_iter().cloned().collect();
+            edges.rotate_left(at);
+            edges
+        });
+        let ends = (1..a.len()).flat_map(|p| (1..b.len()).map(move |q| (p, q)));
+        let mut ends: Vec<_> = ends
+            .map(|(p, q)| (a[p].front().point().distance(b[q].front().point()), p, q))
             .collect();
-        let mut new_face = Face::try_new(wires.clone(), surface.clone()).map_err(|e| {
-            let wire_info: Vec<String> = wires
-                .iter()
-                .enumerate()
-                .map(|(wi, w)| {
-                    let verts: Vec<_> = w.vertex_iter().map(|v| format!("{:?}@({:.3},{:.3},{:.3})", v.id(), v.point().x, v.point().y, v.point().z)).collect();
-                    format!("w{wi}[closed={},simple={},verts={verts:?}]", w.is_closed(), w.is_simple())
-                })
-                .collect();
-            CoreError::InvalidParameter(format!(
-                "brep boolean failed in divide_faces(face={face_idx}): invalid trimmed face: {e}; {wire_info:?}"
-            ))
-        })?;
-        if !face.orientation() {
-            new_face.invert();
+        ends.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let domain = FaceDomain::around(face, region.iter().map(|chunk| chunk.poly.clone()), tol);
+        for (_, p, q) in ends {
+            let (from, to) = (a[p].front(), b[q].front());
+            let Some(curve) = path_within(&domain, from.point(), to.point(), tol) else {
+                continue;
+            };
+            let Ok(edge) = Edge::try_new(from, to, curve) else {
+                continue;
+            };
+            let one = a[..p].iter().chain([&edge]).chain(&b[q..]);
+            let other = b[..q].iter().cloned().chain([edge.inverse()]);
+            let other: Vec<_> = other.chain(a[p..].iter().cloned()).collect();
+            let one: Vec<_> = one.cloned().collect();
+            let joined =
+                [one, other].map(|edges| BoundaryWire::new(edges.into(), wires[i].status()));
+            return Some(([i, j], joined));
         }
-        out.push((new_face, status));
     }
-    Ok(out)
+    None
+}
+
+/// An exact curve on the surface of `domain` from one point to another that stays inside it: a
+/// line, or a conic in the plane that stands on the surface between them.
+fn path_within(domain: &FaceDomain, from: Point3, to: Point3, tol: f64) -> Option<Curve> {
+    const STEPS: usize = 64;
+    let middle = from + (to - from) * 0.5;
+    let (u, v) = search_nearest_parameter(&domain.surface, middle, None, 100)?;
+    let up = domain.surface.normal(u, v);
+    let plane = Plane::new(from, to, from + up);
+    let points = exact_path(&domain.surface, &plane.into(), from, to, STEPS)?;
+    if !points[1..STEPS].iter().all(|&p| domain.contains(p)) {
+        return None;
+    }
+    if matches!(domain.surface, Surface::Plane(_)) {
+        return Some(Curve::Line(Line(from, to)));
+    }
+    build_analytic_curve_for_polyline(&domain.surface, &plane.into(), &PolylineCurve(points), tol)
 }
 
 fn wire_edges_match_face(
@@ -617,4 +762,139 @@ pub(crate) fn divide_faces(
         }
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::DVec3;
+    use truck_topology::Vertex;
+
+    use super::*;
+    use crate::Brep;
+
+    #[test]
+    fn a_face_holds_its_points_whichever_way_it_is_turned() {
+        // The wall of a hole is a face turned round, and the plate around it has a hole in it.
+        let plate = Brep::box_centered(DVec3::ZERO, DVec3::new(8.0, 8.0, 2.0)).unwrap();
+        let drill = Brep::cylinder(DVec3::new(0.0, 0.0, -2.0), 1.0, 4.0).unwrap();
+        let drilled = plate.difference(&drill, 0.01).unwrap();
+        let (mut walls, mut tops) = (0, 0);
+        for face in drilled.solid().face_iter() {
+            let domain = FaceDomain::new(face, 0.01).unwrap();
+            let held = |points: &[(f64, f64, f64)]| {
+                let inside = |&&(x, y, z): &&(f64, f64, f64)| domain.contains(Point3::new(x, y, z));
+                points.iter().filter(inside).count()
+            };
+            let corners: Vec<Point3> = face.vertex_iter().map(|v| v.point()).collect();
+            if corners.iter().all(|p| p.x.hypot(p.y) < 1.01) {
+                let around = (0..12).map(|i| (i as f64 * 30.0 + 7.0).to_radians().sin_cos());
+                let around: Vec<_> = around.map(|(y, x)| (x, y, 0.3)).collect();
+                walls += held(&around);
+            } else if corners.iter().all(|p| (p.z - 1.0).abs() < 1e-9) {
+                assert_eq!(held(&[(3.0, 0.5, 1.0), (-2.0, -2.0, 1.0)]), 2);
+                assert_eq!(held(&[(0.2, 0.1, 1.0), (5.0, 0.0, 1.0)]), 0);
+                tops += 1;
+            }
+        }
+        assert_eq!((walls, tops), (12, 1));
+    }
+
+    /// A square divided along `wires`, each through the corners it names.
+    fn divided(corners: &[(f64, f64)], wires: &[&[usize]]) -> Vec<f64> {
+        let corners: Vec<Vertex<Point3>> = corners
+            .iter()
+            .map(|&(x, y)| Vertex::new(Point3::new(x, y, 0.0)))
+            .collect();
+        let mut edges: HashMap<(usize, usize), Edge<Point3, Curve>> = HashMap::new();
+        let mut wire = |path: &[usize]| -> Wire<Point3, Curve> {
+            let steps = path.iter().zip(path.iter().cycle().skip(1));
+            let edge = |(&a, &b): (&usize, &usize)| {
+                if let Some(back) = edges.get(&(b, a)) {
+                    return back.inverse();
+                }
+                let line = Curve::Line(Line(corners[a].point(), corners[b].point()));
+                let edge = Edge::new(&corners[a], &corners[b], line);
+                edges.entry((a, b)).or_insert(edge).clone()
+            };
+            steps.map(edge).collect()
+        };
+        let plane = Plane::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        );
+        let face = Face::new(vec![wire(&[0, 1, 2, 3])], plane.into());
+        let loops = wires
+            .iter()
+            .map(|path| BoundaryWire::new(wire(path), ShapesOpStatus::Or));
+        let parts = divide_one_face(0, &face, &loops.collect(), 0.01).unwrap();
+        let area = |face: &Face<Point3, Curve, Surface>| {
+            let outlines = face.boundaries();
+            let outline = |w: &Wire<Point3, Curve>| {
+                let points: Vec<Point3> = w.vertex_iter().map(|v| v.point()).collect();
+                let next = points.iter().cycle().skip(1);
+                points
+                    .iter()
+                    .zip(next)
+                    .map(|(p, q)| 0.5 * (p.x * q.y - p.y * q.x))
+                    .sum::<f64>()
+            };
+            outlines.iter().map(outline).sum::<f64>()
+        };
+        let mut areas: Vec<f64> = parts.iter().map(|(face, _)| area(face)).collect();
+        areas.sort_by(f64::total_cmp);
+        areas
+    }
+
+    #[test]
+    fn outlines_that_touch_in_a_point_are_parted_there() {
+        // A square with a corner in the middle of its lower side, and a triangle standing on it.
+        let corners = [
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 4.0),
+            (0.0, 4.0),
+            (2.0, 0.0),
+            (3.0, 1.0),
+            (1.0, 1.0),
+        ];
+        // What is left around the triangle passes the corner twice, and is one area still.
+        let around = divided(&corners, &[&[0, 4, 6, 5, 4, 1, 2, 3], &[4, 5, 6]]);
+        assert_eq!(around.len(), 3, "{around:?}");
+        assert!(
+            (around.iter().sum::<f64>() - 16.0).abs() < 1e-9,
+            "{around:?}"
+        );
+        assert!((around[0] - 1.0).abs() < 1e-9, "{around:?}");
+        // A triangle on its own, and one that touches it in a corner from outside.
+        let corners = [
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 4.0),
+            (0.0, 4.0),
+            (2.0, 2.0),
+            (1.0, 3.0),
+            (1.0, 1.0),
+            (3.0, 1.5),
+            (3.0, 2.5),
+        ];
+        let square = [0, 1, 2, 3];
+        let beside = divided(
+            &corners,
+            &[&square, &[4, 5, 6], &[4, 7, 8], &[4, 6, 5, 4, 8, 7]],
+        );
+        // The two holes in the square touch as well, and the edge between them cuts off 0.75.
+        let exact = [0.5, 0.75, 1.0, 13.75];
+        let near = |(area, exact): (&f64, f64)| (area - exact).abs() < 1e-9;
+        assert_eq!(beside.len(), 4, "{beside:?}");
+        assert!(beside.iter().zip(exact).all(near), "{beside:?}");
+        // Two triangles that only meet in the middle.
+        let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (2.0, 2.0)];
+        let apart = divided(&corners, &[&[0, 1, 4, 2, 3, 4], &[1, 2, 4], &[3, 0, 4]]);
+        assert_eq!(apart.len(), 4, "{apart:?}");
+        assert!(
+            apart.iter().all(|area| (area - 4.0).abs() < 1e-9),
+            "{apart:?}"
+        );
+    }
 }
