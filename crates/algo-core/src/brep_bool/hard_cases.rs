@@ -98,3 +98,23 @@ fn a_ball_and_itself_turned() {
     check("a rod on a ball, and the ball", &joint, &other, whole, 1e-5);
     assert!((rod - volume(&joint.difference(&other, TOLERANCE).unwrap())).abs() < 1e-5);
 }
+
+/// Solved rightly before too, but measured 0.02% too small: an edge of the result runs a little past
+/// the rim of the surface it is on.
+#[test]
+fn an_edge_that_runs_past_the_rim_of_its_surface() {
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let cone = placed(
+        turned((0.5, 0.25), (-1.5, 1.5)),
+        z,
+        45.0,
+        [-1.0, -0.5, -0.5],
+    );
+    let rod = placed(
+        turned((0.5, 0.5), (-0.75, 0.75)),
+        x,
+        90.0,
+        [-1.0, -1.0, 0.5],
+    );
+    check("a cone across a rod", &cone, &rod, 0.2463820, 1e-6);
+}
