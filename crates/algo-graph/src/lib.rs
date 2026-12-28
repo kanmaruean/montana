@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod blocks;
 pub mod building;
+pub mod clash;
 pub mod climate;
 pub mod coverage;
 pub mod curves;

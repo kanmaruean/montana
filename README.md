@@ -6,7 +6,7 @@
 
 An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP server written in pure Rust.
 
-> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 174-operator reference, and MCP workflow.
+> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 195-operator reference, and MCP workflow.
 
 ## Highlights
 
@@ -42,6 +42,7 @@ An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP ser
 - **Multi-objective Optimization**: give two or more `objectives` and `montana optimize` returns the Pareto front (NSGA-II selection with differential evolution), e.g. truss weight against stiffness, with the most balanced design marked and every front design written out as a graph or a CSV row.
 - **Lattices**: fill any closed mesh or B-Rep solid with a strut lattice of unit cells (`unit_cell_lattice`: cubic, bcc, bccz, fcc, octet, diamond, kelvin) or of 3D Voronoi cells (`populate_solid` + `voronoi_lattice`), cut at the surface; thicken it into one watertight printable mesh with smooth joints and an optional outer skin (`lattice_mesh`), or fill the shape with gyroid and other minimal-surface walls (`tpms_lattice`). Strut lattices wire straight into `truss_analysis`, `brep_pipe` for STEP, and `montana optimize`.
 - **Surface Panelling**: divide a surface into a grid of points with normals (`surface_grid`): an open mesh, faces of a B-Rep solid (on the exact surface), or the surface through a set of curves. Then cut it into panels (`surface_panels`: quads, triangles, diamonds, hexagons or brick bond, with joints, thickness, openings that can vary from panel to panel, a flatness check and a flat option for glass and sheet material), or place a part in every cell (`place_in_cells`), bent to follow the surface or kept rigid, with a different part per cell if you like.
+- **Clash Check**: `clash_check` finds what is in the way of what in 3D: equipment, ducts and pipes that run into walls, beams or each other, with solids, meshes, buildings and imported IFC, STEP and Revit parts in one list. Each clash comes with the names of both parts, how deep they overlap and where, as text, CSV and coloured geometry. Things that only touch are kept apart from those that overlap, `clearance_mm` keeps free space around equipment, and whatever can't be checked, such as the inside of a mesh with gaps, is named rather than passed.
 - **Parts Lists & Cutting Sheets**: `parts_list` lists the members of a building frame as parts with marks, quantities, lengths and weights, and `cutting_sheets` lays panels flat at true size, labels them and packs them on sheets of material by their outlines. Export the sheets as DXF for the cutter and the tables as CSV for a spreadsheet; a key drawing shows where each labelled part goes. Panels that aren't flat are left out and named, never cut to a wrong shape.
 - **Multimodal Visual Feedback**: Built-in headless software rasterizer (`render`) outputs shaded + crease-edge wireframe PNG previews (`quad`, `hero`, `iso`, `front`, `back`, `right`, `left`, `top`) with zero GPU or display-server dependencies.
 - **Interactive Preview & Editing (`montana preview`)**: opens the graph in your browser on a local-only page: an orbit/pan/zoom 3D view of the outputs, a node graph editor to add, move, wire, rename, duplicate and delete nodes (with an add-node search, and node positions saved in the graph as `pos`), every input edited right on its node (sliders with optimizer gene ranges, checkboxes, point and list editors, and a JSON editor from the right-click menu), with a small Inputs card over the 3D view when the graph is hidden, live re-evaluation as you edit, any node's geometry shown on demand, points of a form-found shape pulled with the mouse while the shape follows, undo and redo, export to GLB/STEP/STL/OBJ, and Save to write the reviewed design back to the graph file. Nothing is written until you press Save. The page also has terminals (Ctrl+`) for AI command-line tools such as Claude Code or Codex CLI, and graphs an AI sends through `montana mcp` show up in the window as they arrive, as an unsaved edit you can undo. The page is served on 127.0.0.1 only and needs the access token in the printed address; `--no-terminal` leaves the terminals out.
@@ -117,7 +118,7 @@ The app is a program of its own, `montana-app`. AI tools reach its windows throu
 ## Quick Start
 
 ```bash
-# Discover all 198 operators as JSON
+# Discover all 199 operators as JSON
 montana catalog --json
 
 # Validate a parametric graph (supports '-' for stdin)
@@ -165,6 +166,10 @@ montana eval examples/braced_frame_ifc.json --out out/frame.ifc
 montana eval examples/small_building_ifc.json --out out/building.ifc
 # A house with a pitched roof: gable walls, a stair and rooms
 montana eval examples/gabled_house_ifc.json --out out/house.ifc
+
+# What runs into what: a plant room's clashes as a list and as a picture
+montana eval examples/clash_plant_room.json --out out/clashes.csv
+montana render examples/clash_plant_room.json --out out/clashes.png --view iso
 
 # To the workshop: roof panels laid flat on plywood sheets, and the lists of members and panels
 montana eval examples/shelter_for_workshop.json --out out/shelter.dxf
@@ -223,7 +228,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
 ## Workspace Layout
 
 - `crates/algo-core`: Pure geometry (`Polyline`, `Mesh`, `Brep`, `BBox`, `MeshStats`), `DataTree<T>`, BSP-tree CSG, MultiPipe SDF Surface Nets, OBJ/STL/GLB/STEP exporters, 2D drawings (sheets with viewports, blocks, title blocks) with DXF/SVG/PDF writers, buildings (frames, walls, slabs, stairs, rooms) with an IFC writer, parts lists and nested cutting sheets, OBJ/STL/STEP/IFC/Revit family/DXF readers, and headless PNG renderer.
-- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 198 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
+- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 199 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), the clash check (`clash.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
 - `crates/algo-cli`: Command-line interface (`montana`) and stdio MCP server, and the preview server as a library.
 - `crates/algo-app`: Desktop app (`montana-app`) around the preview, with its icon and the packaging for each system.
 - `docs/AI_GUIDE.md`: Complete parametric design manual for AI agents.
@@ -262,6 +267,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
   - `braced_frame_ifc.json` — Braced two-storey steel frame checked by `frame_analysis` and written as columns, beams and braces with `building_frame` (→ `.ifc`)
   - `small_building_ifc.json` — Two-storey building with a steel frame, slabs with a stair opening, mitred brick walls with doors and windows (`opening_kind`), and partitions, put together with `building_join` (→ `.ifc`)
   - `gabled_house_ifc.json` — House with a pitched roof: gable walls and partitions cut off under the roof (`building_walls` with `roofs`), a half turn stair with its hole in the floor (`building_stairs`), and rooms found from the walls (`building_rooms`) (→ `.ifc`)
+  - `clash_plant_room.json` — Equipment, ducts and pipes of a plant room checked against its frame, walls and floor (`clash_check`, → `.csv` / `.png`)
   - `frame_load_combinations.json` — The steel building frame under dead, live, roof and wind load cases, combined with factors in one `frame_analysis` (worst result and governing combination per member)
   - `truss_tower_sizing.json` — The braced tower sized for minimum weight with `montana optimize` (tube diameter and wall as genes)
   - `truss_tower_tradeoff.json` — The same tower with mass and top displacement as two objectives: the Pareto front of safe designs

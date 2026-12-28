@@ -2,6 +2,7 @@ pub mod arc;
 pub mod brep;
 mod brep_bool;
 pub mod building;
+pub mod clash;
 pub mod climate;
 mod close_edges;
 mod collision;

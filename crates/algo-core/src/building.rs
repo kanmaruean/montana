@@ -7,6 +7,7 @@
 
 mod cover;
 mod filling;
+mod parts;
 mod room;
 mod slab;
 mod stair;
@@ -24,6 +25,7 @@ use crate::section::SectionShape;
 
 pub use cover::{Cell, Cover, End, Top, Under};
 pub use filling::{DoorLeaves, Filling, FillingBody, FillingKind, FillingPart, OpeningKind, OpensTo, WindowPanes};
+pub use parts::BuildingPart;
 pub use room::{Room, RoomBody};
 pub use slab::{ROOF_MIN_SLOPE_DEG, Slab, SlabBody, SlabFace, SlabKind, SlabOpening};
 #[cfg(test)]

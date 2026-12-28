@@ -1,0 +1,126 @@
+{
+  "version": "0.1",
+  "name": "clash_plant_room",
+  "description": "A small plant room in metres, checked for clashes: equipment, ducts and pipes against a steel frame, walls and a floor (`clash_check`). Four things are wrong on purpose: the main duct runs 40 mm into Beam 2, the supply pipe goes through the side wall where it has no opening, the riser runs into the branch duct, and the chiller has 350 mm of its 600 mm of free space to the back wall. The rest is as it should be: the return pipe goes through its opening, and the lamps under the beam, the units on the floor and the pipes on the chiller only touch. See it with `montana render examples/clash_plant_room.json --out clashes.png --view iso`, and take the list along with `montana eval examples/clash_plant_room.json --out clashes.csv`.",
+  "nodes": [
+    {
+      "id": "lines",
+      "op": "line",
+      "inputs": {
+        "start": [[0, 0, 0], [4, 0, 0], [8, 0, 0], [0, 6, 0], [4, 6, 0], [8, 6, 0], [0, 0, 3], [0, 6, 3], [0, 0, 3], [4, 0, 3], [8, 0, 3]],
+        "end": [[0, 0, 3], [4, 0, 3], [8, 0, 3], [0, 6, 3], [4, 6, 3], [8, 6, 3], [8, 0, 3], [8, 6, 3], [0, 6, 3], [4, 6, 3], [8, 6, 3]]
+      }
+    },
+    {
+      "id": "frame",
+      "op": "building_frame",
+      "inputs": {
+        "section": [
+          "box 150x150x8",
+          "box 150x150x8",
+          "box 150x150x8",
+          "box 150x150x8",
+          "box 150x150x8",
+          "box 150x150x8",
+          "i_beam 150x300x7.1x10.7",
+          "i_beam 150x300x7.1x10.7",
+          "i_beam 150x300x7.1x10.7",
+          "i_beam 150x300x7.1x10.7",
+          "i_beam 150x300x7.1x10.7"
+        ],
+        "names": ["", "", "", "", "", "", "Beam A", "Beam B", "Beam 1", "Beam 2", "Beam 3"]
+      }
+    },
+    {
+      "id": "wall_lines",
+      "op": "line",
+      "inputs": {
+        "start": [[8.075, 6.075, 0], [-0.075, 6.075, 0]],
+        "end": [[-0.075, 6.075, 0], [-0.075, -0.075, 0]]
+      }
+    },
+    {
+      "id": "walls",
+      "op": "building_walls",
+      "inputs": {
+        "height": 3.15,
+        "thickness_mm": 200,
+        "side": "right",
+        "names": ["Back wall", "Side wall"],
+        "opening_points": [[-0.175, 1.6, 0], [-0.175, 5.375, 0.45]],
+        "opening_width_mm": [1000, 300],
+        "opening_height_mm": [2100, 300],
+        "opening_kind": ["door", "opening"],
+        "opening_names": ["Door D1", "Pipe opening"]
+      }
+    },
+    {
+      "id": "outline",
+      "op": "polyline",
+      "inputs": {
+        "points": [[-0.275, -0.275, 0], [8.275, -0.275, 0], [8.275, 6.275, 0], [-0.275, 6.275, 0]],
+        "closed": true
+      }
+    },
+    {
+      "id": "floor",
+      "op": "building_slabs",
+      "inputs": {"thickness_mm": 250, "kind": "base", "names": ["Ground slab"]}
+    },
+    {"id": "frame_and_walls", "op": "merge_lists", "inputs": {}},
+    {"id": "structure", "op": "merge_lists", "inputs": {}},
+    {
+      "id": "boxes",
+      "op": "brep_box",
+      "inputs": {
+        "center": [[2.0, 5.375, 0.8], [5.2, 4.9, 0.3], [6.4, 4.9, 0.3], [4, 1.0, 2.8], [4, 4.2, 2.8], [4.0, 2.25, 2.74], [6.0, 2.25, 2.245]],
+        "size_x": [1.8, 0.4, 0.4, 0.15, 0.15, 7.2, 0.3],
+        "size_y": [0.7, 0.7, 0.7, 1.2, 1.2, 0.6, 0.3],
+        "size_z": [1.6, 0.6, 0.6, 0.1, 0.1, 0.3, 0.69]
+      }
+    },
+    {
+      "id": "upright_pipes",
+      "op": "brep_cylinder",
+      "inputs": {
+        "base": [[6.1, 2.3, 0], [1.1, 5.375, 1.2], [1.1, 5.375, 0.6]],
+        "radius": [0.05, 0.06, 0.06],
+        "height": [2.4, 1.7, 1.7]
+      }
+    },
+    {
+      "id": "pipes",
+      "op": "rotate_brep",
+      "inputs": {
+        "origin": [[6.1, 2.3, 0], [1.1, 5.375, 1.2], [1.1, 5.375, 0.6]],
+        "axis": [0, 1, 0],
+        "angle_deg": [0, -90, -90]
+      }
+    },
+    {"id": "equipment", "op": "merge_lists", "inputs": {}},
+    {
+      "id": "check",
+      "op": "clash_check",
+      "inputs": {
+        "names": ["Chiller", "Pump P1", "Pump P2", "Lamp L1", "Lamp L2", "Main duct", "Branch duct", "Riser", "Supply pipe", "Return pipe"],
+        "kinds": ["unit", "unit", "unit", "lamp", "lamp", "duct", "duct", "pipe", "pipe", "pipe"],
+        "clearance_mm": [600, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      }
+    }
+  ],
+  "wires": [
+    {"from": "lines.curve", "to": "frame.elements"},
+    {"from": "wall_lines.curve", "to": "walls.lines"},
+    {"from": "outline.curve", "to": "floor.outlines"},
+    {"from": "frame.building", "to": "frame_and_walls.a"},
+    {"from": "walls.building", "to": "frame_and_walls.b"},
+    {"from": "frame_and_walls.list", "to": "structure.a"},
+    {"from": "floor.building", "to": "structure.b"},
+    {"from": "upright_pipes.brep", "to": "pipes.brep"},
+    {"from": "boxes.brep", "to": "equipment.a"},
+    {"from": "pipes.brep", "to": "equipment.b"},
+    {"from": "equipment.list", "to": "check.parts"},
+    {"from": "structure.list", "to": "check.against"}
+  ],
+  "outputs": ["check.count", "check.clashes", "check.table", "check.mesh", "check.zones", "check.touching", "check.not_checked", "check.report"]
+}
