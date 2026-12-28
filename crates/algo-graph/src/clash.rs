@@ -73,7 +73,7 @@ impl NodeOp for ClashCheckNode {
             outputs: vec![
                 out_port("count", ValueType::Int, "How many pairs clash"),
                 out_port("clashes", ValueType::Text, "Each clash in words: what hits what, how deep, and where"),
-                out_port("table", ValueType::Text, "The clashes as CSV: number, clash (`overlap`, `pass through`, `same place` or `too close`), part, part_kind, with, with_kind, depth_mm, gap_mm, needed_mm, x, y, z (in model units), and the size of the zone along x, y and z"),
+                out_port("table", ValueType::Text, "The clashes as CSV: number, clash (`overlap`, `pass through`, `same place` or `too close`), part, part_kind, with, with_kind, depth_mm, gap_mm, needed_mm, x_mm, y_mm, z_mm, and the size of the zone along x, y and z, all lengths and places in mm"),
                 out_port("points", ValueType::Point, "Where each clash is: in the overlap, in the middle of it where that lies in both, or in the middle of the gap"),
                 out_port("depths_mm", ValueType::Number, "How far one reaches into the material of the other, in mm: no more than half a wall for thin-walled parts, however far they cross. 0 for `too close` and `pass through`"),
                 out_port("gaps_mm", ValueType::Number, "The free space left between them, in mm; 0 for overlaps"),
@@ -410,7 +410,7 @@ impl Told<'_> {
 
     fn clash(&self, c: &Clash) -> String {
         let [a, b] = c.parts.map(|i| self.name(i));
-        let [x, y, z] = position(c.at, self.unit_mm, false);
+        let [x, y, z] = position(c.at, self.unit_mm);
         let what = match c.kind {
             ClashKind::Overlap { depth, at_least } => {
                 let at_least = if at_least { "at least " } else { "" };

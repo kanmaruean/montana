@@ -391,8 +391,8 @@ fn in_parallel<T: Send + Sync>(count: usize, f: impl Fn(usize) -> T + Sync) -> V
 }
 
 impl ClashCheck {
-    /// The clashes as CSV, one a line; a line that says so when there are none. Lengths are given in mm (`unit_mm` of them to a unit of the
-    /// model), positions in the model's units.
+    /// The clashes as CSV, one a line; a line that says so when there are none. Lengths and
+    /// positions are given in mm, `unit_mm` of them to a unit of the model.
     pub fn table(&self, parts: &[ClashPart], unit_mm: f64) -> String {
         let header = [
             "number",
@@ -404,14 +404,15 @@ impl ClashCheck {
             "depth_mm",
             "gap_mm",
             "needed_mm",
-            "x",
-            "y",
-            "z",
+            "x_mm",
+            "y_mm",
+            "z_mm",
             "zone_x_mm",
             "zone_y_mm",
             "zone_z_mm",
         ];
-        let mm = |v: f64| format!("{:.1}", v * unit_mm);
+        // Adding 0 makes a zero of a minus zero.
+        let mm = |v: f64| format!("{:.1}", (v * unit_mm * 10.0).round() / 10.0 + 0.0);
         if self.clashes.is_empty() {
             let mut none = vec![String::new(); header.len()];
             (none[0], none[1]) = ("0".into(), "no clashes".into());
@@ -435,7 +436,7 @@ impl ClashCheck {
                         ("too close", String::new(), mm(gap), mm(needed))
                     }
                 };
-                let place = position(c.at, unit_mm, true);
+                let place = c.at.to_array().map(mm);
                 let mut row = vec![(k + 1).to_string(), what.to_string()];
                 row.extend([&a.label, &a.kind, &b.label, &b.kind].map(String::clone));
                 row.extend([depth, gap, needed]);
@@ -447,12 +448,10 @@ impl ClashCheck {
     }
 }
 
-/// A position in the model's units, to a tenth of a millimetre or to a whole one.
-pub fn position(at: DVec3, unit_mm: f64, tenths: bool) -> [String; 3] {
-    let decimals = unit_mm.log10().round() + if tenths { 1.0 } else { 0.0 };
-    let decimals = decimals.clamp(0.0, 6.0) as usize;
+/// A position in the model's units, to the millimetre.
+pub fn position(at: DVec3, unit_mm: f64) -> [String; 3] {
+    let decimals = unit_mm.log10().round().clamp(0.0, 6.0) as usize;
     let one = 10f64.powi(decimals as i32);
-    // Adding 0 makes a zero of a minus zero.
     at.to_array()
         .map(|v| format!("{:.decimals$}", (v * one).round() / one + 0.0))
 }
