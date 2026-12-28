@@ -543,9 +543,11 @@ fn inspect_endpoint(
                 )
             });
 
-            let projected = projected.map(|(pt, t, _)| (pt, t)).or_else(|| {
-                nearest_on_edge_lying_on(&geom_curve, another_surface, query.ic_pt, query.snap_tol)
-            });
+            let projected = projected
+                .map(|(pt, t, _)| touching_point(&geom_curve, another_surface, t).unwrap_or((pt, t)))
+                .or_else(|| {
+                    nearest_on_edge_lying_on(&geom_curve, another_surface, query.ic_pt, query.snap_tol)
+                });
             let (geom_pt, t_geom) = match projected {
                 Some(found) => found,
                 None => {
@@ -594,6 +596,42 @@ fn inspect_endpoint(
             })))
         }
     }
+}
+
+/// Where `curve` touches `surface` near `t`, if it does.
+///
+/// A curve that only touches a surface, as the rim of a disc does the flat sides of a hexagon
+/// around it, is within rounding of it for a good way on both sides. A search for the crossing
+/// ends anywhere there, and cuts that come in from two sides end at two points instead of one.
+/// Where the curve runs along the surface is a single place, and found exactly.
+fn touching_point(curve: &Curve, surface: &Surface, t: f64) -> Option<(Point3, f64)> {
+    let (t0, t1) = curve.range_tuple();
+    // How fast the curve climbs off the surface, for its speed, and how far off it is.
+    let climb = |t: f64| {
+        let (p, along) = (curve.subs(t), curve.der(t));
+        let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+        let climb = along.dot(surface.normal(u, v)) / along.magnitude();
+        climb.is_finite().then(|| (climb, surface.subs(u, v).distance(p)))
+    };
+    let step = (t1 - t0) * if t < (t0 + t1) * 0.5 { 1e-3 } else { -1e-3 };
+    let (mut last, mut at) = (t, t + step);
+    let (mut before, _) = climb(last)?;
+    // It crosses, or it runs along the surface, where no place is the one it touches at.
+    if before.abs() > 1e-2 || (climb(at)?.0 - before).abs() <= 1e-6 {
+        return None;
+    }
+    for _ in 0..20 {
+        let (here, off) = climb(at)?;
+        if here.abs() <= 1e-12 || (at - last).abs() <= (t1 - t0) * 1e-14 {
+            return (off <= TOLERANCE * 0.1).then(|| (curve.subs(at), at));
+        }
+        let next = at - here * (at - last) / (here - before);
+        if !(t0..=t1).contains(&next) {
+            return None;
+        }
+        (last, before, at) = (at, here, next);
+    }
+    None
 }
 
 /// Where `point` sits on `curve` when the curve lies on `surface` there.
@@ -1293,7 +1331,7 @@ pub(crate) fn create_loops_stores(
         }
     }
 
-    let shared = share_edges(&geom_loops_store0, &mut geom_loops_store1);
+    let shared = share_edges(&geom_loops_store0, &mut geom_loops_store1)?;
     close_slits_along_seams(
         [&mut geom_loops_store0, &mut geom_loops_store1],
         [geom_shell0, geom_shell1],
@@ -1610,7 +1648,7 @@ fn edge_path_along(
 fn share_edges(
     store0: &LoopsStore<Point3, Curve>,
     store1: &mut LoopsStore<Point3, Curve>,
-) -> Vec<EdgeID<Curve>> {
+) -> Result<Vec<EdgeID<Curve>>> {
     let ends = |edge: &Edge<Point3, Curve>| {
         let (a, b) = (edge.front().id(), edge.back().id());
         [(a, b), (b, a)]
@@ -1619,6 +1657,11 @@ fn share_edges(
     for edge in store0.iter().flat_map(|loops| loops.iter()).flat_map(|wire| wire.edge_iter()) {
         between.entry(ends(edge)[0]).or_default().push(edge.clone());
     }
+    // truck gives up on curves without a range, which cuts a hair apart leave between them.
+    let is_empty = |edge: &Edge<Point3, Curve>| {
+        let (t0, t1) = edge.curve().range_tuple();
+        t1 - t0 <= TOLERANCE
+    };
     let along = |edge: &Edge<Point3, Curve>, other: &Edge<Point3, Curve>| {
         let (curve, other) = (edge.curve(), other.curve());
         let ((t0, t1), (o0, o1)) = (curve.range_tuple(), other.range_tuple());
@@ -1631,6 +1674,12 @@ fn share_edges(
     let mut shared = Vec::new();
     for wire in store1.iter_mut().flat_map(|loops| loops.iter_mut()) {
         for edge in wire.wire.iter_mut() {
+            let mut others = ends(edge).into_iter().filter_map(|ends| between.get(&ends)).flatten();
+            if others.any(|other| other.id() != edge.id() && (is_empty(other) || is_empty(edge))) {
+                return Err(CoreError::InvalidParameter(
+                    "brep boolean failed: two cuts ended a hair apart".into(),
+                ));
+            }
             let found = ends(edge).into_iter().enumerate().find_map(|(turned, ends)| {
                 let same = |e: &&Edge<Point3, Curve>| e.id() == edge.id() || along(e, edge);
                 Some((turned == 1, between.get(&ends)?.iter().find(same)?))
@@ -1643,7 +1692,7 @@ fn share_edges(
             }
         }
     }
-    shared
+    Ok(shared)
 }
 
 /// The edges in the loops of either solid that lie along one of `curves`.
@@ -1927,6 +1976,42 @@ mod tests {
     /// Looking for the seams that close a cut fits a surface to each face of the two solids at
     /// most once. It did so again for every edge of every face, so merging a truss of 21 pieces
     /// spent most of its time there.
+    #[test]
+    fn a_curve_touches_a_surface_at_one_point() {
+        // A rim of radius 25 around z, and flat faces square to x at different distances.
+        let rod = Brep::cylinder(DVec3::ZERO, 25.0, 1.0).unwrap();
+        let rims = rod.solid().edge_iter().map(|edge| edge.curve());
+        let rim = rims
+            .filter(|c| !matches!(c, Curve::Line(_)))
+            .find(|c| {
+                let (t0, t1) = c.range_tuple();
+                (1..100).any(|i| c.subs(t0 + (t1 - t0) * i as f64 / 100.0).x > 24.9)
+            })
+            .unwrap();
+        let (t0, t1) = rim.range_tuple();
+        let out = |t: &f64| rim.subs(*t).x;
+        let near = (1..1000).map(|i| t0 + (t1 - t0) * i as f64 / 1000.0);
+        let near = near.max_by(|a, b| out(a).total_cmp(&out(b))).unwrap();
+        let wall = |x: f64| {
+            let block = Brep::box_centered(DVec3::X * (x + 5.0), DVec3::splat(10.0)).unwrap();
+            let faces: Vec<_> = block.solid().face_iter().map(|face| face.surface()).collect();
+            let on = |s: &Surface| matches!(s, Surface::Plane(p) if (p.origin().x - x).abs() < 1e-9 && p.normal().x.abs() > 0.9);
+            faces.into_iter().find(on).unwrap()
+        };
+        let (point, _) = touching_point(&rim, &wall(25.0), near).unwrap();
+        assert!((point.x - 25.0).abs() < 1e-12 && point.y.abs() < 1e-9, "{point:?}");
+        // Too far off, or through it.
+        assert!(touching_point(&rim, &wall(25.001), near).is_none());
+        assert!(touching_point(&rim, &wall(24.9), near).is_none());
+        // The rod's own end runs along the rim.
+        let end = rod.solid().face_iter().map(|face| face.surface());
+        let end = end.filter(|s| matches!(s, Surface::Plane(_))).min_by(|a, b| {
+            let off = |s: &Surface| (s.subs(0.0, 0.0).z - rim.subs(t0).z).abs();
+            off(a).total_cmp(&off(b))
+        });
+        assert!(touching_point(&rim, &end.unwrap(), near).is_none());
+    }
+
     #[test]
     fn seam_search_recognizes_each_face_at_most_once() {
         let block = Brep::box_centered(DVec3::ZERO, DVec3::splat(4.0)).unwrap();

@@ -12,6 +12,7 @@ mod sphere_cylinder;
 mod turn;
 
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape};
 use truck_modeling::{
     BoundedCurve, Curve, InnerSpace, Matrix4, ParameterDivision1D, ParametricCurve,
@@ -776,7 +777,12 @@ fn boolean_with_meshes(
     for (index, &attempt) in attempts.iter().enumerate() {
         let suspect = after_failure || first_error.is_some();
         let check = index > 0 || check_first;
-        match boolean_attempt(a, b, op, tol, attempt, check) {
+        // truck panics on some of what badly lined up meshes give it. Other meshes don't.
+        let tried = catch_unwind(AssertUnwindSafe(|| boolean_attempt(a, b, op, tol, attempt, check)));
+        match tried.unwrap_or_else(|_| {
+            let what = format!("{} failed: the solids can't be cut along each other", op.op_name());
+            Err(AttemptError::Failed(CoreError::InvalidParameter(what)))
+        }) {
             // Mesh alignments can also leave a solid that passes the topology checks but has
             // gaps, or a sliver face that meshes as the rest of its surface.
             Ok(solid) if check && !result_is_sound(&solid, tol) => {
@@ -1445,6 +1451,50 @@ mod tests {
             // Another cut through the place where they join.
             let tool = Brep::box_centered(DVec3::Y * 5.125 * size, DVec3::splat(10.0 * size));
             assert!(both.difference(&tool.unwrap(), 0.01).is_ok(), "{case}");
+        }
+    }
+
+    /// The head of a hexagonal bolt: its corners are cut by a cone whose rim touches the middle of
+    /// each flat side, where the cut comes in along the rim from both sides.
+    #[test]
+    fn a_hexagon_with_its_corners_turned_off_is_exact() {
+        // Across the flats, the height, and the axis and angle it is turned by.
+        for (across, axis, angle) in [
+            (50.0, DVec3::X, 90.0),
+            (50.0, DVec3::X, 0.0),
+            (50.0, DVec3::Y, 90.0),
+            (50.0, DVec3::new(1.0, 2.0, 3.0), 40.0),
+            (13.0, DVec3::X, 90.0),
+            (2.0, DVec3::Y, 90.0),
+        ] {
+            let case = format!("{across} across, turned {angle} about {axis}");
+            let (r, h) = (0.5 * across, 0.4 * across);
+            let corners = (0..6)
+                .map(|i| {
+                    let (sin, cos) = (i as f64 * 60.0 + 30.0).to_radians().sin_cos();
+                    DVec3::new(cos, sin, 0.0) * (r / 30f64.to_radians().cos())
+                })
+                .collect();
+            let outline = crate::geometry::Polyline::new(corners, true).unwrap();
+            let prism = Brep::extrude_curve(&outline, DVec3::Z * h).unwrap();
+            let disc = turned(&[(0.0, 0.0), (1.2 * r, 0.0), (1.2 * r, h - 0.1 * r), (r, h), (0.0, h)], 1.0);
+            let [prism, disc] = [prism, disc].map(|b| b.rotate_axis(DVec3::ZERO, axis, angle).unwrap());
+            let head = prism.intersection(&disc, 0.01).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert!(head.to_mesh_auto().unwrap().stats().is_watertight, "{case}");
+            let volume = crate::finish::measure(&head, None).unwrap().volume;
+            // What lies outside the cone, over the sixth of the hexagon around each corner.
+            let lost: f64 = (0..20_000)
+                .map(|i| {
+                    let turn = (i as f64 + 0.5) / 20_000.0 * 30f64.to_radians();
+                    let out = r / turn.cos();
+                    // The cone falls by half of how far it is from the rim.
+                    let below = |s: f64| 0.5 * (s * s * s / 3.0 - r * s * s / 2.0);
+                    (below(out) - below(r)) * 30f64.to_radians() / 20_000.0
+                })
+                .sum::<f64>()
+                * 12.0;
+            let whole = 6.0 * r * r * 30f64.to_radians().tan() * h;
+            assert!((volume - (whole - lost)).abs() < 1e-7 * whole, "{case}: {volume} for {}", whole - lost);
         }
     }
 
