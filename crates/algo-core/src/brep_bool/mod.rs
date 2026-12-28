@@ -1619,6 +1619,29 @@ mod tests {
         }
     }
 
+    /// Two rods of one radius that cross where one of them ends: beside the point where they touch,
+    /// the end cuts a small triangle off the other rod's side, and what is left of the side comes
+    /// back to its own outline in that point.
+    #[test]
+    fn a_face_may_come_back_to_its_outline_in_one_point() {
+        let volume = |solid: &Brep| crate::finish::measure(solid, None).unwrap().volume;
+        let rod = Brep::cylinder(DVec3::Z * -1.5, 1.5, 3.0).unwrap();
+        let turned = |angle: f64, at: DVec3| {
+            rod.rotate_axis(DVec3::ZERO, DVec3::X, angle).unwrap().translate(at).unwrap()
+        };
+        let (a, b) = (turned(45.0, -DVec3::Y), turned(90.0, -DVec3::Z));
+        let made = |solid: Result<Brep>| {
+            let solid = solid.unwrap();
+            assert!(solid.to_mesh_auto().unwrap().stats().is_watertight);
+            volume(&solid)
+        };
+        let shared = made(a.intersection(&b, 0.01));
+        let (both, left) = (made(a.union(&b, 0.01)), made(a.difference(&b, 0.01)));
+        let whole = 6.75 * std::f64::consts::PI;
+        assert!((left + shared - whole).abs() < 1e-6, "{left} + {shared}");
+        assert!((both + shared - 2.0 * whole).abs() < 1e-6, "{both} + {shared}");
+    }
+
     #[test]
     fn booleans_of_twisted_lofts_work() {
         let section = |r: f64, z: f64, turn: f64| {
