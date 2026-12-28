@@ -40,6 +40,7 @@ mod surface_search;
 mod thin_face;
 pub mod tree;
 pub mod value;
+mod whole_outline;
 
 pub use arc::Arc;
 pub use brep::{Brep, BrepStats, write_step};

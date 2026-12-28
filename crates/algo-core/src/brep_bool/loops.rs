@@ -1170,6 +1170,10 @@ pub(crate) fn create_loops_stores(
                 nudge,
             )
             .into_iter()
+            .flat_map(|cut| {
+                let faces = [&geom_shell0[face_index0], &geom_shell1[face_index1]];
+                parted_at_corners(&cut, faces, tol).unwrap_or_else(|| vec![cut])
+            })
             .map(|(polyline, ic)| (polyline, ic, Origin::Meshes))
             .collect();
             // Where a boundary edge of one face lies on the other face's surface, the meshes
@@ -1267,6 +1271,8 @@ pub(crate) fn create_loops_stores(
             Origin::ClosedForm(edges) => along = edges,
             // A curve the meshes give along a boundary edge is that edge itself.
             Origin::Meshes if along[0] || along[1] => continue,
+            // Only the meshes cross there.
+            Origin::Meshes if maybe_ic.is_none() && stay_apart(&polyline, [&surface0, &surface1]) => continue,
             Origin::Meshes => {}
         }
         let ic_with_params = maybe_ic.ok_or_else(|| {
@@ -2141,6 +2147,102 @@ fn runs_along_an_edge(
                 })
             })
     })
+}
+
+/// Whether two surfaces don't meet along a cut that their meshes give: put on either of them, its
+/// points all lie on one side of the other. The tip of a cone that just reaches a ball from the
+/// inside pokes through the ball's mesh, as that lies a little inside the ball.
+fn stay_apart(polyline: &PolylineCurve<Point3>, surfaces: [&Surface; 2]) -> bool {
+    let nearest = |surface: &Surface, p: Point3| search_nearest_parameter(surface, p, None, 100);
+    [surfaces, [surfaces[1], surfaces[0]]].iter().all(|&[on, other]| {
+        let height = |&p: &Point3| {
+            let (u, v) = nearest(on, p)?;
+            let p = on.subs(u, v);
+            let (u, v) = nearest(other, p)?;
+            Some((p - other.subs(u, v)).dot(other.normal(u, v)))
+        };
+        let heights: Option<Vec<f64>> = polyline.iter().map(height).collect();
+        heights.is_some_and(|heights| {
+            heights.iter().all(|&h| h > TOLERANCE * 10.0) || heights.iter().all(|&h| h < -TOLERANCE * 10.0)
+        })
+    })
+}
+
+/// A cut as the meshes give it, and moved onto both surfaces.
+type FoundCut = (PolylineCurve<Point3>, Option<IntersectionCurveWithParameters>);
+
+/// The parts of a cut between the corners of either face that it passes, where some run along an
+/// edge and others don't; `None` for any other cut. The edge is there already: put in along with
+/// the rest of the cut, the outline would run out along it and back.
+fn parted_at_corners(
+    (polyline, ic): &FoundCut,
+    faces: [&Face<Point3, Curve, Surface>; 2],
+    tol: f64,
+) -> Option<Vec<FoundCut>> {
+    let leader = ic.as_ref()?.leader();
+    let surfaces = faces.map(|face| face.surface());
+    let on_tol = TOLERANCE * 10.0;
+    let is_on = |surface: &Surface, p: Point3| {
+        let nearest = search_nearest_parameter(surface, p, None, 100);
+        nearest.is_some_and(|(u, v)| surface.subs(u, v).distance(p) <= on_tol)
+    };
+    let ends = [leader.front(), leader.back()];
+    let closed = ends[0].near(&ends[1]);
+
+    // The points of the cut by their place on it, and whether they are corners.
+    let mut points: Vec<(f64, Point3, bool)> =
+        leader.iter().enumerate().map(|(i, &p)| (i as f64, p, false)).collect();
+    for (k, face) in faces.iter().enumerate() {
+        for p in face.boundaries().iter().flat_map(|wire| wire.vertex_iter()).map(|v| v.point()) {
+            let (at, off) = place_on(leader, p);
+            let at_an_end = !closed && ends.iter().any(|end| end.distance(p) <= tol);
+            if off <= tol && !at_an_end && is_on(&surfaces[1 - k], p) {
+                points.retain(|(_, q, _)| q.distance(p) > on_tol);
+                points.push((at, p, true));
+            }
+        }
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let first = points.iter().position(|&(_, _, corner)| corner)?;
+    if closed {
+        if points.last()?.1.near(&points[0].1) {
+            points.pop();
+        }
+        points.rotate_left(first);
+        points.push(points[0]);
+    } else {
+        points[0].1 = polyline.front();
+        points.last_mut()?.1 = polyline.back();
+    }
+
+    let mut parts = vec![vec![points[0].1]];
+    for &(_, p, corner) in &points[1..] {
+        parts.last_mut()?.push(p);
+        if corner {
+            parts.push(vec![p]);
+        }
+    }
+    let mut cuts = Vec::with_capacity(parts.len());
+    let mut along = Vec::with_capacity(parts.len());
+    for part in parts.into_iter().filter(|part| part.len() > 1).map(PolylineCurve) {
+        let [surface0, surface1] = surfaces.clone();
+        let ic = IntersectionCurveWithParameters::try_new(surface0, surface1, part.clone(), tol)?;
+        along.push(runs_along_an_edge(ic.leader(), faces).contains(&true));
+        cuts.push((part, Some(ic)));
+    }
+    (along.contains(&true) && along.contains(&false)).then_some(cuts)
+}
+
+/// The place on a polyline nearest to a point, in pieces from its start, and how far off that is.
+fn place_on(line: &PolylineCurve<Point3>, p: Point3) -> (f64, f64) {
+    let to = |(k, piece): (usize, &[Point3])| {
+        let (along, to) = (piece[1] - piece[0], p - piece[0]);
+        let part = to.dot(along) / along.magnitude2().max(f64::MIN_POSITIVE);
+        let part = part.clamp(0.0, 1.0);
+        (k as f64 + part, (to - along * part).magnitude())
+    };
+    let places = line.windows(2).enumerate().map(to);
+    places.min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0.0, f64::INFINITY))
 }
 
 /// The loose ends of the cuts in one face's loops: where a wire runs out along an edge and turns
