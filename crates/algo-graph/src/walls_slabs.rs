@@ -14,11 +14,11 @@ use crate::building::{bad, material, material_kind, names_for, sizes, storeys, t
 use crate::nodes::{one_or_each, require_input, single_item};
 use crate::registry::{NodeMeta, NodeOp, ParamAccess, PortSpec, optional_port, out_port, port};
 
-type Outputs = BTreeMap<String, DataTree<Value>>;
+pub(crate) type Outputs = BTreeMap<String, DataTree<Value>>;
 
 /// Run `f` on each matched branch of the required and then the optional ports (empty where
 /// nothing is wired), putting its lists on the outputs in order.
-fn per_branch(
+pub(crate) fn per_branch(
     inputs: &Outputs,
     ports: &[&str],
     optional: &[&str],
@@ -38,19 +38,19 @@ fn per_branch(
 }
 
 /// The error of one item of a port, saying which.
-fn at_item(port: &str, i: usize, e: CoreError) -> CoreError {
+pub(crate) fn at_item(port: &str, i: usize, e: CoreError) -> CoreError {
     match e {
         CoreError::InvalidParameter(reason) => bad(format!("{port} {i}: {reason}")),
         other => other,
     }
 }
 
-fn flags(slice: &[Value], n: usize, port: &str) -> Result<Vec<bool>, CoreError> {
+pub(crate) fn flags(slice: &[Value], n: usize, port: &str) -> Result<Vec<bool>, CoreError> {
     one_or_each(slice.iter().map(Value::as_bool).collect::<Result<_, _>>()?, n, port)
 }
 
-/// The material and role inputs walls and slabs share.
-fn material_ports(kind: &str, each: &str) -> [PortSpec; 5] {
+/// The material and role inputs walls, slabs and stairs share.
+pub(crate) fn material_ports(kind: &str, each: &str) -> [PortSpec; 5] {
     [
         port("material", ValueType::Text, ParamAccess::List, Some(json!("")), &format!("Material or grade, e.g. \"C30/37\"; empty uses the name of `material_kind`{each}")),
         port("material_kind", ValueType::Text, ParamAccess::List, Some(json!(kind)), &format!("`concrete`, `brick`, `wood`, `steel`, `aluminium`, `glass` or `other`; sets the colour and the usual density{each}")),
@@ -60,7 +60,7 @@ fn material_ports(kind: &str, each: &str) -> [PortSpec; 5] {
     ]
 }
 
-fn unit_port() -> PortSpec {
+pub(crate) fn unit_port() -> PortSpec {
     port("model_unit_m", ValueType::Number, ParamAccess::Item, Some(json!(1.0)), "Length of one model unit in metres: 1 for metres, 0.001 for millimetres. The same as in `building_frame`")
 }
 
@@ -68,7 +68,7 @@ const WALL_PORTS: [&str; 15] = [
     "lines", "height", "thickness_mm", "side", "opening_width_mm", "opening_height_mm", "material", "material_kind",
     "density_kg_m3", "load_bearing", "external", "model_unit_m", "opening_kind", "door_opens_to", "frame_material",
 ];
-const WALL_OPTIONAL: [&str; 3] = ["opening_points", "names", "opening_names"];
+const WALL_OPTIONAL: [&str; 4] = ["opening_points", "names", "opening_names", "roofs"];
 const WALL_OUTS: [&str; 5] = ["building", "mesh", "areas_m2", "volumes_m3", "mass_kg"];
 
 pub(crate) struct BuildingWallsNode;
@@ -80,10 +80,11 @@ impl NodeOp for BuildingWallsNode {
         NodeMeta {
             op: "building_walls".into(),
             category: "structure".into(),
-            description: "Turn lines on the floor into the upright walls of a building, with doors, windows and passages in them, for BIM programs: output `building` and export with `--out house.ifc` (IFC4). Each straight run of a line or polyline is one wall. Walls that meet at their ends with the same foot and height get a mitred corner, and a wall that ends on another one stops at its face, also between several of these nodes. Give openings as points on the walls: the middle of the bottom edge, so z is the floor for a door and the sill for a window. They stay openings in the file, so the BIM program cuts them. `opening_kind` puts a door or window in them, with a frame and leaves or glass, which the program lists as doors and windows; without it they are empty holes. Several building outputs in one graph go into one file. Each branch is one building part.".into(),
+            description: "Turn lines on the floor into the upright walls of a building, with doors, windows and passages in them, for BIM programs: output `building` and export with `--out house.ifc` (IFC4). Each straight run of a line or polyline is one wall. Walls that meet at their ends with the same foot and height get a mitred corner, and a wall that ends on another one stops at its face, also between several of these nodes. Give openings as points on the walls: the middle of the bottom edge, so z is the floor for a door and the sill for a window. They stay openings in the file, so the BIM program cuts them. `opening_kind` puts a door or window in them, with a frame and leaves or glass, which the program lists as doors and windows; without it they are empty holes. Wire a pitched roof into `roofs` and the walls stop under it, which makes gables. Several building outputs in one graph go into one file. Each branch is one building part.".into(),
             inputs: vec![
                 port("lines", ValueType::Curve, ParamAccess::List, None, "Lines along the foot of the walls, level. A closed outline makes a ring of walls"),
                 port("height", ValueType::Number, ParamAccess::List, None, &format!("Height of the walls in model units{each}")),
+                optional_port("roofs", ValueType::Building, ParamAccess::List, "Roofs the walls stop under, from `building_slabs`: its slabs of kind `roof`. Where the underside of one is lower than `height`, the wall is cut off along it, so give all walls under a gable roof one `height` that reaches the ridge"),
                 port("thickness_mm", ValueType::Number, ParamAccess::List, Some(json!(200.0)), &format!("Thickness in mm{each}")),
                 port("side", ValueType::Text, ParamAccess::List, Some(json!("center")), &format!("Where the wall stands: `center` on the line, or `left` or `right` of it, looking along the line (`left` is inside a counter-clockwise outline){each}")),
                 optional_port("opening_points", ValueType::Point, ParamAccess::List, "Middle of the bottom edge of each opening, on its wall"),
@@ -113,7 +114,7 @@ impl NodeOp for BuildingWallsNode {
             building.check()?;
             let (bodies, _) = building.wall_bodies()?;
             let areas: Vec<f64> = bodies.iter().map(|b| b.side_areas()[1]).collect();
-            let volumes = bodies.iter().zip(&areas).map(|(b, a)| a * b.thickness()).collect();
+            let volumes = bodies.iter().map(|b| b.volumes()[1]).collect();
             outputs(building, areas, volumes)
         })
     }
@@ -136,6 +137,16 @@ fn walls(s: &[&[Value]]) -> Result<Building, CoreError> {
     let densities = sizes(s[8], n, "density_kg_m3")?;
     let (load_bearing, external) = (flags(s[9], n, "load_bearing")?, flags(s[10], n, "external")?);
     let names = names_for(s[16], n, "names", "line")?;
+    let mut roofs = Vec::new();
+    for v in s[18] {
+        let part = v.as_building()?.clone().in_unit(unit_m);
+        for slab in part.slabs.iter().filter(|s| s.kind == SlabKind::Roof) {
+            roofs.push(slab.cover(unit_m)?);
+        }
+    }
+    if roofs.is_empty() && !s[18].is_empty() {
+        return Err(bad("the building in `roofs` has no slab of kind `roof`; set `kind` in building_slabs"));
+    }
 
     let mut out = Building { unit_m, ..Default::default() };
     for (i, line) in s[0].iter().enumerate() {
@@ -152,6 +163,7 @@ fn walls(s: &[&[Value]]) -> Result<Building, CoreError> {
                 thickness_mm: thicknesses[i],
                 side,
                 openings: Vec::new(),
+                under: roofs.clone(),
                 material: material.clone(),
                 load_bearing: load_bearing[i],
                 external: external[i],
@@ -290,9 +302,9 @@ impl NodeOp for BuildingJoinNode {
         NodeMeta {
             op: "building_join".into(),
             category: "structure".into(),
-            description: "Put frames, walls and slabs together as one building, with its storeys and names, for `.ifc` export. An export joins a graph's building outputs by itself, so use this to name the project, building and storeys of a building without a frame, to give levels to all parts at once, or to see the walls of several nodes joined.".into(),
+            description: "Put frames, walls, slabs, stairs and rooms together as one building, with its storeys and names, for `.ifc` export. An export joins a graph's building outputs by itself, so use this to name the project, building and storeys of a building without a frame, to give levels to all parts at once, or to see the walls of several nodes joined.".into(),
             inputs: vec![
-                port("parts", ValueType::Building, ParamAccess::List, None, "Buildings from `building_frame`, `building_walls`, `building_slabs` or this node (use `merge_lists` to join several wires)"),
+                port("parts", ValueType::Building, ParamAccess::List, None, "Buildings from `building_frame`, `building_walls`, `building_slabs`, `building_stairs`, `building_rooms` or this node (use `merge_lists` to join several wires)"),
                 optional_port("storey_levels", ValueType::Number, ParamAccess::List, "Floor levels as heights in the model units of the first part, in any order. They replace the levels given in the parts. Left out, the parts' own levels count, and without any they are the tops of level slabs at least 2 m apart, then the lowest point and every height of level beams at least 2 m from those"),
                 optional_port("storey_names", ValueType::Text, ParamAccess::List, "A name per level, in the order of `storey_levels`; without them Level 0, Level 1, ... from the bottom"),
                 port("project_name", ValueType::Text, ParamAccess::Item, Some(json!("")), "Project name in the file; empty uses the parts' name, or the graph's"),
@@ -300,7 +312,7 @@ impl NodeOp for BuildingJoinNode {
             ],
             outputs: vec![
                 out_port("building", ValueType::Building, "All parts, for `.ifc` export"),
-                out_port("mesh", ValueType::Mesh, "All parts as a mesh, in the model units of the first one"),
+                out_port("mesh", ValueType::Mesh, "All parts but the rooms as a mesh, in the model units of the first one"),
                 out_port("mass_kg", ValueType::Number, "Total mass in kg, doors and windows left out; where a column stands in a wall or a beam in a slab, both count"),
             ],
         }

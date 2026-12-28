@@ -1,7 +1,8 @@
 //! Walls, slabs and their openings in an IFC file.
 //!
 //! Each is one extruded solid with its thickness as a material layer: walls drawn from above and
-//! swept up, slabs swept from their underside. Openings are bodies of their own that go through
+//! swept up, slabs swept from their underside. A wall under a sloping roof is cut off by half
+//! spaces along the roof's underside, as BIM programs write a wall attached to a roof. Openings are bodies of their own that go through
 //! their wall or slab (`IfcRelVoidsElement`), so a BIM program cuts them and can move them.
 
 use std::collections::BTreeMap;
@@ -10,7 +11,7 @@ use glam::{DVec2, DVec3};
 
 use super::fillings::Filled;
 use super::{File, Id, Level, Materials, Seen, Shared, mm, real, refs, rounded, text};
-use crate::building::{Building, JoinAt, Material, Slab, SlabBody, SlabKind, Wall, WallBody, WallJoin};
+use crate::building::{Building, End, JoinAt, Material, Slab, SlabBody, SlabKind, Top, Under, Wall, WallBody, WallJoin};
 use crate::error::Result;
 
 /// How far an opening's body reaches past the faces of its wall or slab, in metres, so that no
@@ -18,27 +19,27 @@ use crate::error::Result;
 const PAST_FACE: f64 = 0.05;
 
 /// What walls and slabs have in common.
-struct Plate<'a> {
+pub(super) struct Plate<'a> {
     /// `Wall` or `Slab`: with `IFC` in front the entity, and the name of its property sets.
-    class: &'static str,
-    predefined: &'static str,
+    pub class: &'static str,
+    pub predefined: &'static str,
     /// Name shown and tag.
-    label: (String, String),
-    key: &'a str,
-    place: Id,
-    shape: Id,
-    thickness: f64,
+    pub label: (String, String),
+    pub key: &'a str,
+    pub place: Id,
+    pub shape: Id,
+    pub thickness: f64,
     /// Where the layer starts from the reference line or plane, across the thickness.
-    offset: f64,
-    material: &'a Material,
+    pub offset: f64,
+    pub material: &'a Material,
     /// Its place in the list, and its number in the file.
-    material_id: (usize, Id),
-    load_bearing: bool,
-    external: bool,
+    pub material_id: (usize, Id),
+    pub load_bearing: bool,
+    pub external: bool,
 }
 
 /// The walls or slabs of one type (kind, thickness and material).
-struct PlateType {
+pub(super) struct PlateType {
     class: &'static str,
     thickness: f64,
     material: String,
@@ -49,7 +50,7 @@ struct PlateType {
 }
 
 /// By predefined type, thickness as text and place of the material.
-type PlateTypes = BTreeMap<(&'static str, String, usize), PlateType>;
+pub(super) type PlateTypes = BTreeMap<(&'static str, String, usize), PlateType>;
 
 /// A hole through a wall or slab, in its axes.
 struct Hole<'a> {
@@ -90,7 +91,7 @@ impl File {
     }
 
     /// A closed outline as a profile.
-    fn outline(&mut self, points: &[DVec2]) -> Id {
+    pub(super) fn outline(&mut self, points: &[DVec2]) -> Id {
         let line = self.ring(points);
         self.add("IFCARBITRARYCLOSEDPROFILEDEF", format_args!(".AREA.,$,#{line}"))
     }
@@ -112,7 +113,7 @@ impl File {
         self.add("IFCLOCALPLACEMENT", format_args!("#{parent},#{axes}"))
     }
 
-    fn swept(&mut self, s: &Shared, profile: Id, depth: f64) -> Id {
+    pub(super) fn swept(&mut self, s: &Shared, profile: Id, depth: f64) -> Id {
         self.add("IFCEXTRUDEDAREASOLID", format_args!("#{profile},#{},#{},{}", s.origin, s.z, mm(depth)))
     }
 
@@ -159,15 +160,18 @@ impl File {
             let element = self.plate(&plate, &[], &mut types);
             storey.parts.push(element);
             let [gross, net] = body.side_areas();
-            let own = [
+            let mut own = vec![
                 ("LENGTH", "Length", length * 1e3),
                 ("LENGTH", "Width", thickness * 1e3),
-                ("LENGTH", "Height", body.height * 1e3),
                 ("AREA", "GrossFootprintArea", length * thickness),
                 ("AREA", "GrossSideArea", gross),
                 ("AREA", "NetSideArea", net),
             ];
-            self.plate_quantities(&plate, element, &own, [gross, net]);
+            // A height only where it is the same all along the wall.
+            if body.top.is_none() {
+                own.insert(2, ("LENGTH", "Height", body.height * 1e3));
+            }
+            self.plate_quantities(&plate, element, &own, body.volumes());
 
             for (o, &cut @ [x, z]) in wall.openings.iter().zip(&body.holes) {
                 let size = [x[1] - x[0], z[1] - z[0]];
@@ -217,10 +221,49 @@ impl File {
             DVec2::new(body.end[1], left),
             DVec2::new(body.start[1], left),
         ]);
-        let solid = self.swept(s, profile, body.height);
-        self.add("IFCSTYLEDITEM", format_args!("#{solid},(#{style}),$"));
-        let body = self.body(s, &[solid]);
+        let body = match &body.top {
+            None => {
+                let solid = self.swept(s, profile, body.height);
+                self.add("IFCSTYLEDITEM", format_args!("#{solid},(#{style}),$"));
+                self.body(s, &[solid])
+            }
+            Some(top) => self.cut_off(s, profile, top, style),
+        };
         self.add("IFCPRODUCTDEFINITIONSHAPE", format_args!("$,$,(#{axis},#{body})"))
+    }
+
+    /// A profile swept up and cut off along the undersides of the slabs above it, as a body.
+    pub(super) fn cut_off(&mut self, s: &Shared, profile: Id, top: &Top, style: Id) -> Id {
+        // Swept to its full height where some of that is left, or else clear of the highest point.
+        let full = top.height.filter(|_| top.cells.iter().any(|c| c.end == End::Height));
+        let mut solid = self.swept(s, profile, full.unwrap_or(top.highest() + PAST_FACE));
+        // A plane that goes on for ever leaves no seam between two cuts, so it is used where it
+        // cuts nothing but its own part.
+        let cuts: Vec<Id> = if top.planes_do() {
+            top.planes().into_iter().map(|u| {
+                let plane = self.underside(u);
+                self.add("IFCHALFSPACESOLID", format_args!("#{plane},.F."))
+            }).collect()
+        } else {
+            top.unders.iter().map(|u| {
+                let plane = self.underside(u);
+                let outline = self.ring(&u.outline);
+                self.add("IFCPOLYGONALBOUNDEDHALFSPACE", format_args!("#{plane},.F.,#{},#{outline}", s.origin))
+            }).collect()
+        };
+        for cut in cuts {
+            solid = self.add("IFCBOOLEANCLIPPINGRESULT", format_args!(".DIFFERENCE.,#{solid},#{cut}"));
+        }
+        self.add("IFCSTYLEDITEM", format_args!("#{solid},(#{style}),$"));
+        self.add("IFCSHAPEREPRESENTATION", format_args!("#{},'Body','Clipping',(#{solid})", s.body_context))
+    }
+
+    /// The plane of a slab's underside, with its z pointing up.
+    fn underside(&mut self, u: &Under) -> Id {
+        let up = DVec3::new(-u.slope.x, -u.slope.y, 1.0).normalize();
+        let along = DVec3::new(1.0, 0.0, u.slope.x).normalize();
+        let axes = self.axes(DVec3::Z * u.at, up, along);
+        self.add("IFCPLANE", format_args!("#{axes}"))
     }
 
     /// Which walls meet, for programs that keep corners joined when a wall moves.
@@ -248,9 +291,10 @@ impl File {
         materials: &mut Materials<'a>,
         storeys: &mut [Level],
         on_storey: &[usize],
+        types: &mut PlateTypes,
     ) -> Result<()> {
         let bodies = b.slab_bodies()?;
-        let (mut types, mut seen, mut holes_seen) = (PlateTypes::new(), Seen::default(), Seen::default());
+        let (mut seen, mut holes_seen) = (Seen::default(), Seen::default());
         let mut counts = BTreeMap::new();
         let mut openings = b.walls.iter().map(|w| w.openings.len()).sum();
         for ((slab, body), &storey) in b.slabs.iter().zip(&bodies).zip(on_storey) {
@@ -284,7 +328,7 @@ impl File {
             };
             let pitch = format!("IFCPLANEANGLEMEASURE({})", real(rounded(body.slope_deg(), 1e6)));
             let pitch = self.property("PitchAngle", &pitch);
-            let element = self.plate(&plate, &[pitch], &mut types);
+            let element = self.plate(&plate, &[pitch], types);
             storey.parts.push(element);
             let [gross, net] = body.areas();
             let own = [
@@ -293,14 +337,13 @@ impl File {
                 ("AREA", "GrossArea", gross),
                 ("AREA", "NetArea", net),
             ];
-            self.plate_quantities(&plate, element, &own, [gross, net]);
+            self.plate_quantities(&plate, element, &own, [gross, net].map(|a| a * body.thickness));
 
             for hole in self.slab_holes(shared, slab, body, place, &mut holes_seen) {
                 openings += 1;
                 self.opening(shared, element, openings, hole);
             }
         }
-        self.plate_types(&types);
         Ok(())
     }
 
@@ -335,7 +378,7 @@ impl File {
     }
 
     /// Write a wall or slab with its common properties, and note its type.
-    fn plate(&mut self, p: &Plate<'_>, more: &[Id], types: &mut PlateTypes) -> Id {
+    pub(super) fn plate(&mut self, p: &Plate<'_>, more: &[Id], types: &mut PlateTypes) -> Id {
         let what = p.class.to_ascii_lowercase();
         let thickness = format!("{} mm", rounded(p.thickness * 1e3, 1e3));
         let id = self.guid(&what, p.key);
@@ -374,10 +417,10 @@ impl File {
         element
     }
 
-    /// Quantities of a wall or slab: its own, then volumes and weights from its areas before and
-    /// after the openings.
-    fn plate_quantities(&mut self, p: &Plate<'_>, element: Id, own: &[(&str, &str, f64)], areas: [f64; 2]) {
-        let [gross, net] = areas.map(|a| a * p.thickness);
+    /// Quantities of a wall or slab: its own, then volumes, before and after the openings, and
+    /// weights.
+    pub(super) fn plate_quantities(&mut self, p: &Plate<'_>, element: Id, own: &[(&str, &str, f64)], volumes: [f64; 2]) {
+        let [gross, net] = volumes;
         let density = p.material.density_kg_m3;
         let mut list = own.to_vec();
         list.extend([
@@ -416,7 +459,7 @@ impl File {
     }
 
     /// The types the walls or slabs share, each with its material layer.
-    fn plate_types(&mut self, types: &PlateTypes) {
+    pub(super) fn plate_types(&mut self, types: &PlateTypes) {
         for ((predefined, thickness, material), t) in types {
             let what = t.class.to_ascii_lowercase();
             let key = format!("{predefined}\u{1f}{thickness}\u{1f}{}\u{1f}{material}", t.material);

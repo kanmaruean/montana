@@ -5,6 +5,7 @@ use std::fmt;
 
 use glam::{DVec2, DVec3};
 
+use super::cover::Cover;
 use super::wall::opening_label;
 use super::{Building, Material, invalid, part_error};
 use crate::brep::newell_normal;
@@ -254,6 +255,18 @@ impl Slab {
         Ok(SlabBody { origin: on * unit_m - normal * under, axes: [x, y, normal], outline, holes, thickness })
     }
 
+    /// Its underside, for what stands below it.
+    pub fn cover(&self, unit_m: f64) -> Result<Cover> {
+        let (on, normal) = self.plane(unit_m)?;
+        let thickness = self.thickness_mm * 1e-3 / unit_m;
+        let under = match self.face {
+            SlabFace::Top => 1.0,
+            SlabFace::Middle => 0.5,
+            SlabFace::Bottom => 0.0,
+        };
+        Ok(Cover { outline: self.outline.clone(), on: on - normal * (under * thickness), normal, rise: thickness / normal.z })
+    }
+
     /// Whether the slab is level, and the height of its top face at its lowest, in the
     /// building's units.
     pub(super) fn top(&self, unit_m: f64) -> (bool, f64) {
@@ -315,17 +328,17 @@ pub(super) fn placed_mesh(body: &SlabBody, unit_m: f64) -> Result<(Vec<DVec3>, V
     Ok((vertices, faces))
 }
 
-fn sides(ring: &[DVec2]) -> impl Iterator<Item = (DVec2, DVec2)> + '_ {
+pub(super) fn sides(ring: &[DVec2]) -> impl Iterator<Item = (DVec2, DVec2)> + '_ {
     (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()]))
 }
 
 /// Signed area, positive when counter-clockwise.
-fn area(ring: &[DVec2]) -> f64 {
+pub(super) fn area(ring: &[DVec2]) -> f64 {
     let Some(&o) = ring.first() else { return 0.0 };
     sides(ring).map(|(a, b)| 0.5 * (a - o).perp_dot(b - o)).sum()
 }
 
-fn inside(ring: &[DVec2], p: DVec2) -> bool {
+pub(super) fn inside(ring: &[DVec2], p: DVec2) -> bool {
     sides(ring).filter(|&(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)).count() % 2 == 1
 }
 
@@ -343,13 +356,13 @@ fn segments_apart((a, b): (DVec2, DVec2), (c, d): (DVec2, DVec2)) -> f64 {
 }
 
 /// Smallest distance between two outlines' lines.
-fn apart(a: &[DVec2], b: &[DVec2]) -> f64 {
+pub(super) fn apart(a: &[DVec2], b: &[DVec2]) -> f64 {
     sides(a).flat_map(|s| sides(b).map(move |t| segments_apart(s, t))).fold(f64::INFINITY, f64::min)
 }
 
 /// A clean counter-clockwise outline: points within a millimetre of the one before dropped, and
 /// checked not to cross itself. The error reads on from "the outline".
-fn ring(points: Vec<DVec2>) -> std::result::Result<Vec<DVec2>, String> {
+pub(super) fn ring(points: Vec<DVec2>) -> std::result::Result<Vec<DVec2>, String> {
     let mut ring: Vec<DVec2> = Vec::with_capacity(points.len());
     for p in points {
         if ring.last().is_none_or(|q| q.distance(p) >= SAME_M) {

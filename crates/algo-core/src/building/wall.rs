@@ -1,4 +1,5 @@
-//! Walls: straight, upright, of one thickness, with rectangular openings.
+//! Walls: straight, upright, of one thickness, with rectangular openings. A wall is as high as
+//! drawn, or lower where a roof above it cuts it off: that makes gables.
 //!
 //! A [`Wall`] is kept as drawn, a line along its foot. How walls meet is worked out for the whole
 //! building at once ([`Building::wall_bodies`]), so walls from several nodes join too: two ends
@@ -6,6 +7,7 @@
 
 use glam::{DVec2, DVec3};
 
+use super::cover::{Cover, Top};
 use super::{Building, Filling, Material, invalid, part_error};
 use crate::error::{CoreError, Result};
 
@@ -69,6 +71,8 @@ pub struct Wall {
     pub thickness_mm: f64,
     pub side: WallSide,
     pub openings: Vec<WallOpening>,
+    /// Roofs the wall stops under where they come lower than its height.
+    pub under: Vec<Cover>,
     pub material: Material,
     pub load_bearing: bool,
     pub external: bool,
@@ -156,6 +160,8 @@ pub struct WallBody {
     pub height: f64,
     /// The openings in the wall's order: x from and to, z from and to.
     pub holes: Vec<[[f64; 2]; 2]>,
+    /// What the roofs leave of it, when they cut it off at a slope or only in part.
+    pub top: Option<Top>,
 }
 
 impl WallBody {
@@ -170,8 +176,56 @@ impl WallBody {
 
     /// Area of the wall's side at mid-thickness, before and after the openings.
     pub fn side_areas(&self) -> [f64; 2] {
-        let gross = self.length() * self.height;
-        [gross, gross - self.holes.iter().map(|[x, z]| (x[1] - x[0]) * (z[1] - z[0])).sum::<f64>()]
+        let gross = match &self.top {
+            None => self.length() * self.height,
+            Some(top) => top.section(0.5 * (self.faces[0] + self.faces[1])),
+        };
+        [gross, gross - self.hole_area()]
+    }
+
+    /// Volume before and after the openings.
+    pub fn volumes(&self) -> [f64; 2] {
+        match &self.top {
+            None => self.side_areas().map(|a| a * self.thickness()),
+            Some(top) => [top.volume(), top.volume() - self.hole_area() * self.thickness()],
+        }
+    }
+
+    fn hole_area(&self) -> f64 {
+        self.holes.iter().map(|[x, z]| (x[1] - x[0]) * (z[1] - z[0])).sum()
+    }
+
+    /// The wall seen from above, counter-clockwise.
+    pub fn footprint(&self) -> [DVec2; 4] {
+        let ([s0, s1], [e0, e1], [y0, y1]) = (self.start, self.end, self.faces);
+        [DVec2::new(s0, y0), DVec2::new(e0, y0), DVec2::new(e1, y1), DVec2::new(s1, y1)]
+    }
+
+    /// Stop the wall under the roofs above it.
+    fn stop_under(&mut self, wall: &Wall, unit_m: f64) -> Result<()> {
+        if wall.under.is_empty() {
+            return Ok(());
+        }
+        let unders: Vec<_> = wall.under.iter().map(|c| c.seen_from(wall.ends[0], wall.axes(), unit_m)).collect();
+        // A corner cut to a point leaves three sides.
+        let mut plan = self.footprint().to_vec();
+        plan.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        let columns: Vec<f64> = wall.openings.iter().flat_map(|o| {
+            let (at, half) = (o.at * unit_m, o.width_mm * 0.5e-3);
+            let within = [self.start[0].max(self.start[1]), self.end[0].min(self.end[1])];
+            [fit(at - half, within), fit(at + half, within)]
+        }).collect();
+        let Some(top) = Top::new(&[plan], Some(self.height), unders, &columns) else {
+            return Ok(());
+        };
+        if top.volume() < SAME_M * self.thickness() * SAME_M {
+            return Err(invalid("the roof comes down to the wall's foot, so nothing is left of it"));
+        }
+        match top.level() {
+            Some(height) => self.height = height,
+            None => self.top = Some(top),
+        }
+        Ok(())
     }
 
     /// Cut the wall's openings, checking that each is a hole in what is left of the wall after
@@ -182,10 +236,6 @@ impl WallBody {
             let label = || opening_label(i, o.name.as_deref());
             let (at, half) = (o.at * unit_m, o.width_mm * 0.5e-3);
             let sill = o.sill * unit_m;
-            // Meet the wall's edges exactly when within a millimetre of them.
-            let fit = |v: f64, [lo, hi]: [f64; 2]| {
-                if (v - lo).abs() <= SAME_M { lo } else if (v - hi).abs() <= SAME_M { hi } else { v }
-            };
             let x = [fit(at - half, within), fit(at + half, within)];
             let z = [fit(sill, [0.0, self.height]), fit(sill + o.height_mm * 1e-3, [0.0, self.height])];
             if x[0] < within[0] || x[1] > within[1] {
@@ -199,6 +249,17 @@ impl WallBody {
                     "{} runs from {:.0} to {:.0} mm above the wall's foot, but the wall is {:.0} mm high",
                     label(), z[0] * 1e3, z[1] * 1e3, self.height * 1e3
                 )));
+            }
+            if let Some(top) = &self.top {
+                let lowest = top.lowest_between(x);
+                // Right up to the wall's full height is a slot, but a roof's slope needs wall under it.
+                let slot = z[1] == self.height && lowest >= self.height;
+                if !slot && z[1] > lowest - SAME_M {
+                    return Err(invalid(format!(
+                        "{} reaches {:.0} mm above the wall's foot, but there the roof cuts the wall off at {:.0} mm",
+                        label(), z[1] * 1e3, lowest * 1e3
+                    )));
+                }
             }
             let overlaps = |[ox, oz]: &[[f64; 2]; 2]| {
                 let clear = |a: [f64; 2], b: [f64; 2]| a[1] <= b[0] + 1e-9 || b[1] <= a[0] + 1e-9;
@@ -218,6 +279,9 @@ impl WallBody {
 
     /// Closed mesh of the wall with its openings cut, in the wall's axes.
     pub(super) fn mesh(&self) -> (Vec<DVec3>, Vec<[u32; 3]>) {
+        if let Some(top) = &self.top {
+            return top.mesh(&self.holes);
+        }
         // The side of the wall as a grid of cells along the openings' edges, each cell wall or
         // hole. Lines x[0] and x[last] are the ends, which lean where a corner is mitred.
         let lines = |mut v: Vec<f64>| {
@@ -292,6 +356,11 @@ impl WallBody {
         }
         (vertices, faces)
     }
+}
+
+/// Meet an edge exactly when within a millimetre of it.
+fn fit(v: f64, [lo, hi]: [f64; 2]) -> f64 {
+    if (v - lo).abs() <= SAME_M { lo } else if (v - hi).abs() <= SAME_M { hi } else { v }
 }
 
 /// A wall seen from above, in metres.
@@ -458,7 +527,7 @@ impl Building {
         let mut bodies = loop {
             let mut bodies: Vec<WallBody> = plans
                 .iter()
-                .map(|p| WallBody { faces: p.faces, start: [0.0; 2], end: [p.length; 2], height: p.z[1] - p.z[0], holes: Vec::new() })
+                .map(|p| WallBody { faces: p.faces, start: [0.0; 2], end: [p.length; 2], height: p.z[1] - p.z[0], holes: Vec::new(), top: None })
                 .collect();
             for cut in joints.iter().flat_map(|j| &j.cuts) {
                 let b = &mut bodies[cut.wall];
@@ -475,7 +544,7 @@ impl Building {
             }
         };
         for (i, (body, wall)) in bodies.iter_mut().zip(&self.walls).enumerate() {
-            body.cut(wall, self.unit_m).map_err(|e| named(i, e))?;
+            body.stop_under(wall, self.unit_m).and_then(|()| body.cut(wall, self.unit_m)).map_err(|e| named(i, e))?;
         }
         Ok((bodies, joints.into_iter().map(|j| j.join).collect()))
     }
@@ -539,6 +608,7 @@ mod tests {
             thickness_mm,
             side: WallSide::Center,
             openings: Vec::new(),
+            under: Vec::new(),
             material,
             load_bearing: true,
             external: false,

@@ -218,6 +218,8 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::building::BuildingFrameNode);
     reg.register(crate::walls_slabs::BuildingWallsNode);
     reg.register(crate::walls_slabs::BuildingSlabsNode);
+    reg.register(crate::stairs_rooms::BuildingStairsNode);
+    reg.register(crate::stairs_rooms::BuildingRoomsNode);
     reg.register(crate::walls_slabs::BuildingJoinNode);
 
     // Physics & form-finding (Kangaroo-style)

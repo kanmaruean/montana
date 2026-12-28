@@ -36,6 +36,7 @@ mod shop_drawing_tests;
 pub mod symbols;
 pub mod template;
 pub mod vectors;
+pub mod stairs_rooms;
 pub mod walls_slabs;
 
 pub use error::{GraphError, Result, ValidationIssue, ValidationReport};
