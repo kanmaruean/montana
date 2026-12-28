@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
 use std::ops::{Deref, DerefMut};
 
 use truck_geometry::prelude::IntersectionCurve;
@@ -324,13 +325,17 @@ impl<P: Copy, C: Clone> Loops<P, C> {
 
     fn swap_edge_into_wire(&mut self, edge_id: EdgeID<C>, new_wire: &Wire<P, C>) {
         self.iter_mut().for_each(|wire| {
-            let mut iter = wire.iter().enumerate();
-            if let Some((idx, edge)) = iter.find(|(_, edge)| edge.id() == edge_id) {
-                if edge.orientation() {
+            // A cut that doesn't reach across the face yet stands in its wire twice, there and
+            // back.
+            let mut from = 0;
+            while let Some(idx) = wire.iter().skip(from).position(|edge| edge.id() == edge_id) {
+                let idx = from + idx;
+                if wire[idx].orientation() {
                     wire.swap_edge_into_wire(idx, new_wire.clone());
                 } else {
                     wire.swap_edge_into_wire(idx, new_wire.inverse());
                 }
+                from = idx + new_wire.len();
             }
         });
     }
@@ -341,17 +346,13 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         self.push(r#loop);
     }
 
-    fn add_edge(&mut self, edge0: Edge<P, C>, status: ShapesOpStatus) -> Result<()> {
-        let a = self.iter().enumerate().find_map(|(i, wire)| {
-            wire.iter()
-                .enumerate()
-                .find_map(|(j, edge)| (edge.front() == edge0.back()).then_some((i, j)))
-        });
-        let b = self.iter().enumerate().find_map(|(i, wire)| {
-            wire.iter()
-                .enumerate()
-                .find_map(|(j, edge)| (edge.front() == edge0.front()).then_some((i, j)))
-        });
+    /// Adds a cut between the corners `[start, end]`, as [`Loops::corners`] gives them.
+    fn add_edge(
+        &mut self,
+        edge0: Edge<P, C>,
+        status: ShapesOpStatus,
+        [b, a]: [Option<Corner>; 2],
+    ) -> Result<()> {
         if let (Some((w0, e0)), Some((w1, e1))) = (a, b)
             && w0 == w1
             && (self[w0].len() < 2 || e0 == e1)
@@ -395,6 +396,95 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         }
         Ok(())
     }
+}
+
+/// A place in the loops of a face where one edge ends and the next begins: the wire, and the edge
+/// that begins there.
+type Corner = (usize, usize);
+
+impl Loops<Point3, Curve> {
+    /// The corners at the start and the end of `edge` that it runs into the face from, if its
+    /// ends are on the loops at all.
+    ///
+    /// Several cuts may meet in one point of the face, and the loops then pass it several times,
+    /// once for each part of the face around it. An edge belongs to the part it runs into:
+    /// between any other two edges it would join parts that lie across each other.
+    fn corners(&self, edge: &Edge<Point3, Curve>, surface: &Surface) -> [Option<Corner>; 2] {
+        [edge.clone(), edge.inverse()].map(|edge| {
+            let here = |&(w, e): &Corner| self[w][e].front() == edge.front();
+            let all = self.iter().enumerate();
+            let all = all.flat_map(|(w, wire)| (0..wire.len()).map(move |e| (w, e)));
+            let found: Vec<Corner> = all.filter(here).collect();
+            if found.len() < 2 {
+                return found.first().copied();
+            }
+            self.sector_holding(&found, &edge, surface).or(found.first().copied())
+        })
+    }
+
+    /// Which of the `corners` at the start of `edge` it runs into: the one with the edge between
+    /// the edge that comes in and the one that goes out, the face being to the left of both.
+    fn sector_holding(
+        &self,
+        corners: &[Corner],
+        edge: &Edge<Point3, Curve>,
+        surface: &Surface,
+    ) -> Option<Corner> {
+        let center = edge.front().point();
+        let sides = |&(w, e): &Corner| {
+            let wire = &self[w];
+            let before = &wire[(e + wire.len() - 1) % wire.len()];
+            [before.inverse().oriented_curve(), wire[e].oriented_curve()]
+        };
+        let sides: Vec<[Curve; 2]> = corners.iter().map(sides).collect();
+        let curve = edge.oriented_curve();
+        // All of them are looked at where they are equally far from the corner, so that curves
+        // that set out the same way are told apart by how they bend.
+        let far = |curve: &Curve| {
+            let (t0, t1) = curve.range_tuple();
+            let away = |i: usize| curve.subs(t0 + (t1 - t0) * i as f64 / 8.0).distance(center);
+            (1..=8).map(away).fold(0.0, f64::max)
+        };
+        let reach = sides.iter().flatten().chain([&curve]).map(far).fold(f64::INFINITY, f64::min);
+        let (u, v) = search_nearest_parameter(surface, center, None, 100)?;
+        let up = surface.normal(u, v);
+        let out = [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()]
+            .into_iter()
+            .map(|axis| up.cross(axis))
+            .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?
+            .normalize();
+        let across = up.cross(out);
+        let angle = |curve: &Curve| {
+            let to = point_at_distance(curve, center, 0.25 * reach)? - center;
+            let angle = to.dot(across).atan2(to.dot(out));
+            angle.is_finite().then_some(angle)
+        };
+        let at = angle(&curve)?;
+        for (&corner, [before, after]) in corners.iter().zip(&sides) {
+            let (before, after) = (angle(before)?, angle(after)?);
+            let turn = |to: f64| (before - to).rem_euclid(TAU);
+            let whole = if turn(after) <= 1e-9 { TAU } else { turn(after) };
+            if turn(at) > 0.0 && turn(at) < whole {
+                return Some(corner);
+            }
+        }
+        None
+    }
+}
+
+/// The first point of `curve` that is `distance` away from `center`, where it starts.
+fn point_at_distance(curve: &Curve, center: Point3, distance: f64) -> Option<Point3> {
+    let (t0, t1) = curve.range_tuple();
+    let at = |f: f64| curve.subs(t0 + (t1 - t0) * f);
+    let is_far = |f: f64| at(f).distance(center) >= distance;
+    let steps = 64;
+    let step = (1..=steps).find(|&i| is_far(i as f64 / steps as f64))?;
+    let (mut near, mut far) = ((step - 1) as f64 / steps as f64, step as f64 / steps as f64);
+    for _ in 0..40 {
+        let middle = 0.5 * (near + far);
+        if is_far(middle) { far = middle } else { near = middle }
+    }
+    Some(at(far))
 }
 
 impl<P: Copy + Tolerance, C: Clone> LoopsStore<P, C> {
@@ -1283,6 +1373,7 @@ pub(crate) fn create_loops_stores(
                 if !ends_match {
                     continue;
                 }
+                let dst_surface = if along[0] { surface1 } else { surface0 };
                 let (dst_geom, dst_poly) = if along[0] {
                     (&mut geom_loops_store1, &mut poly_loops_store1)
                 } else {
@@ -1293,8 +1384,9 @@ pub(crate) fn create_loops_stores(
                         continue;
                     }
                     imprinted.push(gedge.curve());
-                    dst_poly[dst].add_edge(pedge, dst_status)?;
-                    dst_geom[dst].add_edge(gedge, dst_status)?;
+                    let corners = dst_geom[dst].corners(&gedge, &dst_surface);
+                    dst_poly[dst].add_edge(pedge, dst_status, corners)?;
+                    dst_geom[dst].add_edge(gedge, dst_status, corners)?;
                 }
                 continue;
             }
@@ -1324,10 +1416,14 @@ pub(crate) fn create_loops_stores(
                     "brep boolean failed adding geometry intersection edge ({face_index0}, {face_index1}): {e}"
                 ))
             })?;
-            poly_loops_store0[face_index0].add_edge(pedge.clone(), status0)?;
-            geom_loops_store0[face_index0].add_edge(gedge.clone(), status0)?;
-            poly_loops_store1[face_index1].add_edge(pedge, status1)?;
-            geom_loops_store1[face_index1].add_edge(gedge, status1)?;
+            // The meshed loops run along the exact ones, edge by edge, and are cut at the same
+            // corners.
+            let corners = geom_loops_store0[face_index0].corners(&gedge, &surface0);
+            poly_loops_store0[face_index0].add_edge(pedge.clone(), status0, corners)?;
+            geom_loops_store0[face_index0].add_edge(gedge.clone(), status0, corners)?;
+            let corners = geom_loops_store1[face_index1].corners(&gedge, &surface1);
+            poly_loops_store1[face_index1].add_edge(pedge, status1, corners)?;
+            geom_loops_store1[face_index1].add_edge(gedge, status1, corners)?;
         }
     }
 
@@ -1820,7 +1916,8 @@ fn close_slits_along_seams(
             let Some((edge, other_ori, (status, other_status))) = found else {
                 break;
             };
-            if store[face_index].add_edge(edge.clone(), status).is_err() {
+            let corners = store[face_index].corners(&edge, &face.surface());
+            if store[face_index].add_edge(edge.clone(), status, corners).is_err() {
                 break;
             }
             for (other_index, loops) in other_store.iter_mut().enumerate() {

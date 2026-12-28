@@ -1523,6 +1523,43 @@ mod tests {
         }
     }
 
+    /// Cuts that meet in one point of a face: on the end rim of a rod that another rod crosses,
+    /// and on the side of a plate that a rod and a box beside each other run into.
+    #[test]
+    fn cuts_that_meet_in_one_point_divide_a_face_rightly() {
+        let volume = |solid: &Brep| crate::finish::measure(solid, None).unwrap().volume;
+        let rod = |radius: f64, height: f64, axis: DVec3, angle: f64, at: DVec3| {
+            let rod = Brep::cylinder(DVec3::Z * (-0.5 * height), radius, height).unwrap();
+            rod.rotate_axis(DVec3::ZERO, axis, angle).unwrap().translate(at).unwrap()
+        };
+        let block = |at: DVec3, size: DVec3| Brep::box_centered(at, size).unwrap();
+        let lying = rod(0.25, 0.5, DVec3::Y, 90.0, DVec3::new(-0.5, -0.5, 1.0));
+        let leaning = rod(0.25, 1.5, DVec3::X, 45.0, DVec3::new(-0.5, 0.0, 0.5));
+        let along = rod(0.5, 2.0, DVec3::X, 90.0, DVec3::new(1.0, 0.5, -1.0))
+            .union(&block(DVec3::new(1.0, 1.0, 0.5), DVec3::new(1.0, 1.0, 2.0)), 0.01)
+            .unwrap();
+        let plate = block(DVec3::X * -0.5, DVec3::new(3.0, 1.5, 1.5));
+        let made = |solid: Result<Brep>| {
+            let solid = solid.unwrap();
+            assert!(solid.to_mesh_auto().unwrap().stats().is_watertight);
+            volume(&solid)
+        };
+        let (a, b) = (&lying, &leaning);
+        let (both, shared) = (made(a.union(b, 0.01)), made(a.intersection(b, 0.01)));
+        let (left, right) = (made(a.difference(b, 0.01)), made(b.difference(a, 0.01)));
+        // Moved by the least a boolean moves solids by, they would be off by a thousand times more.
+        assert!((left + shared - volume(a)).abs() < 1e-7, "{left} + {shared}");
+        assert!((right + shared - volume(b)).abs() < 1e-7, "{right} + {shared}");
+        assert!((left + shared + right - both).abs() < 1e-7, "{both}");
+
+        // The plate holds half of the lens the rod reaches into it with, and a corner of the box.
+        // Rod and box touch along a line on the plate's side, which takes moving the plate a little.
+        let both = made(along.union(&plate, 0.01));
+        let lens = 0.25 * 0.5f64.acos() - 0.25 * 0.1875f64.sqrt();
+        let exact = 0.5 * std::f64::consts::PI + 2.0 + 6.75 - 0.5 * lens * 1.25 - 0.15625;
+        assert!((both - exact).abs() < 1e-3, "{both} for {exact}");
+    }
+
     #[test]
     fn booleans_of_twisted_lofts_work() {
         let section = |r: f64, z: f64, turn: f64| {
