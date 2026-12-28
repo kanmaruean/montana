@@ -1644,6 +1644,30 @@ mod tests {
         }
     }
 
+    /// The side of the tall block cuts the top of the low one. Where the rod's flat end stands on
+    /// it there is an edge along the cut already, and past the rod there is none.
+    #[test]
+    fn a_cut_that_leaves_an_edge_is_parted_there() {
+        let at = DVec3::new;
+        let block = |middle, size| Brep::box_centered(middle, size).unwrap();
+        let low = block(at(0.75, 0.75, -0.25), at(2.0, 2.0, 1.0));
+        let rod = Brep::cylinder(DVec3::ZERO, 1.0, 2.0).unwrap();
+        let rod = rod.rotate_axis(DVec3::ZERO, DVec3::X, 90.0).unwrap();
+        let rod = rod.translate(at(0.5, 0.75, 1.0)).unwrap();
+        let tall = block(at(0.0, 0.0, 0.25), at(1.0, 1.5, 2.0));
+        let solid = low.union(&rod, 0.01).unwrap().intersection(&tall, 0.01).unwrap();
+        assert!(!runs_along_itself(solid.solid(), 1e-4));
+        // A quarter of the rod's circle and what the tall block leaves of the one above, less what
+        // is in the low block as well.
+        let circle = |x: f64| 0.5 * (x * (1.0 - x * x).sqrt() + x.asin());
+        let (above, below) = (15f64.sqrt() / 4.0, 7f64.sqrt() / 4.0);
+        let quarter = circle(1.0);
+        let round = quarter + 0.25 * above + quarter - circle(above);
+        let volume = 0.75 + 1.5 * round - (circle(below) - 0.75 * below);
+        let found = crate::finish::measure(&solid, None).unwrap().volume;
+        assert!((found - volume).abs() < 1e-6, "{found} for {volume}");
+    }
+
     /// Two rods of one radius that cross where one of them ends: beside the point where they touch,
     /// the end cuts a small triangle off the other rod's side, and what is left of the side comes
     /// back to its own outline in that point.
