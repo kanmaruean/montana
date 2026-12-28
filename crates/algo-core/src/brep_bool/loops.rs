@@ -347,6 +347,17 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         self.push(r#loop);
     }
 
+    /// Notes the side of the other solid that the face is on along `edges` of its own outline:
+    /// `status` to the left of them.
+    fn tell_side_along(&mut self, edges: &[Edge<P, C>], status: ShapesOpStatus) {
+        for wire in self.iter_mut().filter(|wire| wire.status == ShapesOpStatus::Unknown) {
+            let along = |own: &Edge<P, C>| edges.iter().find(|edge| edge.id() == own.id()).map(|edge| edge.orientation() == own.orientation());
+            if let Some(forward) = wire.edge_iter().find_map(along) {
+                wire.status = if forward { status } else { status.not() };
+            }
+        }
+    }
+
     /// Adds a cut between the corners `[start, end]`, as [`Loops::corners`] gives them.
     fn add_edge(
         &mut self,
@@ -1447,6 +1458,14 @@ pub(crate) fn create_loops_stores(
                 if !ends_match {
                     continue;
                 }
+                if cross_clearly(leader, [&surface0, &surface1]) {
+                    let (src_store, src_status) = if along[0] {
+                        (&mut geom_loops_store0, status0)
+                    } else {
+                        (&mut geom_loops_store1, status1)
+                    };
+                    src_store[src].tell_side_along(&gedges, src_status);
+                }
                 let dst_surface = if along[0] { surface1 } else { surface0 };
                 let (dst_geom, dst_poly) = if along[0] {
                     (&mut geom_loops_store1, &mut poly_loops_store1)
@@ -2147,6 +2166,20 @@ fn runs_along_an_edge(
                 })
             })
     })
+}
+
+/// Whether two surfaces cross in the middle of `leader` at an angle that leaves no doubt about the
+/// side of each other they go on to.
+fn cross_clearly(leader: &PolylineCurve<Point3>, surfaces: [&Surface; 2]) -> bool {
+    let p = leader[leader.len() / 2];
+    let normals = surfaces.map(|surface| {
+        let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+        Some(surface.normal(u, v))
+    });
+    let [Some(a), Some(b)] = normals else {
+        return false;
+    };
+    a.cross(b).magnitude() > 1e-3
 }
 
 /// Whether two surfaces don't meet along a cut that their meshes give: put on either of them, its

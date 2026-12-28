@@ -1,0 +1,100 @@
+//! Pairs of solids that booleans refused or cut slightly wrong, most of them found by trying
+//! thousands of random pairs. The volumes were measured along millions of rays through the exact
+//! shapes, without any of this code.
+
+use glam::DVec3;
+
+use crate::brep::Brep;
+use crate::error::Result;
+use crate::finish::measure;
+
+const TOLERANCE: f64 = 0.01;
+
+/// A cone, frustum or rod along Z from `z.0` to `z.1`, with the radii `r.0` and `r.1` there.
+fn turned(r: (f64, f64), z: (f64, f64)) -> Brep {
+    if r.0 == r.1 {
+        return Brep::cylinder(DVec3::Z * z.0, r.0, z.1 - z.0).unwrap();
+    }
+    let mut side = vec![DVec3::new(0.0, 0.0, z.0), DVec3::new(r.0, 0.0, z.0)];
+    side.extend((r.1 > 0.0).then_some(DVec3::new(r.1, 0.0, z.1)));
+    side.push(DVec3::new(0.0, 0.0, z.1));
+    let side = crate::geometry::Polyline::new(side, true).unwrap();
+    Brep::revolve_curve(&side, DVec3::ZERO, DVec3::Z, 360.0).unwrap()
+}
+
+/// `solid` turned about an axis through the origin, then moved.
+fn placed(solid: Brep, axis: [f64; 3], angle_deg: f64, by: [f64; 3]) -> Brep {
+    let solid = solid
+        .rotate_axis(DVec3::ZERO, axis.into(), angle_deg)
+        .unwrap();
+    solid.translate(by.into()).unwrap()
+}
+
+fn volume(solid: &Brep) -> f64 {
+    measure(solid, None).unwrap().volume
+}
+
+/// Checks all four booleans of `a` and `b`, given what they share; `near` is how close the
+/// volumes have to come. Results have to be exact ones, found without moving a solid.
+fn check(case: &str, a: &Brep, b: &Brep, shared: f64, near: f64) {
+    let (va, vb) = (volume(a), volume(b));
+    let results: [(&str, Result<Brep>, f64); 4] = [
+        ("a + b", a.union(b, TOLERANCE), va + vb - shared),
+        ("a in b", a.intersection(b, TOLERANCE), shared),
+        ("a - b", a.difference(b, TOLERANCE), va - shared),
+        ("b - a", b.difference(a, TOLERANCE), vb - shared),
+    ];
+    for (what, result, exact) in results {
+        if exact < near {
+            let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(
+                error.ends_with("(empty result)"),
+                "{case}, {what}: nothing is left, got '{error}'"
+            );
+            continue;
+        }
+        let solid = result.unwrap_or_else(|e| panic!("{case}, {what}: {e}"));
+        let got = volume(&solid);
+        assert!(
+            (got - exact).abs() < near,
+            "{case}, {what}: {got} for {exact}"
+        );
+        assert!(
+            solid.to_mesh_auto().unwrap().stats().is_watertight,
+            "{case}, {what}"
+        );
+    }
+}
+
+/// The same ball twice, one of them tilted, alone and as the joint of rods.
+#[test]
+fn a_ball_and_itself_turned() {
+    let ball = Brep::sphere(DVec3::ZERO, 1.0).unwrap();
+    let whole = volume(&ball);
+    let tilt = [1.0, 2.0, 0.5];
+    for (axis, angle) in [
+        ([0.0, 1.0, 0.0], 45.0),
+        ([1.0, 0.0, 0.0], 90.0),
+        (tilt, 37.0),
+    ] {
+        let other = placed(ball.clone(), axis, angle, [0.0; 3]);
+        // The flat caps at the poles hold less than 1e-6 of the ball.
+        check(
+            &format!("a ball turned by {angle} degrees"),
+            &ball,
+            &other,
+            whole,
+            2e-6,
+        );
+    }
+
+    let joint = ball
+        .union(&turned((0.4, 0.4), (0.0, 3.0)), TOLERANCE)
+        .unwrap();
+    let rod = volume(&joint) - whole;
+    let other = placed(joint.clone(), tilt, 110.0, [0.0; 3]);
+    check("two rods on the same ball", &joint, &other, whole, 1e-5);
+    let other = placed(ball.clone(), tilt, 70.0, [0.0; 3]);
+    check("a rod on a ball, and the ball", &joint, &other, whole, 1e-5);
+    assert!((rod - volume(&joint.difference(&other, TOLERANCE).unwrap())).abs() < 1e-5);
+}

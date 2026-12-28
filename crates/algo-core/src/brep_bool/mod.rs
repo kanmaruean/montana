@@ -3,6 +3,8 @@ mod closed_form;
 mod collision;
 mod coplanar;
 mod divide;
+#[cfg(test)]
+mod hard_cases;
 mod intersection;
 mod loops;
 mod multi;
@@ -27,6 +29,7 @@ use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shel
 use crate::error::{CoreError, Result};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
+use analytic::{AnalyticSurface, recognize_surface};
 use coplanar::CoplanarInfo;
 use divide::{
     ClassifiedShells, FaceClassification, FaceDomain, FacesClassification, divide_faces,
@@ -1251,7 +1254,11 @@ fn boolean_attempt(
         }
     }
 
-    if combined.is_empty() {
+    let mut components = shell_connected_components(&combined);
+    if op == BoolOp::Difference {
+        components.retain(|component| !is_pole_lens(component));
+    }
+    if components.is_empty() {
         return Err(AttemptError::Empty(CoreError::InvalidParameter(match op {
             BoolOp::Intersection => {
                 "brep_intersection failed: solids have empty intersection".into()
@@ -1263,7 +1270,6 @@ fn boolean_attempt(
         })));
     }
 
-    let components = shell_connected_components(&combined);
     let solid = Solid::try_new(components)
         .map_err(|e| {
             CoreError::InvalidParameter(format!(
@@ -1274,6 +1280,53 @@ fn boolean_attempt(
         .map_err(failed)?;
 
     maybe_promote(solid, tess_tol).map_err(failed)
+}
+
+/// Points of a curve: its ends and three between them.
+fn points_along(curve: &Curve) -> [Point3; 5] {
+    let (t0, t1) = curve.range_tuple();
+    [0.0, 0.25, 0.5, 0.75, 1.0].map(|part| curve.subs(t0 + (t1 - t0) * part))
+}
+
+/// Whether a piece is only what lies between the flat cap at the pole of one ball and another ball
+/// in the same place that is turned: no part of either shape, but of how balls are built.
+fn is_pole_lens(piece: &Shell<Point3, Curve, Surface>) -> bool {
+    let surfaces = piece.face_iter().map(|face| recognize_surface(&face.surface()));
+    let Some(surfaces) = surfaces.collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let ball = surfaces.iter().find_map(|surface| match *surface {
+        AnalyticSurface::Sphere { center, radius, .. } => Some((center, radius)),
+        _ => None,
+    });
+    let Some((center, radius)) = ball else {
+        return false;
+    };
+    let near = 1e-6 * radius;
+    // The way out to each cap, and how far off the center it is.
+    let mut caps = Vec::new();
+    for surface in surfaces {
+        match surface {
+            AnalyticSurface::Sphere { center: c, radius: r, .. }
+                if c.distance(center) <= near && (r - radius).abs() <= near => {}
+            AnalyticSurface::Plane { origin, normal } => {
+                let off = (origin - center).dot(normal);
+                let rim = (radius * radius - off * off).max(0.0).sqrt();
+                if (rim - radius * crate::brep::POLE_CAP).abs() > near {
+                    return false;
+                }
+                caps.push((normal * off.signum(), off.abs()));
+            }
+            _ => return false,
+        }
+    }
+    // All of it lies beyond one of them. A whole ball has two caps, and lies between them.
+    let points: Vec<Point3> =
+        piece.edge_iter().flat_map(|edge| points_along(&edge.curve())).collect();
+    caps.iter().any(|&(out, off)| {
+        let beyond = |p: &Point3| (glam::DVec3::new(p.x, p.y, p.z) - center).dot(out) >= off - near;
+        points.iter().all(beyond)
+    })
 }
 
 fn maybe_promote(solid: Solid, tol: f64) -> Result<Solid> {

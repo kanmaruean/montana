@@ -210,6 +210,10 @@ impl PartialEq for Brep {
     }
 }
 
+/// Radius of the flat caps at the poles of a ball, as a part of the ball's (more on balls below
+/// 0.05 in radius).
+pub(crate) const POLE_CAP: f64 = 0.02;
+
 impl Brep {
     /// A solid given in world coordinates (moved into a local frame if it lies far from the origin).
     pub fn from_solid(solid: Solid) -> Self {
@@ -370,7 +374,7 @@ impl Brep {
         }
         // Revolve a circular meridian around Z and close both poles with tiny planar caps
         // (radius >= 2% of r so plane-normal cross products stay well above truck's 1e-6 tolerance).
-        let eps = (radius * 0.02).max(1e-3).min(radius * 0.25);
+        let eps = (radius * POLE_CAP).max(1e-3).min(radius * 0.25);
         let z_pole = (radius * radius - eps * eps).sqrt();
         let v_south = builder::vertex(to_pt3(center + DVec3::new(eps, 0.0, -z_pole)));
         let v_north = builder::vertex(to_pt3(center + DVec3::new(eps, 0.0, z_pole)));
