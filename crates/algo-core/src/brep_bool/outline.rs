@@ -5,6 +5,10 @@
 //! reaches, and the outline of the face crosses itself there by a hair. Such a solid still
 //! meshes without gaps, but the next boolean through that place can't be solved.
 //! [`crosses_itself`] tells, so that the boolean can be solved again on finer meshes.
+//!
+//! An outline can also run along itself, where a cut and an edge that lie on each other were taken
+//! for two: out and back in a tail without width, or through a neck without width between two
+//! parts of the face. [`runs_along_itself`] finds those.
 
 use std::collections::HashMap;
 
@@ -116,6 +120,13 @@ impl Line {
         None
     }
 
+    /// Whether all of the line is within `clear` of `other`.
+    fn runs_along(&self, other: &Line, clear: f64) -> bool {
+        let middles = self.points.windows(2).map(|p| p[0] + (p[1] - p[0]) * 0.5);
+        let mut points = self.points.iter().copied().chain(middles);
+        points.all(|p| other.nearest(p).0.magnitude() <= clear)
+    }
+
     /// Whether the line runs from one side of `other` to the other side at `place` on piece `k`.
     fn runs_past(&self, k: usize, place: Point3, other: &Line, clear: f64) -> bool {
         let back = self.points[..=k].iter().rev().copied();
@@ -152,6 +163,11 @@ fn meeting(a: &[Point3], b: &[Point3], gap: f64) -> Option<Point3> {
 pub(crate) fn crosses_itself(solid: &Solid, clear: f64) -> bool {
     // The points of a curve are joined by lines this far off it at most.
     let off = clear / 3.0;
+    any_pair(solid, off, |a, b| cross(a, b, clear, off))
+}
+
+/// Whether `found` is true for two edges of the same face, as lines that keep within `off` of them.
+fn any_pair(solid: &Solid, off: f64, found: impl Fn(&Line, &Line) -> bool) -> bool {
     let mut lines: HashMap<EdgeID<Curve>, Line> = HashMap::new();
     solid.face_iter().any(|face| {
         let edges: Vec<_> = face.edge_iter().collect();
@@ -166,7 +182,15 @@ pub(crate) fn crosses_itself(solid: &Solid, clear: f64) -> bool {
             .flat_map(|(i, a)| edges[..i].iter().map(move |b| (a.id(), b.id())));
         pairs
             .filter(|(a, b)| a != b)
-            .any(|(a, b)| cross(&lines[&a], &lines[&b], clear, off))
+            .any(|(a, b)| found(&lines[&a], &lines[&b]))
+    })
+}
+
+/// Whether the outline of one of the faces runs along itself: all of an edge is within `clear` of
+/// another.
+pub(crate) fn runs_along_itself(solid: &Solid, clear: f64) -> bool {
+    any_pair(solid, clear / 3.0, |a, b| {
+        meet(&a.whole, &b.whole) && (a.runs_along(b, clear) || b.runs_along(a, clear))
     })
 }
 
@@ -235,6 +259,27 @@ mod tests {
                 (parts - whole).abs() < 1e-4,
                 "{axis} at {at}: {parts} for {whole}"
             );
+        }
+    }
+
+    /// Edges that part from each other, however slowly, or carry on from each other, don't.
+    #[test]
+    fn an_edge_that_lies_on_another_runs_along_it() {
+        let line = |points: &[[f64; 3]]| {
+            let points = points.iter().map(|p| Point3::from(*p)).collect();
+            Line::through(points, 1e-4)
+        };
+        let long = line(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let inside = line(&[[0.5, 0.0, 0.0], [-0.5, 0.0, 0.0]]);
+        let at_the_end = line(&[[0.5, 0.0, 0.0], [1.0, 1e-5, 0.0]]);
+        assert!(inside.runs_along(&long, 3e-4) && !long.runs_along(&inside, 3e-4));
+        assert!(at_the_end.runs_along(&long, 3e-4));
+
+        let further = line(&[[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        let parting = line(&[[1.0, 0.0, 0.0], [0.5, 1e-3, 0.0]]);
+        let bowed = line(&[[1.0, 0.0, 0.0], [0.0, 1e-3, 0.0], [-1.0, 0.0, 0.0]]);
+        for other in [further, parting, bowed] {
+            assert!(!other.runs_along(&long, 3e-4) && !long.runs_along(&other, 3e-4));
         }
     }
 

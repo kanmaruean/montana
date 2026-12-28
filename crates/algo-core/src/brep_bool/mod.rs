@@ -23,7 +23,7 @@ use truck_modeling::{
 
 use truck_topology::{EdgeID, Face, Shell};
 
-use crate::brep::{MeshedShell, mesh_faces, mesh_shell, weld_meshed_shells};
+use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shell, weld_meshed_shells};
 use crate::error::{CoreError, Result};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
@@ -36,6 +36,7 @@ use intersection::promote_solid_curves;
 use loops::{LoopsStoreQuadruple, create_loops_stores};
 
 pub(crate) use multi::union_all;
+pub(crate) use outline::runs_along_itself;
 pub(crate) use pipe::pipe_network_merged;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1053,23 +1054,50 @@ fn result_is_sound(solid: &Solid, tol: f64) -> bool {
     // finer one: gaps along a short or grazing edge often show at one tolerance only.
     let tolerance = tol.min((hi - lo).length() * 2e-3).max(TOLERANCE * 10.0);
     let fine = (tolerance * 0.2).max(TOLERANCE * 10.0);
-    if outline::crosses_itself(solid, (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0)) {
+    let clear = (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0);
+    if outline::crosses_itself(solid, clear) {
         return false;
     }
     let meshed = mesh_faces(solid, tolerance);
     meshed
         .iter()
         .all(|shell| faces_mesh_within_bounds(shell, tolerance))
-        && is_watertight(weld_meshed_shells(solid, &meshed))
+        && closes(solid, &meshed, tolerance, clear)
         // At fine tolerances both meshings stop at the same floor, and the second would only
         // repeat the first: on a solid a unit across at 1e-5 that costs some ten seconds.
-        && (fine > tolerance * (1.0 - 1e-9)
-            || is_watertight(crate::brep::tessellate_solid(solid, fine)))
+        && (fine > tolerance * (1.0 - 1e-9) || closes(solid, &mesh_faces(solid, fine), fine, clear))
 }
 
-fn is_watertight(mesh: Result<(Vec<glam::DVec3>, Vec<[u32; 3]>)>) -> bool {
-    mesh.and_then(|(vertices, faces)| crate::geometry::Mesh::new(vertices, faces))
-        .is_ok_and(|mesh| mesh.stats().is_watertight)
+/// Whether the faces' meshes make one without gaps. If they don't, that can be the mesher's fault,
+/// so they are mended as [`crate::Brep::to_mesh`] does: triangles without area turned over, parts
+/// of outlines that were missed added, and edges parted that run closer together than the
+/// tolerance. An outline that runs along itself would close with those too, but is no part of a
+/// sound solid, and the next boolean there could fail.
+fn closes(solid: &Solid, meshed: &[MeshedShell], tolerance: f64, clear: f64) -> bool {
+    let is_watertight = |vertices, faces| {
+        crate::geometry::Mesh::new(vertices, faces).is_ok_and(|mesh| mesh.stats().is_watertight)
+    };
+    let welded = |meshed: &[MeshedShell]| weld_meshed_shells(solid, meshed);
+    if welded(meshed).is_ok_and(|(vertices, faces)| is_watertight(vertices, faces)) {
+        return true;
+    }
+    if runs_along_itself(solid, clear) {
+        return false;
+    }
+    let mended = |meshed: &[MeshedShell]| {
+        welded(meshed).is_ok_and(|(vertices, mut faces)| {
+            crate::flat_triangles::turn_over(&vertices, &mut faces);
+            is_watertight(vertices, faces)
+        })
+    };
+    let whole = || {
+        for (shell, meshed) in solid.boundaries().iter().zip(meshed) {
+            crate::whole_outline::mesh_whole_outlines(shell, meshed, tolerance);
+        }
+        mended(meshed)
+    };
+    let apart = || mesh_faces_apart(solid, tolerance, Outlines::Whole);
+    mended(meshed) || whole() || apart().is_some_and(|meshed| mended(&meshed))
 }
 
 type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
@@ -1617,6 +1645,66 @@ mod tests {
             let volume = crate::finish::measure(&solid, None).unwrap().volume;
             assert!((volume - exact).abs() < 1e-7, "{case}: {volume} for {exact}");
         }
+    }
+
+    /// The tip of a cone just reaches the inside of a ball, and pokes through its mesh. The ball
+    /// stays whole there.
+    #[test]
+    fn a_tip_that_only_touches_does_not_cut() {
+        let volume = |solid: &Brep| crate::finish::measure(solid, None).unwrap().volume;
+        let cone = turned(&[(0.0, -3.0), (1.5, -3.0), (0.0, 0.0)], 1.0);
+        for (middle, radius) in [((0.4, 0.4, -0.7), 0.9), ((-0.9, 0.6, -1.8), 2.1), ((0.2, 0.6, -0.9), 1.1)] {
+            let ball = Brep::sphere(DVec3::from(middle), radius).unwrap();
+            let shared = volume(&ball.intersection(&cone, 0.01).unwrap());
+            let left = ball.difference(&cone, 0.01).unwrap();
+            assert!(left.to_mesh_auto().unwrap().stats().is_watertight);
+            let off = volume(&left) + shared - volume(&ball);
+            assert!(off.abs() < 1e-6, "ball of {radius}: {off} off");
+        }
+        // Every attempt failed at the loop around this tip.
+        let cone = turned(&[(0.0, -2.862506949079328), (1.7101449144492333, -2.862506949079328), (0.0, 0.0)], 1.0);
+        let axis = DVec3::new(0.622835661644022, 0.6516178701010173, -0.39074879561109666);
+        let ball = Brep::sphere(DVec3::ZERO, 1.746247894586903).unwrap();
+        let ball = ball.rotate_axis(DVec3::ZERO, axis, 164.92293637492443).unwrap();
+        let ball = ball.translate(DVec3::new(-0.8509323523320848, 0.47897676376604853, -1.447714440376962)).unwrap();
+        let both = volume(&cone.union(&ball, 0.01).unwrap());
+        assert!((both - 25.208425).abs() < 1e-5, "{both}");
+    }
+
+    /// A step on a rod, thinner than the tolerance the result is checked at: the two sides of the
+    /// ring between them are meshed as lines that cross.
+    #[test]
+    fn a_step_thinner_than_the_tolerance_is_sound() {
+        let rod = Brep::cylinder(DVec3::ZERO, 10.0, 40.0).unwrap();
+        for aside in [0.0, 0.005] {
+            let collar = Brep::cylinder(DVec3::new(aside, 0.0, 10.0), 10.01, 20.0).unwrap();
+            let solid = rod.union(&collar, 0.01).unwrap();
+            assert!(result_is_sound(solid.solid(), 0.02), "{aside} aside");
+        }
+    }
+
+    /// The side of the tall block cuts the top of the low one. Where the rod's flat end stands on
+    /// it there is an edge along the cut already, and past the rod there is none.
+    #[test]
+    fn a_cut_that_leaves_an_edge_is_parted_there() {
+        let at = DVec3::new;
+        let block = |middle, size| Brep::box_centered(middle, size).unwrap();
+        let low = block(at(0.75, 0.75, -0.25), at(2.0, 2.0, 1.0));
+        let rod = Brep::cylinder(DVec3::ZERO, 1.0, 2.0).unwrap();
+        let rod = rod.rotate_axis(DVec3::ZERO, DVec3::X, 90.0).unwrap();
+        let rod = rod.translate(at(0.5, 0.75, 1.0)).unwrap();
+        let tall = block(at(0.0, 0.0, 0.25), at(1.0, 1.5, 2.0));
+        let solid = low.union(&rod, 0.01).unwrap().intersection(&tall, 0.01).unwrap();
+        assert!(!runs_along_itself(solid.solid(), 1e-4));
+        // A quarter of the rod's circle and what the tall block leaves of the one above, less what
+        // is in the low block as well.
+        let circle = |x: f64| 0.5 * (x * (1.0 - x * x).sqrt() + x.asin());
+        let (above, below) = (15f64.sqrt() / 4.0, 7f64.sqrt() / 4.0);
+        let quarter = circle(1.0);
+        let round = quarter + 0.25 * above + quarter - circle(above);
+        let volume = 0.75 + 1.5 * round - (circle(below) - 0.75 * below);
+        let found = crate::finish::measure(&solid, None).unwrap().volume;
+        assert!((found - volume).abs() < 1e-6, "{found} for {volume}");
     }
 
     /// Two rods of one radius that cross where one of them ends: beside the point where they touch,
