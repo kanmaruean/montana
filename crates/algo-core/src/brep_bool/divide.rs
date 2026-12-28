@@ -571,6 +571,16 @@ fn simple_parts(wire: &BoundaryWire<Point3, Curve>) -> Vec<BoundaryWire<Point3, 
     parts
 }
 
+/// Whether an outline is so narrow for its length that how finely it is divided may decide which way
+/// round it goes.
+fn is_thin(outline: &PolylineCurve<Point2>, area: f64) -> bool {
+    let around: f64 = outline
+        .windows(2)
+        .map(|side| side[0].distance(side[1]))
+        .sum();
+    area.abs() < 1e-2 * around * around
+}
+
 /// The parts of `face` that `wires` divide it into: for each, its outer outline and then those of
 /// its holes.
 fn regions_within(
@@ -582,8 +592,22 @@ fn regions_within(
     let mut map = HashMap::default();
     let mut saw_zero_area = false;
     for (wire, edges) in wires.iter().enumerate() {
-        let poly = create_parameter_boundary(face, edges, &mut map, tol)?;
-        let area = poly.area();
+        let mut poly = create_parameter_boundary(face, edges, &mut map, tol)?;
+        let mut area = poly.area();
+        // A part thinner than the tolerance, as where a cut barely leaves the edge it starts and
+        // ends on, may have two sides that are divided into the same line, or change places.
+        let curved = edges
+            .edge_iter()
+            .any(|edge| !matches!(edge.curve(), Curve::Line(_)));
+        let mut finer = tol;
+        while curved && finer > TOLERANCE && is_thin(&poly, area) {
+            finer = (0.1 * finer).max(TOLERANCE);
+            poly = create_parameter_boundary(face, edges, &mut HashMap::default(), finer)?;
+            let before = std::mem::replace(&mut area, poly.area());
+            if area != 0.0 && (area - before).abs() <= 0.1 * area.abs() {
+                break;
+            }
+        }
         if !area.is_finite() {
             return Err(CoreError::InvalidParameter(
                 "brep boolean failed in divide_faces: wire bounds non-finite parametric area"

@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 use glam::{DVec2, DVec3};
 use truck_modeling::{
     BoundedCurve, Curve, InnerSpace, MetricSpace, ParameterDivision1D, ParametricCurve, Point3,
-    PolylineCurve, SearchNearestParameter, SearchParameter, Surface, TOLERANCE,
+    PolylineCurve, SearchNearestParameter, SearchParameter, Surface, TOLERANCE, Vector3,
 };
 use truck_topology::{Edge, EdgeID, Face, Shell, Vertex, VertexID, Wire};
 
@@ -535,6 +535,98 @@ fn newton_intersect_2d(
     (q0.distance(q1) <= snap_tol).then_some((tc0, tc1, q0))
 }
 
+/// Where two curves in the plane of `frame` touch without crossing, near `t0` and `t1`: they run
+/// the same way there, and neither has gone on along the other. `None` where they cross, stay
+/// apart or run along each other.
+fn touching_in_plane(
+    c0: &Curve,
+    c1: &Curve,
+    frame: &PlaneFrame2D,
+    [mut t0, mut t1]: [f64; 2],
+) -> Option<[f64; 2]> {
+    let flat = |v: Vector3| {
+        let v = DVec3::new(v.x, v.y, v.z);
+        DVec2::new(v.dot(frame.u_axis), v.dot(frame.v_axis))
+    };
+    let gap = |t0: f64, t1: f64| flat(c0.subs(t0) - c1.subs(t1));
+    let ((a0, b0), (a1, b1)) = (c0.range_tuple(), c1.range_tuple());
+    for _ in 0..24 {
+        let (d0, d1) = (flat(c0.der(t0)), flat(c1.der(t1)));
+        let (bend0, bend1) = (flat(c0.der2(t0)), flat(c1.der2(t1)));
+        let off = gap(t0, t1);
+        let (ahead, turned) = (off.dot(d0), d0.perp_dot(d1));
+        // How both change with t0 and t1.
+        let ahead_by = DVec2::new(d0.length_squared() + off.dot(bend0), -d1.dot(d0));
+        let turned_by = DVec2::new(bend0.perp_dot(d1), d0.perp_dot(bend1));
+        let det = ahead_by.perp_dot(turned_by);
+        if det.abs() <= 1e-9 * ahead_by.length() * d0.length() * d1.length() {
+            return None;
+        }
+        let step = DVec2::new(
+            ahead * turned_by.y - ahead_by.y * turned,
+            ahead_by.x * turned - ahead * turned_by.x,
+        ) / det;
+        (t0, t1) = (t0 - step.x, t1 - step.y);
+        if !(a0..=b0).contains(&t0) || !(a1..=b1).contains(&t1) {
+            return None;
+        }
+        if step.x.abs() <= 1e-13 * (b0 - a0) && step.y.abs() <= 1e-13 * (b1 - a1) {
+            break;
+        }
+    }
+    let (d0, d1) = (flat(c0.der(t0)), flat(c1.der(t1)));
+    let parallel = d0.perp_dot(d1).abs() <= 1e-9 * d0.length() * d1.length();
+    (parallel && gap(t0, t1).length() <= TOLERANCE * 0.1).then_some([t0, t1])
+}
+
+/// Splits two edges where they touch, as a disc does the side of a square it just fits into.
+fn find_touching_splits(
+    (s0, pe0): (&EdgeSample2D, &Edge<Point3, PolylineCurve<Point3>>),
+    (s1, pe1): (&EdgeSample2D, &Edge<Point3, PolylineCurve<Point3>>),
+    frame: &PlaneFrame2D,
+    div_tol: f64,
+    queue: &mut EdgeSplitQueue,
+) {
+    let (c0, c1) = (s0.edge.curve(), s1.edge.curve());
+    if matches!((&c0, &c1), (Curve::Line(_), Curve::Line(_))) {
+        return;
+    }
+    // The pieces between the samples are chords, off their curves by `div_tol` at most.
+    let reach = 2.0 * div_tol;
+    let mut last: Option<[f64; 2]> = None;
+    for i0 in 0..s0.pts_2d.len().saturating_sub(1) {
+        let (a0, a1) = (s0.pts_2d[i0], s0.pts_2d[i0 + 1]);
+        let around = (a0.min(a1), a0.max(a1));
+        if !bbox_overlap_2d(around, s1.bbox, reach) {
+            continue;
+        }
+        for i1 in 0..s1.pts_2d.len().saturating_sub(1) {
+            let (b0, b1) = (s1.pts_2d[i1], s1.pts_2d[i1 + 1]);
+            if !bbox_overlap_2d(around, (b0.min(b1), b0.max(b1)), reach) {
+                continue;
+            }
+            let start = [
+                0.5 * (s0.params[i0] + s0.params[i0 + 1]),
+                0.5 * (s1.params[i1] + s1.params[i1 + 1]),
+            ];
+            let Some([t0, t1]) = touching_in_plane(&c0, &c1, frame, start) else {
+                continue;
+            };
+            let points = [c0.subs(t0), c1.subs(t1)];
+            if last.is_some_and(|[u0, _]| c0.subs(u0).distance(points[0]) <= TOLERANCE) {
+                continue;
+            }
+            last = Some([t0, t1]);
+            for (sample, poly, t, p) in [(s0, pe0, t0, points[0]), (s1, pe1, t1, points[1])] {
+                let ends = [sample.edge.front().point(), sample.edge.back().point()];
+                if ends.iter().all(|end| end.distance(p) > TOLERANCE) {
+                    queue.push_split(&sample.edge, poly, t, p);
+                }
+            }
+        }
+    }
+}
+
 fn find_edge_pair_splits(
     s0: &EdgeSample2D,
     pe0: &Edge<Point3, PolylineCurve<Point3>>,
@@ -983,6 +1075,9 @@ fn build_half_edge_2d(
     }
 }
 
+/// Edges that set out from a corner at a smaller angle to each other than this may only touch there.
+const TOUCHING_ANGLE: f64 = 1e-4;
+
 fn turn_key_cw(curr: &HalfEdge2D, cand: &HalfEdge2D) -> (u8, f64) {
     let is_twin = if cand.geom_edge.id() == curr.geom_edge.id()
         && cand.geom_edge.orientation() != curr.geom_edge.orientation()
@@ -992,7 +1087,9 @@ fn turn_key_cw(curr: &HalfEdge2D, cand: &HalfEdge2D) -> (u8, f64) {
         0u8
     };
     let d0 = (curr.back_angle - cand.start_angle).rem_euclid(TAU);
-    let angle_key = if d0 <= 1e-7 || d0 >= TAU - 1e-7 {
+    // Edges that touch at the corner set out the same way, to about 1e-6 over how sharply they
+    // bend, as a corner is that close to its place. How they go on tells them apart.
+    let angle_key = if d0 <= TOUCHING_ANGLE || d0 >= TAU - TOUCHING_ANGLE {
         let dp = (curr.back_probe_angle - cand.start_probe_angle).rem_euclid(TAU);
         if dp <= 1e-12 { TAU } else { dp }
     } else {
@@ -1063,23 +1160,41 @@ fn extract_planar_overlay_wires(half_edges: &[HalfEdge2D]) -> Result<Vec<WirePai
                 "brep boolean failed in coplanar overlay: degenerate boundary loop".into(),
             ));
         }
-        let g_edges: Vec<_> = cycle
-            .iter()
-            .map(|&idx| half_edges[idx].geom_edge.clone())
-            .collect();
-        let p_edges: Vec<_> = cycle
-            .iter()
-            .map(|&idx| half_edges[idx].poly_edge.clone())
-            .collect();
-        let gw: Wire<Point3, Curve> = g_edges.into();
-        let pw: Wire<Point3, PolylineCurve<Point3>> = p_edges.into();
-        if !gw.is_closed() || !gw.is_simple() {
+        // An edge that touches the outline in one point makes it pass that corner twice. It is
+        // parted there, and what lies between the parts is joined up again as the face is divided.
+        let mut path: Vec<usize> = Vec::new();
+        for idx in cycle {
+            path.push(idx);
+            let end = half_edges[idx].back_id;
+            let Some(start) = path
+                .iter()
+                .position(|&begun| half_edges[begun].front_id == end)
+            else {
+                continue;
+            };
+            let part = path.split_off(start);
+            let gw: Wire<Point3, Curve> = part
+                .iter()
+                .map(|&idx| half_edges[idx].geom_edge.clone())
+                .collect();
+            let pw: Wire<Point3, PolylineCurve<Point3>> = part
+                .iter()
+                .map(|&idx| half_edges[idx].poly_edge.clone())
+                .collect();
+            let there_and_back = part.len() == 2 && gw[0].id() == gw[1].id();
+            if there_and_back || !gw.is_closed() || !gw.is_simple() {
+                return Err(CoreError::InvalidParameter(
+                    "brep boolean failed in coplanar overlay: extracted non-simple boundary loop"
+                        .into(),
+                ));
+            }
+            cycles.push((gw, pw));
+        }
+        if !path.is_empty() {
             return Err(CoreError::InvalidParameter(
-                "brep boolean failed in coplanar overlay: extracted non-simple boundary loop"
-                    .into(),
+                "brep boolean failed in coplanar overlay: boundary loop doesn't close".into(),
             ));
         }
-        cycles.push((gw, pw));
     }
 
     Ok(cycles)
@@ -1298,6 +1413,7 @@ pub(crate) fn imprint_coplanar_faces(
                     continue;
                 }
                 find_edge_pair_splits(s0, pe0, s1, pe1, frame, snap_tol, &mut split_queue);
+                find_touching_splits((s0, pe0), (s1, pe1), frame, div_tol, &mut split_queue);
             }
         }
     }

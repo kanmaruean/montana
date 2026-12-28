@@ -118,3 +118,67 @@ fn an_edge_that_runs_past_the_rim_of_its_surface() {
     );
     check("a cone across a rod", &cone, &rod, 0.2463820, 1e-6);
 }
+
+/// Faces and edges that touch without crossing, and cuts that leave a strip narrower than the
+/// tolerance.
+#[test]
+fn touching_faces_and_narrow_strips() {
+    let block =
+        |center: [f64; 3], size: [f64; 3]| Brep::box_centered(center.into(), size.into()).unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let pi = std::f64::consts::PI;
+
+    let rod = placed(turned((0.25, 0.25), (-0.75, 0.75)), z, 0.0, [0.0, 1.0, 1.0]);
+    let around = block([0.5, 0.0, 0.5], [1.5, 2.5, 2.5]);
+    let shared = pi * 0.0625 * 1.5;
+    check(
+        "a rod in a box that touches three of its faces",
+        &rod,
+        &around,
+        shared,
+        1e-6,
+    );
+
+    let around = placed(block([0.0; 3], [2.0, 2.0, 2.5]), y, 90.0, [0.0, 0.0, 0.5]);
+    let cone = placed(
+        turned((0.5, 0.0), (-0.25, 0.25)),
+        z,
+        45.0,
+        [-0.75, 0.25, -0.25],
+    );
+    check(
+        "a cone in a box, its rim touching an edge",
+        &around,
+        &cone,
+        pi / 24.0,
+        1e-6,
+    );
+
+    let rod = placed(turned((1.25, 1.25), (-1.0, 1.0)), y, 45.0, [-0.5, 1.0, 1.0]);
+    let cone = placed(
+        turned((1.25, 0.625), (-0.5, 0.5)),
+        z,
+        90.0,
+        [-1.0, 1.0, 1.0],
+    );
+    check(
+        "the rim of a cone that touches a rod",
+        &rod,
+        &cone,
+        2.5703948,
+        1e-6,
+    );
+
+    let around = block([0.0; 3], [1.5, 1.25, 1.75])
+        .rotate_axis(DVec3::ZERO, DVec3::Y, 30.0)
+        .unwrap();
+    let around = placed(around, x, 30.0, [0.25, 0.0, 0.5]);
+    let cone = placed(turned((0.5, 0.0), (-1.5, 1.5)), z, 135.0, [0.0, -0.5, 0.25]);
+    check(
+        "a strip narrower than the tolerance",
+        &around,
+        &cone,
+        0.1435755,
+        1e-6,
+    );
+}

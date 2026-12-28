@@ -754,7 +754,12 @@ fn boolean_at_scale(
         &crossing,
         false,
     ) {
-        Ok(solid) => return Ok(solid),
+        Ok(solid) => {
+            let better = has_cap_sliver(a, b, &solid, tol)
+                .then(|| boolean_with_turn(a, b, op, tol, &crossing))
+                .flatten();
+            return Ok(better.unwrap_or(solid));
+        }
         Err(AttemptError::Empty(e)) => return Err(e),
         Err(AttemptError::Failed(e)) => e,
     };
@@ -1280,6 +1285,38 @@ fn boolean_attempt(
         .map_err(failed)?;
 
     maybe_promote(solid, tess_tol).map_err(failed)
+}
+
+/// Whether a face of the other solid shows as a sliver beside the flat cap at the pole of a ball,
+/// as the end of a rod does with a ball of the rod's radius on it. It is no part of the shape,
+/// and later booleans fail on it; with the ball turned it is gone.
+fn has_cap_sliver(a: &Solid, b: &Solid, result: &Solid, tol: f64) -> bool {
+    let is_ball = |solid| matches!(turn::round(solid), Some(turn::Round::Ball(_)));
+    if !is_ball(a) && !is_ball(b) {
+        return false;
+    }
+    result.face_iter().any(|face| {
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return false;
+        }
+        let points: Vec<Point3> = face
+            .absolute_boundaries()
+            .iter()
+            .flat_map(|wire| wire.edge_iter())
+            .flat_map(|edge| points_along(&edge.curve()))
+            .collect();
+        let farthest = |from: Point3| {
+            let off = |p: &Point3| (p - from).magnitude();
+            points.iter().copied().max_by(|p, q| off(p).total_cmp(&off(q))).unwrap_or(from)
+        };
+        let Some(&first) = points.first() else {
+            return false;
+        };
+        let from = farthest(first);
+        let along = farthest(from) - from;
+        let width = 0.1 * tol * along.magnitude();
+        points.iter().all(|p| (p - from).cross(along).magnitude() < width)
+    })
 }
 
 /// Points of a curve: its ends and three between them.

@@ -1284,6 +1284,15 @@ pub(crate) fn create_loops_stores(
             Origin::Meshes if along[0] || along[1] => continue,
             // Only the meshes cross there.
             Origin::Meshes if maybe_ic.is_none() && stay_apart(&polyline, [&surface0, &surface1]) => continue,
+            Origin::Meshes
+                if maybe_ic.as_ref().is_some_and(|ic| {
+                    [&geom_shell0[face_index0], &geom_shell1[face_index1]]
+                        .into_iter()
+                        .any(|face| runs_outside(ic.leader(), face))
+                }) =>
+            {
+                continue;
+            }
             Origin::Meshes => {}
         }
         let ic_with_params = maybe_ic.ok_or_else(|| {
@@ -2166,6 +2175,55 @@ fn runs_along_an_edge(
                 })
             })
     })
+}
+
+/// Whether a cut on both surfaces lies outside of `face` from end to end, or on its outline. Where
+/// an edge only touches the other solid, as the rim of a cone does the wall of a rod around it,
+/// the meshes cross, but the surfaces go on to cross beyond the edge, where the face has ended.
+fn runs_outside(leader: &PolylineCurve<Point3>, face: &Face<Point3, Curve, Surface>) -> bool {
+    const SAMPLES: usize = 8;
+    let surface = face.surface();
+    let (t0, t1) = leader.range_tuple();
+    let mut farthest = 0.0f64;
+    // The middle first: nearly every cut is inside there, and settled.
+    for i in [4, 2, 6, 1, 3, 5, 7] {
+        let p = leader.subs(t0 + (t1 - t0) * i as f64 / SAMPLES as f64);
+        match depth_within(p, face, &surface) {
+            Some(depth) if depth <= TOLERANCE => farthest = farthest.min(depth),
+            _ => return false,
+        }
+    }
+    farthest < -3.0 * TOLERANCE
+}
+
+/// How far a point of the surface of `face` is from the outline of the face, less than zero
+/// outside of it. `None` where it is nearest to a corner that doesn't tell.
+fn depth_within(
+    p: Point3,
+    face: &Face<Point3, Curve, Surface>,
+    surface: &Surface,
+) -> Option<f64> {
+    let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+    let up = surface.normal(u, v);
+    // For each edge how far off it is, and on which side of it the point is.
+    let sides: Vec<(f64, f64)> = face
+        .absolute_boundaries()
+        .iter()
+        .flat_map(|wire| wire.edge_iter())
+        .map(|edge| {
+            let curve = edge.oriented_curve();
+            let (t0, t1) = curve.range_tuple();
+            let t = curve.search_nearest_parameter(p, None, 100)?.clamp(t0, t1);
+            let to = p - curve.subs(t);
+            let within = up.cross(curve.der(t)).normalize();
+            Some((to.magnitude(), to.dot(within)))
+        })
+        .collect::<Option<_>>()?;
+    let off = sides.iter().map(|side| side.0).fold(f64::INFINITY, f64::min);
+    let mut nearest = sides.iter().filter(|side| side.0 <= off + TOLERANCE * 0.1).map(|side| side.1);
+    let first = nearest.next()?;
+    // Two edges meet where it is nearest: only when both agree is there no doubt.
+    nearest.all(|side| (side < 0.0) == (first < 0.0)).then_some(if first < 0.0 { -off } else { off })
 }
 
 /// Whether two surfaces cross in the middle of `leader` at an angle that leaves no doubt about the
