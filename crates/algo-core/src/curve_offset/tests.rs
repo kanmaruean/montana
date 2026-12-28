@@ -247,3 +247,13 @@ fn wavy_shapes_keep_their_distance() {
         }
     }
 }
+
+#[test]
+fn sides_a_hair_apart_meet_across_the_edge_of_a_band() {
+    // Four sides make four bands from -1 to 1, one of which ends at 0, between the first two.
+    let level = |y: f64| (DVec2::new(0.0, y), DVec2::new(1.0, y));
+    let edges = [level(-1e-12), level(1e-12), level(-1.0), level(1.0)];
+    let mut found = Vec::new();
+    Bands::new(&edges, 1e-10).pairs(1e-10, |i, j| found.push((i.min(j), i.max(j))));
+    assert_eq!(found, [(0, 1)]);
+}

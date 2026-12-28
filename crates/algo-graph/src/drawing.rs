@@ -240,8 +240,9 @@ impl NodeOp for DrawingCurvesNode {
                 port("color", ValueType::Int, ParamAccess::Item, Some(json!(7)), "AutoCAD colour index, 1 to 255 (1 red, 2 yellow, 3 green, 4 cyan, 5 blue, 6 magenta, 7 black/white, 8 grey)"),
                 port("linetype", ValueType::Text, ParamAccess::Item, Some(json!("continuous")), "`continuous`, `hidden`, `dashed` or `center`"),
                 port("lineweight_mm", ValueType::Number, ParamAccess::Item, Some(json!(0.25)), "Line thickness on paper, 0 to 2.11 mm"),
-                port("fill", ValueType::Text, ParamAccess::Item, Some(json!("none")), "Fill closed curves, in the layer's colour and under the lines: `none`, `solid`, `lines` (at 45 degrees) or `cross` (both ways). Each curve is filled whole, those inside others too. With `fill_from`, the name of a pattern there"),
+                port("fill", ValueType::Text, ParamAccess::Item, Some(json!("none")), "Fill closed curves, in the layer's colour and under the lines: `none`, `solid`, `lines` (at 45 degrees) or `cross` (both ways). Each curve is filled whole, those inside others too, unless `holes` is on. With `fill_from`, the name of a pattern there"),
                 port("fill_spacing", ValueType::Number, ParamAccess::Item, Some(json!(25.0)), "Distance between the lines of the fill in mm at real size, so 25 is 0.5 mm on paper at 1:50. 0 leaves a pattern of `fill_from` as it is"),
+                port("holes", ValueType::Bool, ParamAccess::Item, Some(json!(false)), "Fill all the curves as one region, in which a curve inside another is a hole: a ring, or the `gaps` of `device_coverage`"),
                 optional_port("fill_from", ValueType::Drawing, ParamAccess::Item, "A drawing with hatches, such as `drawing` of `import_dxf`: `fill` can then name one of its patterns (`GRAVEL`), and the DXF gets it under that name"),
                 view,
                 direction,
@@ -253,7 +254,7 @@ impl NodeOp for DrawingCurvesNode {
     fn eval(&self, inputs: &Outputs) -> Result<Outputs, CoreError> {
         per_branch_with(
             inputs,
-            &["curves", "layer", "color", "linetype", "lineweight_mm", "view", "fill", "fill_spacing"],
+            &["curves", "layer", "color", "linetype", "lineweight_mm", "view", "fill", "fill_spacing", "holes"],
             &["direction", "fill_from"],
             &["drawing"],
             |b, optional| {
@@ -288,11 +289,12 @@ impl NodeOp for DrawingCurvesNode {
                     if let Some(open) = curves.iter().position(|c| !c.is_closed()) {
                         return Err(bad(format!("curve {} (counted from 1) is open, and only closed curves can be filled: close it, or put open curves on the drawing with another `drawing_curves`", open + 1)));
                     }
+                    let holes = flag(b[8], "holes")?;
                     match (own, fill) {
-                        (Some(pattern), _) => drawing.fill_paths(|l| pattern.like(l, spacing)),
-                        (_, "solid") => drawing.fill_paths(Fill::solid),
-                        (_, "lines") => drawing.fill_paths(|l| Fill::lines(l, spacing)),
-                        (_, "cross") => drawing.fill_paths(|l| Fill::cross(l, spacing)),
+                        (Some(pattern), _) => drawing.fill_paths(holes, |l| pattern.like(l, spacing)),
+                        (_, "solid") => drawing.fill_paths(holes, Fill::solid),
+                        (_, "lines") => drawing.fill_paths(holes, |l| Fill::lines(l, spacing)),
+                        (_, "cross") => drawing.fill_paths(holes, |l| Fill::cross(l, spacing)),
                         (_, other) => {
                             let names: Vec<&str> = patterns.iter().map(|p| p.name.as_str()).collect();
                             let more = match (optional[1], &names[..]) {

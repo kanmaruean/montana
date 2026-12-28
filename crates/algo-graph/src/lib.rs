@@ -1,7 +1,9 @@
 pub mod annotate;
 pub mod blocks;
 pub mod building;
+pub mod clash;
 pub mod climate;
+pub mod coverage;
 pub mod curves;
 pub mod drawing;
 pub mod dxf;
@@ -36,6 +38,7 @@ mod shop_drawing_tests;
 pub mod symbols;
 pub mod template;
 pub mod vectors;
+pub mod stairs_rooms;
 pub mod walls_slabs;
 
 pub use error::{GraphError, Result, ValidationIssue, ValidationReport};

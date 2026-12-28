@@ -2,9 +2,11 @@ pub mod arc;
 pub mod brep;
 mod brep_bool;
 pub mod building;
+pub mod clash;
 pub mod climate;
 mod close_edges;
 mod collision;
+pub mod coverage;
 pub mod csg;
 pub mod curve_offset;
 pub mod drawing;
@@ -50,8 +52,8 @@ pub use climate::{
     test_faces,
 };
 pub use building::{
-    Building, BuildingMember, Material, MaterialKind, MemberKind, OpeningKind, OpensTo, Slab, SlabFace, SlabKind,
-    SlabOpening, Storey, Wall, WallOpening, WallSide,
+    Building, BuildingMember, Material, MaterialKind, MemberKind, OpeningKind, OpensTo, Room, Slab, SlabFace, SlabKind,
+    SlabOpening, Stair, StairShape, Storey, Wall, WallOpening, WallSide,
 };
 pub use csg::CsgOp;
 pub use curve_offset::{Corners, offset_curve};

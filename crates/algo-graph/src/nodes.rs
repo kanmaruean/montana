@@ -188,6 +188,8 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::annotate::DrawingAngleDimensionsNode);
     reg.register(crate::annotate::DrawingNotesNode);
     reg.register(crate::annotate::TitleBlockNode);
+    reg.register(crate::coverage::DeviceLayoutNode);
+    reg.register(crate::coverage::DeviceCoverageNode);
     reg.register(crate::blocks::EquipmentBlocksNode);
     reg.register(crate::blocks::DrawingBlockNode);
     reg.register(crate::blocks::DxfBlockNode);
@@ -218,6 +220,8 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::building::BuildingFrameNode);
     reg.register(crate::walls_slabs::BuildingWallsNode);
     reg.register(crate::walls_slabs::BuildingSlabsNode);
+    reg.register(crate::stairs_rooms::BuildingStairsNode);
+    reg.register(crate::stairs_rooms::BuildingRoomsNode);
     reg.register(crate::walls_slabs::BuildingJoinNode);
 
     // Physics & form-finding (Kangaroo-style)
@@ -257,6 +261,7 @@ pub fn default_registry() -> NodeRegistry {
     // For the workshop
     reg.register(crate::fabrication::PartsListNode);
     reg.register(crate::fabrication::CuttingSheetsNode);
+    reg.register(crate::clash::ClashCheckNode);
 
     reg
 }

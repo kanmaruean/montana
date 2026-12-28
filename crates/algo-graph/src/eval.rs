@@ -125,6 +125,10 @@ pub struct BuildingStats {
     pub sections: BTreeMap<String, usize>,
     pub walls: usize,
     pub slabs: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stairs: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub rooms: usize,
     /// Holes in the walls and slabs, those with a door or window in them included.
     pub openings: usize,
     pub doors: usize,
@@ -142,6 +146,14 @@ pub struct StoreyStats {
     pub members: usize,
     pub walls: usize,
     pub slabs: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stairs: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub rooms: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl BuildingStats {
@@ -164,9 +176,11 @@ impl BuildingStats {
                 members: count(&on.members, i),
                 walls: count(&on.walls, i),
                 slabs: count(&on.slabs, i),
+                stairs: count(&on.stairs, i),
+                rooms: count(&on.rooms, i),
             })
             .collect();
-        let parts = b.members.len() + b.walls.len() + b.slabs.len();
+        let parts = b.members.len() + b.walls.len() + b.slabs.len() + b.stairs.len() + b.rooms.len();
         let fillings = b.walls.iter().flat_map(|w| &w.openings).filter_map(|o| o.filling);
         let (doors, windows): (Vec<_>, Vec<_>) = fillings.partition(|f| f.is_door());
         Self {
@@ -174,6 +188,8 @@ impl BuildingStats {
             sections,
             walls: b.walls.len(),
             slabs: b.slabs.len(),
+            stairs: b.stairs.len(),
+            rooms: b.rooms.len(),
             openings: b.part_count() - parts,
             doors: doors.len(),
             windows: windows.len(),
@@ -382,7 +398,7 @@ impl EvalOutput {
             }
         }
         if parts.is_empty() {
-            return Err("the graph outputs no building; make its parts with building_frame, building_walls or building_slabs and output their building".into());
+            return Err("the graph outputs no building; make its parts with building_frame, building_walls, building_slabs, building_stairs or building_rooms and output their building".into());
         }
         Building::merge(parts, 1.0).map_err(|e| e.to_string())
     }
@@ -394,7 +410,7 @@ impl EvalOutput {
         let tables: Vec<String> =
             texts.map(str::trim_end).filter(|t| t.contains('\n')).map(|t| format!("{t}\n")).collect();
         if tables.is_empty() {
-            return Err("the graph outputs no table; output the `table` of a parts_list or cutting_sheets node, or of an equipment_list".into());
+            return Err("the graph outputs no table; output the `table` of a parts_list or cutting_sheets node, of an equipment_list or of a clash_check".into());
         }
         Ok(tables.join("\n"))
     }

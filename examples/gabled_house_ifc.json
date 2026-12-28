@@ -1,0 +1,287 @@
+{
+  "version": "0.1",
+  "name": "gabled_house_ifc",
+  "description": "House (metres) with a pitched roof, for BIM programs: export it with `--out house.ifc` and it opens with walls, slabs, a stair, doors, windows and rooms on two named storeys. The attic's walls are drawn 5 m high and stop under the roof wired into `roofs`: gables at both ends, low walls at the eaves, partitions up to the slope, all with doors and windows in them. `building_stairs` works out 16 equal steps in two flights with a landing, and its `openings` cut the hole in the floor above. `building_rooms` finds each room around a point from the walls, and the attic's rooms go up to the roof. `rooms.mesh` shows the rooms as solids.",
+  "nodes": [
+    {
+      "id": "ground",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [0, 0, 0.0],
+          [9.0, 0, 0.0],
+          [9.0, 7.0, 0.0],
+          [0, 7.0, 0.0]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "first",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [0, 0, 2.9],
+          [9.0, 0, 2.9],
+          [9.0, 7.0, 2.9],
+          [0, 7.0, 2.9]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "roof_front",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [-0.8, -0.9, 4.12],
+          [9.8, -0.9, 4.12],
+          [9.8, 3.5, 7.2],
+          [-0.8, 3.5, 7.2]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "roof_back",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [-0.8, 3.5, 7.2],
+          [9.8, 3.5, 7.2],
+          [9.8, 7.9, 4.12],
+          [-0.8, 7.9, 4.12]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "roof_window_front",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [5.6, 1.0, 5.8],
+          [6.4, 1.0, 5.8],
+          [6.4, 2.0, 5.8],
+          [5.6, 2.0, 5.8]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "roof_window_back",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [5.6, 5.0, 5.8],
+          [6.4, 5.0, 5.8],
+          [6.4, 6.0, 5.8],
+          [5.6, 6.0, 5.8]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "roof_planes",
+      "op": "merge_lists"
+    },
+    {
+      "id": "roof_windows",
+      "op": "merge_lists"
+    },
+    {
+      "id": "roof",
+      "op": "building_slabs",
+      "inputs": {
+        "thickness_mm": 250,
+        "material_kind": "wood",
+        "material": "Timber roof",
+        "external": true,
+        "names": ["Roof front", "Roof back"],
+        "opening_names": ["Roof window 1", "Roof window 2"]
+      }
+    },
+    {
+      "id": "stairs",
+      "op": "building_stairs",
+      "inputs": {
+        "starts": [1.5, 3.0, 0.0],
+        "direction": [0, 1, 0],
+        "height": 2.9,
+        "shape": "half_left",
+        "width_mm": 900,
+        "max_riser_mm": 185,
+        "going_mm": 270,
+        "floor_thickness_mm": 200,
+        "material": "C30/37",
+        "names": "Main stair"
+      }
+    },
+    {
+      "id": "floor_outlines",
+      "op": "merge_lists"
+    },
+    {
+      "id": "floors",
+      "op": "building_slabs",
+      "inputs": {
+        "kind": ["base", "floor"],
+        "thickness_mm": [250, 200],
+        "material": "C30/37",
+        "names": ["Ground slab", "First floor slab"],
+        "opening_names": "Stair"
+      }
+    },
+    {
+      "id": "outer_walls",
+      "op": "building_walls",
+      "inputs": {
+        "height": [2.9, 5.0],
+        "thickness_mm": 300,
+        "side": "right",
+        "material_kind": "brick",
+        "material": "Brick",
+        "external": true,
+        "names": ["Outer wall 0", "Outer wall 1"],
+        "opening_points": [
+          [2.6, 0, 0],
+          [6.2, 0, 0.9],
+          [9.0, 1.6, 0.9],
+          [9.0, 5.1, 0],
+          [5.0, 7.0, 0.9],
+          [0, 0.95, 1.4],
+          [0, 3.5, 1.2],
+          [9.0, 1.9, 3.8],
+          [9.0, 5.1, 3.8],
+          [0, 1.0, 3.9],
+          [0, 3.5, 5.2]
+        ],
+        "opening_width_mm": [1000, 1800, 1200, 2400, 1800, 600, 900, 1200, 1200, 800, 900],
+        "opening_height_mm": [2100, 1300, 1300, 2200, 1300, 800, 1300, 1200, 1200, 700, 900],
+        "opening_kind": ["door", "window_2_panes", "window", "door_double", "window_2_panes", "window", "window", "window", "window", "window", "window"],
+        "opening_names": ["Front door", "Window 0.1", "Window 0.2", "Terrace door", "Window 0.3", "Window 0.4", "Window 0.5", "Window 1.1", "Window 1.2", "Window 1.3", "Gable window"],
+        "frame_material": "aluminium"
+      }
+    },
+    {
+      "id": "partition_lines",
+      "op": "line",
+      "inputs": {
+        "start": [
+          [3.5, 0, 0],
+          [3.5, 3.2, 0],
+          [0, 1.9, 0],
+          [1.6, 1.9, 0],
+          [3.5, 0, 2.9],
+          [3.5, 3.5, 2.9],
+          [0, 1.9, 2.9]
+        ],
+        "end": [
+          [3.5, 7, 0],
+          [9, 3.2, 0],
+          [1.6, 1.9, 0],
+          [1.6, 0, 0],
+          [3.5, 7, 2.9],
+          [9, 3.5, 2.9],
+          [3.5, 1.9, 2.9]
+        ]
+      }
+    },
+    {
+      "id": "partitions",
+      "op": "building_walls",
+      "inputs": {
+        "height": [2.7, 2.7, 2.7, 2.7, 5.0, 5.0, 5.0],
+        "thickness_mm": 100,
+        "material_kind": "brick",
+        "material": "Lightweight block",
+        "density_kg_m3": 800,
+        "load_bearing": false,
+        "opening_points": [
+          [3.5, 2.4, 0],
+          [3.5, 5.6, 0],
+          [1.6, 1.0, 0],
+          [3.5, 2.9, 2.9],
+          [3.5, 4.4, 2.9],
+          [2.6, 1.9, 2.9]
+        ],
+        "opening_kind": ["door_left", "door_right", "door_left", "door_right", "door_left", "door_left"],
+        "door_opens_to": ["right", "right", "left", "right", "right", "right"],
+        "opening_names": ["Door 0.1", "Door 0.2", "Door 0.3", "Door 1.1", "Door 1.2", "Door 1.3"],
+        "opening_width_mm": 850,
+        "opening_height_mm": 2050
+      }
+    },
+    {
+      "id": "wall_parts",
+      "op": "merge_lists"
+    },
+    {
+      "id": "slab_parts",
+      "op": "merge_lists"
+    },
+    {
+      "id": "shell_parts",
+      "op": "merge_lists"
+    },
+    {
+      "id": "parts",
+      "op": "merge_lists"
+    },
+    {
+      "id": "house",
+      "op": "building_join",
+      "inputs": {
+        "storey_levels": [0.0, 2.9],
+        "storey_names": ["Ground floor", "Attic floor"],
+        "project_name": "Gabled house example",
+        "building_name": "House"
+      }
+    },
+    {
+      "id": "rooms",
+      "op": "building_rooms",
+      "inputs": {
+        "points": [
+          [2.6, 1.0, 0],
+          [0.8, 1.0, 0],
+          [6, 1.5, 0],
+          [6, 5, 0],
+          [2.8, 3.5, 2.9],
+          [1.0, 1.0, 2.9],
+          [6, 1.5, 2.9],
+          [6, 5, 2.9]
+        ],
+        "numbers": ["0.01", "0.02", "0.03", "0.04", "1.01", "1.02", "1.03", "1.04"],
+        "names": ["Hall", "WC", "Kitchen", "Living room", "Landing", "Bathroom", "Bedroom 1", "Bedroom 2"]
+      }
+    }
+  ],
+  "wires": [
+    { "from": "roof_front.curve", "to": "roof_planes.a" },
+    { "from": "roof_back.curve", "to": "roof_planes.b" },
+    { "from": "roof_window_front.curve", "to": "roof_windows.a" },
+    { "from": "roof_window_back.curve", "to": "roof_windows.b" },
+    { "from": "roof_planes.list", "to": "roof.outlines" },
+    { "from": "roof_windows.list", "to": "roof.openings" },
+    { "from": "ground.curve", "to": "floor_outlines.a" },
+    { "from": "first.curve", "to": "floor_outlines.b" },
+    { "from": "floor_outlines.list", "to": "floors.outlines" },
+    { "from": "stairs.openings", "to": "floors.openings" },
+    { "from": "floor_outlines.list", "to": "outer_walls.lines" },
+    { "from": "roof.building", "to": "outer_walls.roofs" },
+    { "from": "partition_lines.curve", "to": "partitions.lines" },
+    { "from": "roof.building", "to": "partitions.roofs" },
+    { "from": "outer_walls.building", "to": "wall_parts.a" },
+    { "from": "partitions.building", "to": "wall_parts.b" },
+    { "from": "floors.building", "to": "slab_parts.a" },
+    { "from": "roof.building", "to": "slab_parts.b" },
+    { "from": "slab_parts.list", "to": "shell_parts.a" },
+    { "from": "wall_parts.list", "to": "shell_parts.b" },
+    { "from": "shell_parts.list", "to": "parts.a" },
+    { "from": "stairs.building", "to": "parts.b" },
+    { "from": "parts.list", "to": "house.parts" },
+    { "from": "house.building", "to": "rooms.building" }
+  ],
+  "outputs": ["house.building", "rooms.building", "house.mesh", "rooms.areas_m2", "rooms.volumes_m3", "stairs.riser_mm"]
+}

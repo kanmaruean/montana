@@ -6,7 +6,8 @@
 //! and schedule members instead of showing loose surfaces. Walls and slabs are `IfcWall` and
 //! `IfcSlab` with a material layer, and their openings `IfcOpeningElement`s that the reading
 //! program cuts out of them (`walls_slabs.rs`). What stands in an opening is an `IfcDoor` or
-//! `IfcWindow` that fills it (`fillings.rs`). The member's object axes are local z
+//! `IfcWindow` that fills it (`fillings.rs`). Stairs are `IfcStair`s made of flights and landings,
+//! and rooms `IfcSpace`s (`stairs_rooms.rs`). The member's object axes are local z
 //! along the member, local x across the section's width and local y up its depth, as IFC expects of
 //! profiles swept along a member.
 //!
@@ -15,6 +16,7 @@
 //! same bytes, and an edited one keeps the ids of the members that are still there.
 
 mod fillings;
+mod stairs_rooms;
 mod walls_slabs;
 
 use std::collections::BTreeMap;
@@ -46,10 +48,12 @@ pub fn write_ifc<W: Write>(building: &Building, project: &str, writer: &mut W) -
     let labels = [project, name].into_iter().chain(levels.iter().map(|l| l.name.as_str()));
     let members = b.members.iter().map(|m| (&m.name, &m.material));
     let parts = members.chain(b.walls.iter().map(|w| (&w.name, &w.material))).chain(b.slabs.iter().map(|s| (&s.name, &s.material)));
+    let parts = parts.chain(b.stairs.iter().map(|s| (&s.name, &s.material)));
     let parts = parts.flat_map(|(name, material)| [name.as_deref().unwrap_or(""), material.name.as_str()]);
     let holes = b.walls.iter().flat_map(|w| w.openings.iter().map(|o| &o.name));
     let holes = holes.chain(b.slabs.iter().flat_map(|s| s.openings.iter().map(|o| &o.name))).flatten();
-    for text in labels.chain(parts).chain(holes.map(String::as_str)) {
+    let rooms = b.rooms.iter().flat_map(|r| [&r.name, &r.number]).flatten();
+    for text in labels.chain(parts).chain(holes.chain(rooms).map(String::as_str)) {
         if text.chars().count() > MAX_LABEL {
             let start: String = text.chars().take(40).collect();
             return Err(CoreError::InvalidParameter(format!("names in an IFC file hold at most {MAX_LABEL} characters: '{start}...'")));
@@ -341,8 +345,12 @@ impl File {
             self.member_type(t, &format!("{kind}\u{1f}{section}\u{1f}{}\u{1f}{material}", t.material));
         }
         let filled = self.walls(b, &shared, &mut materials, &mut storeys, &on_storey.walls)?;
-        self.slabs(b, &shared, &mut materials, &mut storeys, &on_storey.slabs)?;
+        let mut slab_types = walls_slabs::PlateTypes::new();
+        self.slabs(b, &shared, &mut materials, &mut storeys, &on_storey.slabs, &mut slab_types)?;
+        self.stairs(b, &shared, &mut materials, &mut storeys, &on_storey.stairs, &mut slab_types)?;
+        self.plate_types(&slab_types);
         self.fillings(&filled, &shared, &mut materials, &mut storeys);
+        self.rooms(b, &shared, &storeys, &on_storey.rooms)?;
         for (i, level) in storeys.iter().enumerate() {
             if !level.parts.is_empty() {
                 let id = self.guid("storey members", &i.to_string());
@@ -694,6 +702,7 @@ mod tests {
             thickness_mm: 200.0,
             side: WallSide::Center,
             openings,
+            under: Vec::new(),
             material: material("Brick", MaterialKind::Brick),
             load_bearing: false,
             external: true,
