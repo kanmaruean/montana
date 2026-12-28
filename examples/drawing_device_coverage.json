@@ -1,0 +1,602 @@
+{
+  "version": "0.1",
+  "name": "drawing_device_coverage",
+  "description": "What devices cover of a made-up seminar room with an inside corner and a column, on three plans of one sheet. `device_layout` spaces ceiling loudspeakers from their mounting height and coverage angle and fits them round the corner; `device_coverage` draws the circle each covers at ear height (red: the small shadow of the column that `ignore_gaps_percent` leaves open), what two cameras see of the floor and what they don't (hatched), and the bands of 4, 6 and 8 picture heights in front of a screen 1.22 m high. Change `mounting_height`, `angle_deg` or a point of `room`, and the loudspeakers move and are counted again.",
+  "nodes": [
+    {
+      "id": "room",
+      "op": "polyline",
+      "inputs": {
+        "points": [
+          [0.0, 0.0, 0.0],
+          [12000.0, 0.0, 0.0],
+          [12000.0, 5600.0, 0.0],
+          [7200.0, 5600.0, 0.0],
+          [7200.0, 9400.0, 0.0],
+          [0.0, 9400.0, 0.0]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "column",
+      "op": "rectangle",
+      "inputs": {
+        "center": [4300.0, 4500.0, 0.0],
+        "width": 500.0,
+        "depth": 500.0
+      }
+    },
+    {
+      "id": "speakers_at",
+      "op": "device_layout",
+      "inputs": {
+        "mounting_height": 3000.0,
+        "target_height": 1200.0,
+        "angle_deg": 110.0,
+        "ignore_gaps_percent": 5.0
+      }
+    },
+    {
+      "id": "speaker_cover",
+      "op": "device_coverage",
+      "inputs": {
+        "target_height": 1200.0
+      }
+    },
+    {
+      "id": "camera_cover",
+      "op": "device_coverage",
+      "inputs": {
+        "points": [
+          [150.0, 9250.0, 2500.0],
+          [11850.0, 150.0, 2500.0]
+        ],
+        "angle_deg": 72.0,
+        "vertical_angle_deg": 44.0,
+        "shape": "rectangular",
+        "aim_at": [
+          [4600.0, 3000.0, 0.0],
+          [5600.0, 3400.0, 0.0]
+        ],
+        "max_distance": 14000.0
+      }
+    },
+    {
+      "id": "viewing",
+      "op": "device_coverage",
+      "inputs": {
+        "points": [
+          [11900.0, 2800.0, 1500.0],
+          [11900.0, 2800.0, 1500.0],
+          [11900.0, 2800.0, 1500.0]
+        ],
+        "directions": [
+          [-1.0, 0.0, 0.0]
+        ],
+        "angle_deg": 120.0,
+        "target_height": 1200.0,
+        "min_distance": [1500.0, 4880.0, 7320.0],
+        "max_distance": [4880.0, 7320.0, 9760.0]
+      }
+    },
+    {
+      "id": "speaker_model",
+      "op": "brep_cylinder",
+      "inputs": {
+        "base": [0.0, 0.0, -12.0],
+        "radius": 115.0,
+        "height": 162.0
+      }
+    },
+    {
+      "id": "speaker",
+      "op": "equipment_blocks",
+      "inputs": {
+        "name": "CEILING-SPEAKER",
+        "views": [
+          "top"
+        ],
+        "layer": "SPEAKERS",
+        "color": 5,
+        "plot_scale": 75.0
+      }
+    },
+    {
+      "id": "camera_model",
+      "op": "brep_box",
+      "inputs": {
+        "center": [0.0, -60.0, 0.0],
+        "size_x": 160.0,
+        "size_y": 260.0,
+        "size_z": 120.0
+      }
+    },
+    {
+      "id": "camera",
+      "op": "equipment_blocks",
+      "inputs": {
+        "name": "CAMERA",
+        "views": [
+          "top"
+        ],
+        "layer": "CAMERAS",
+        "color": 1,
+        "plot_scale": 75.0
+      }
+    },
+    {
+      "id": "screen_model",
+      "op": "brep_box",
+      "inputs": {
+        "center": [0.0, -50.0, 0.0],
+        "size_x": 2170.0,
+        "size_y": 80.0,
+        "size_z": 1220.0
+      }
+    },
+    {
+      "id": "screen",
+      "op": "equipment_blocks",
+      "inputs": {
+        "name": "SCREEN",
+        "views": [
+          "top"
+        ],
+        "layer": "SCREENS",
+        "color": 1,
+        "plot_scale": 75.0
+      }
+    },
+    {
+      "id": "walls",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "WALLS",
+        "color": 7,
+        "lineweight_mm": 0.5
+      }
+    },
+    {
+      "id": "column_drawn",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "WALLS",
+        "color": 7,
+        "lineweight_mm": 0.5,
+        "fill": "solid"
+      }
+    },
+    {
+      "id": "speaker_gaps",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "GAPS",
+        "color": 1,
+        "fill": "solid",
+        "holes": true,
+        "lineweight_mm": 0.13
+      }
+    },
+    {
+      "id": "speaker_circles",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "COVERAGE",
+        "color": 5,
+        "linetype": "hidden",
+        "lineweight_mm": 0.18
+      }
+    },
+    {
+      "id": "speakers_parts_1",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "speakers_parts_2",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "speakers_parts",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "speakers_plan",
+      "op": "drawing_sheet",
+      "inputs": {
+        "arrange": "overlay",
+        "plot_scale": 75.0
+      }
+    },
+    {
+      "id": "speakers_put",
+      "op": "insert_blocks",
+      "inputs": {}
+    },
+    {
+      "id": "camera_gaps",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "NOT-SEEN",
+        "color": 9,
+        "fill": "lines",
+        "fill_spacing": 150.0,
+        "holes": true,
+        "lineweight_mm": 0.13
+      }
+    },
+    {
+      "id": "camera_views",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "COVERAGE",
+        "color": 1,
+        "linetype": "hidden",
+        "lineweight_mm": 0.25
+      }
+    },
+    {
+      "id": "cameras_parts_1",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "cameras_parts_2",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "cameras_parts",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "cameras_plan",
+      "op": "drawing_sheet",
+      "inputs": {
+        "arrange": "overlay",
+        "plot_scale": 75.0
+      }
+    },
+    {
+      "id": "cameras_put",
+      "op": "insert_blocks",
+      "inputs": {
+        "points": [
+          [150.0, 9250.0, 2500.0],
+          [11850.0, 150.0, 2500.0]
+        ],
+        "angles_deg": [54.6, -62.5]
+      }
+    },
+    {
+      "id": "camera_names",
+      "op": "drawing_notes",
+      "inputs": {
+        "points": [
+          [2300.0, 8950.0, 0.0],
+          [9950.0, 450.0, 0.0]
+        ],
+        "texts": [
+          "CAM-01",
+          "CAM-02"
+        ],
+        "arrow": false,
+        "text_height_mm": 2.0
+      }
+    },
+    {
+      "id": "viewing_bands",
+      "op": "drawing_curves",
+      "inputs": {
+        "layer": "COVERAGE",
+        "color": 3,
+        "lineweight_mm": 0.25
+      }
+    },
+    {
+      "id": "viewing_parts_1",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "viewing_parts",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "viewing_plan",
+      "op": "drawing_sheet",
+      "inputs": {
+        "arrange": "overlay",
+        "plot_scale": 75.0
+      }
+    },
+    {
+      "id": "screen_put",
+      "op": "insert_blocks",
+      "inputs": {
+        "points": [
+          [12000.0, 2800.0, 1500.0]
+        ],
+        "angles_deg": -90.0
+      }
+    },
+    {
+      "id": "viewing_notes",
+      "op": "drawing_notes",
+      "inputs": {
+        "points": [
+          [8900.0, 2800.0, 0.0],
+          [5900.0, 2800.0, 0.0],
+          [3400.0, 2800.0, 0.0]
+        ],
+        "texts": [
+          "UP TO 4 x\nPICTURE HEIGHT",
+          "UP TO 6 x",
+          "UP TO 8 x"
+        ],
+        "arrow": false,
+        "text_height_mm": 2.0
+      }
+    },
+    {
+      "id": "title",
+      "op": "title_block",
+      "inputs": {
+        "title": "DEVICE COVERAGE",
+        "project": "SEMINAR ROOM (EXAMPLE)"
+      }
+    },
+    {
+      "id": "plans_1",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "plans",
+      "op": "merge_lists",
+      "inputs": {}
+    },
+    {
+      "id": "sheet",
+      "op": "drawing_sheet",
+      "inputs": {
+        "titles": [
+          "CEILING SPEAKERS, EARS AT 1.2 M",
+          "CAMERAS (HATCHED: NOT SEEN)",
+          "VIEWING DISTANCES"
+        ],
+        "plot_scale": 75.0,
+        "paper": "A2"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "from": "room.curve",
+      "to": "speakers_at.area"
+    },
+    {
+      "from": "column.curve",
+      "to": "speakers_at.obstacles"
+    },
+    {
+      "from": "speakers_at.points",
+      "to": "speaker_cover.points"
+    },
+    {
+      "from": "speakers_at.angle_deg",
+      "to": "speaker_cover.angle_deg"
+    },
+    {
+      "from": "room.curve",
+      "to": "speaker_cover.area"
+    },
+    {
+      "from": "column.curve",
+      "to": "speaker_cover.obstacles"
+    },
+    {
+      "from": "room.curve",
+      "to": "camera_cover.area"
+    },
+    {
+      "from": "column.curve",
+      "to": "camera_cover.obstacles"
+    },
+    {
+      "from": "room.curve",
+      "to": "viewing.area"
+    },
+    {
+      "from": "column.curve",
+      "to": "viewing.obstacles"
+    },
+    {
+      "from": "speaker_model.brep",
+      "to": "speaker.geometry"
+    },
+    {
+      "from": "camera_model.brep",
+      "to": "camera.geometry"
+    },
+    {
+      "from": "screen_model.brep",
+      "to": "screen.geometry"
+    },
+    {
+      "from": "room.curve",
+      "to": "walls.curves"
+    },
+    {
+      "from": "column.curve",
+      "to": "column_drawn.curves"
+    },
+    {
+      "from": "speaker_cover.gaps",
+      "to": "speaker_gaps.curves"
+    },
+    {
+      "from": "speaker_cover.outlines",
+      "to": "speaker_circles.curves"
+    },
+    {
+      "from": "speaker_gaps.drawing",
+      "to": "speakers_parts_1.a"
+    },
+    {
+      "from": "speaker_circles.drawing",
+      "to": "speakers_parts_1.b"
+    },
+    {
+      "from": "speakers_parts_1.list",
+      "to": "speakers_parts_2.a"
+    },
+    {
+      "from": "walls.drawing",
+      "to": "speakers_parts_2.b"
+    },
+    {
+      "from": "speakers_parts_2.list",
+      "to": "speakers_parts.a"
+    },
+    {
+      "from": "column_drawn.drawing",
+      "to": "speakers_parts.b"
+    },
+    {
+      "from": "speakers_parts.list",
+      "to": "speakers_plan.drawings"
+    },
+    {
+      "from": "speaker.top",
+      "to": "speakers_put.block"
+    },
+    {
+      "from": "speakers_at.points",
+      "to": "speakers_put.points"
+    },
+    {
+      "from": "speakers_plan.drawing",
+      "to": "speakers_put.drawing"
+    },
+    {
+      "from": "camera_cover.gaps",
+      "to": "camera_gaps.curves"
+    },
+    {
+      "from": "camera_cover.outlines",
+      "to": "camera_views.curves"
+    },
+    {
+      "from": "camera_gaps.drawing",
+      "to": "cameras_parts_1.a"
+    },
+    {
+      "from": "camera_views.drawing",
+      "to": "cameras_parts_1.b"
+    },
+    {
+      "from": "cameras_parts_1.list",
+      "to": "cameras_parts_2.a"
+    },
+    {
+      "from": "walls.drawing",
+      "to": "cameras_parts_2.b"
+    },
+    {
+      "from": "cameras_parts_2.list",
+      "to": "cameras_parts.a"
+    },
+    {
+      "from": "column_drawn.drawing",
+      "to": "cameras_parts.b"
+    },
+    {
+      "from": "cameras_parts.list",
+      "to": "cameras_plan.drawings"
+    },
+    {
+      "from": "camera.top",
+      "to": "cameras_put.block"
+    },
+    {
+      "from": "cameras_plan.drawing",
+      "to": "cameras_put.drawing"
+    },
+    {
+      "from": "cameras_put.drawing",
+      "to": "camera_names.drawing"
+    },
+    {
+      "from": "viewing.outlines",
+      "to": "viewing_bands.curves"
+    },
+    {
+      "from": "viewing_bands.drawing",
+      "to": "viewing_parts_1.a"
+    },
+    {
+      "from": "walls.drawing",
+      "to": "viewing_parts_1.b"
+    },
+    {
+      "from": "viewing_parts_1.list",
+      "to": "viewing_parts.a"
+    },
+    {
+      "from": "column_drawn.drawing",
+      "to": "viewing_parts.b"
+    },
+    {
+      "from": "viewing_parts.list",
+      "to": "viewing_plan.drawings"
+    },
+    {
+      "from": "screen.top",
+      "to": "screen_put.block"
+    },
+    {
+      "from": "viewing_plan.drawing",
+      "to": "screen_put.drawing"
+    },
+    {
+      "from": "screen_put.drawing",
+      "to": "viewing_notes.drawing"
+    },
+    {
+      "from": "speakers_put.drawing",
+      "to": "plans_1.a"
+    },
+    {
+      "from": "camera_names.drawing",
+      "to": "plans_1.b"
+    },
+    {
+      "from": "plans_1.list",
+      "to": "plans.a"
+    },
+    {
+      "from": "viewing_notes.drawing",
+      "to": "plans.b"
+    },
+    {
+      "from": "plans.list",
+      "to": "sheet.drawings"
+    },
+    {
+      "from": "title.title_block",
+      "to": "sheet.title_block"
+    }
+  ],
+  "outputs": [
+    "sheet.drawing",
+    "speakers_at.count",
+    "speaker_cover.covered_percent",
+    "camera_cover.covered_percent"
+  ]
+}

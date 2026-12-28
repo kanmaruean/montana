@@ -118,14 +118,22 @@ impl Drawing {
     }
 
     /// Fill what each closed path goes round, on the path's layer and under all lines. Paths that
-    /// overlap are each filled whole.
-    pub fn fill_paths(&mut self, fill: impl Fn(Vec<Path>) -> Fill) {
-        let filled = |e: &Entity| match &e.shape {
-            Shape::Path(p) if p.closed => Some(Entity { shape: Shape::Fill(fill(vec![p.clone()])), ..e.clone() }),
-            _ => None,
-        };
-        let fills: Vec<Entity> = self.entities.iter().filter_map(filled).collect();
-        self.entities.splice(0..0, fills);
+    /// overlap are each filled whole; with `holes`, all paths of a layer make one region, in which
+    /// a path inside another is a hole.
+    pub fn fill_paths(&mut self, holes: bool, fill: impl Fn(Vec<Path>) -> Fill) {
+        let mut regions: Vec<(Entity, Vec<Path>)> = Vec::new();
+        for e in &self.entities {
+            let Shape::Path(p) = &e.shape else { continue };
+            if !p.closed {
+                continue;
+            }
+            match regions.iter_mut().find(|r| holes && r.0.layer == e.layer) {
+                Some(region) => region.1.push(p.clone()),
+                None => regions.push((e.clone(), vec![p.clone()])),
+            }
+        }
+        let fills = regions.into_iter().map(|(e, paths)| Entity { shape: Shape::Fill(fill(paths)), ..e });
+        self.entities.splice(0..0, fills.collect::<Vec<_>>());
     }
 }
 

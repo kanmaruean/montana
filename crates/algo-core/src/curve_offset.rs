@@ -46,7 +46,7 @@ fn bad(msg: impl Into<String>) -> CoreError {
     CoreError::InvalidParameter(msg.into())
 }
 
-fn cross(a: DVec2, b: DVec2) -> f64 {
+pub(crate) fn cross(a: DVec2, b: DVec2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
@@ -88,7 +88,7 @@ fn curve_normal(points: &[DVec3], size: f64) -> Result<DVec3> {
 
 /// Edges sorted into horizontal bands, to find crossings and count windings without looking at
 /// every edge.
-struct Bands<'a> {
+pub(crate) struct Bands<'a> {
     edges: &'a [(DVec2, DVec2)],
     rows: Vec<Vec<u32>>,
     low: f64,
@@ -96,7 +96,8 @@ struct Bands<'a> {
 }
 
 impl<'a> Bands<'a> {
-    fn new(edges: &'a [(DVec2, DVec2)]) -> Self {
+    /// Bands in which edges up to `tol` apart meet, also where a band ends between them.
+    pub(crate) fn new(edges: &'a [(DVec2, DVec2)], tol: f64) -> Self {
         let (low, high) = edges
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a.y.min(b.y)), hi.max(a.y.max(b.y))));
@@ -104,7 +105,7 @@ impl<'a> Bands<'a> {
         let step = ((high - low) / count).max(f64::MIN_POSITIVE);
         let mut out = Self { edges, rows: vec![Vec::new(); count as usize], low, step };
         for (i, (a, b)) in edges.iter().enumerate() {
-            for r in out.row(a.y.min(b.y))..=out.row(a.y.max(b.y)) {
+            for r in out.row(a.y.min(b.y) - 2.0 * tol)..=out.row(a.y.max(b.y) + 2.0 * tol) {
                 out.rows[r].push(i as u32);
             }
         }
@@ -116,7 +117,7 @@ impl<'a> Bands<'a> {
     }
 
     /// Calls `found(i, j)` once for each pair of edges whose boxes come within `tol`.
-    fn pairs(&self, tol: f64, mut found: impl FnMut(usize, usize)) {
+    pub(crate) fn pairs(&self, tol: f64, mut found: impl FnMut(usize, usize)) {
         let span = |i: u32| {
             let (a, b) = self.edges[i as usize];
             (a.min(b) - DVec2::splat(tol), a.max(b) + DVec2::splat(tol))
@@ -140,7 +141,7 @@ impl<'a> Bands<'a> {
     }
 
     /// How many times the edges run around `p`, counter-clockwise positive.
-    fn winding(&self, p: DVec2) -> i32 {
+    pub(crate) fn winding(&self, p: DVec2) -> i32 {
         if p.y < self.low || p.y > self.low + self.step * self.rows.len() as f64 {
             return 0;
         }
@@ -162,14 +163,18 @@ impl<'a> Bands<'a> {
 }
 
 /// Points merged when closer than `tol`, numbered in the order they are met.
-struct Nodes {
+pub(crate) struct Nodes {
     tol: f64,
     cells: HashMap<(i64, i64), Vec<usize>>,
-    points: Vec<DVec2>,
+    pub(crate) points: Vec<DVec2>,
 }
 
 impl Nodes {
-    fn id(&mut self, p: DVec2) -> usize {
+    pub(crate) fn within(tol: f64) -> Self {
+        Self { tol, cells: HashMap::new(), points: Vec::new() }
+    }
+
+    pub(crate) fn id(&mut self, p: DVec2) -> usize {
         let cell = |x: f64| (x / self.tol).floor() as i64;
         let (cx, cy) = (cell(p.x), cell(p.y));
         for dx in -1..=1 {
@@ -189,7 +194,7 @@ impl Nodes {
 
 /// Where edges `(a, b)` and `(c, d)` meet, as shares along each: the crossing, or the ends of the
 /// stretch they share.
-fn meetings((a, b): (DVec2, DVec2), (c, d): (DVec2, DVec2), tol: f64) -> Vec<(f64, f64)> {
+pub(crate) fn meetings((a, b): (DVec2, DVec2), (c, d): (DVec2, DVec2), tol: f64) -> Vec<(f64, f64)> {
     let (u, v) = (b - a, d - c);
     let (lu, lv) = (u.length(), v.length());
     let den = cross(u, v);
@@ -307,11 +312,11 @@ fn raw_loop(pts: &[DVec2], closed: bool, d: f64, corners: Corners) -> Vec<(DVec2
 }
 
 /// One curve of the result: node numbers, and whether it closes.
-type Chain = (Vec<usize>, bool);
+pub(crate) type Chain = (Vec<usize>, bool);
 
 /// Joins directed edges end to start. Where several leave a node, the leftmost turn is taken, so
 /// shapes that only touch at a point come out apart.
-fn chain(edges: &[(usize, usize)], nodes: &[DVec2]) -> Vec<Chain> {
+pub(crate) fn chain(edges: &[(usize, usize)], nodes: &[DVec2]) -> Vec<Chain> {
     let mut leaving: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut entered = BTreeSet::new();
     for (e, &(a, b)) in edges.iter().enumerate() {
@@ -353,7 +358,7 @@ fn chain(edges: &[(usize, usize)], nodes: &[DVec2]) -> Vec<Chain> {
     out
 }
 
-fn area(points: &[DVec2]) -> f64 {
+pub(crate) fn area(points: &[DVec2]) -> f64 {
     let o = points[0];
     (0..points.len()).map(|i| cross(points[i] - o, points[(i + 1) % points.len()] - o)).sum::<f64>() * 0.5
 }
@@ -422,7 +427,7 @@ pub fn offset_curve(curve: &Polyline, distance: f64, plane: Option<&Plane>, corn
             kinds.push(raw[i].1);
         }
     }
-    let bands = Bands::new(&edges);
+    let bands = Bands::new(&edges, tol);
     let mut cuts: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; edges.len()];
     bands.pairs(tol, |i, j| {
         for (s, t) in meetings(edges[i], edges[j], tol) {
@@ -431,7 +436,7 @@ pub fn offset_curve(curve: &Polyline, distance: f64, plane: Option<&Plane>, corn
         }
     });
 
-    let mut nodes = Nodes { tol: 4.0 * tol, cells: HashMap::new(), points: Vec::new() };
+    let mut nodes = Nodes::within(4.0 * tol);
     // The corners first, so a crossing beside one takes its exact place.
     let corner_nodes: BTreeSet<usize> = edges.iter().map(|e| nodes.id(e.0)).collect();
     let mut kept: Vec<(usize, usize)> = Vec::new();
@@ -521,9 +526,17 @@ pub fn offset_curve(curve: &Polyline, distance: f64, plane: Option<&Plane>, corn
 
 /// A closed curve has to have an inside.
 fn check_simple(pts: &[DVec2], tol: f64) -> Result<()> {
+    match self_crossing(pts, tol) {
+        Some((i, j)) => Err(bad(format!("the closed curve crosses itself (sides {i} and {j}), so it has no clear inside to offset from"))),
+        None => Ok(()),
+    }
+}
+
+/// Two sides of a closed outline that cross each other, if there are any.
+pub(crate) fn self_crossing(pts: &[DVec2], tol: f64) -> Option<(usize, usize)> {
     let edges: Vec<(DVec2, DVec2)> = (0..pts.len()).map(|i| (pts[i], pts[(i + 1) % pts.len()])).collect();
     let mut crossing = None;
-    Bands::new(&edges).pairs(tol, |i, j| {
+    Bands::new(&edges, tol).pairs(tol, |i, j| {
         let ((a, b), (c, d)) = (edges[i], edges[j]);
         let side = |p: DVec2, q: DVec2, r: DVec2| {
             let s = cross(q - p, r - p) / p.distance(q);
@@ -533,10 +546,7 @@ fn check_simple(pts: &[DVec2], tol: f64) -> Result<()> {
             crossing = Some((i.min(j), i.max(j)));
         }
     });
-    match crossing {
-        Some((i, j)) => Err(bad(format!("the closed curve crosses itself (sides {i} and {j}), so it has no clear inside to offset from"))),
-        None => Ok(()),
-    }
+    crossing
 }
 
 /// The parts of the edge `a`..`b` that are at least `r` from every segment of the curve.
@@ -571,7 +581,7 @@ fn clear_of(pts: &[DVec2], closed: bool, (a, b): (DVec2, DVec2), r: f64) -> Vec<
 
 /// Drops edges that lead nowhere or come from nowhere, again and again until none is left: a
 /// closed offset has only loops. Gives back the length dropped.
-fn drop_loose_ends(edges: &mut Vec<(usize, usize)>, nodes: &[DVec2]) -> f64 {
+pub(crate) fn drop_loose_ends(edges: &mut Vec<(usize, usize)>, nodes: &[DVec2]) -> f64 {
     let mut dropped = 0.0;
     loop {
         let (starts, ends): (BTreeSet<usize>, BTreeSet<usize>) = edges.iter().copied().unzip();
@@ -590,7 +600,7 @@ fn drop_loose_ends(edges: &mut Vec<(usize, usize)>, nodes: &[DVec2]) -> f64 {
 }
 
 /// The points of a chain, less those left on a straight side by a crossing that was cut away.
-fn without_flat_cuts(line: &[usize], closed: bool, nodes: &[DVec2], corners: &BTreeSet<usize>, tol: f64) -> Vec<DVec2> {
+pub(crate) fn without_flat_cuts(line: &[usize], closed: bool, nodes: &[DVec2], corners: &BTreeSet<usize>, tol: f64) -> Vec<DVec2> {
     let n = line.len();
     (0..n)
         .filter(|&i| {
