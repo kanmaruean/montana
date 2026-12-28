@@ -1404,6 +1404,14 @@ pub(crate) fn create_loops_stores(
                 } else {
                     (face_index1, face_index0, status0)
                 };
+                let (src_shell, dst_surface) = if along[0] {
+                    (geom_shell0, &surface1)
+                } else {
+                    (geom_shell1, &surface0)
+                };
+                if parts_nothing(src_shell, dst_surface, leader) == Some(true) {
+                    continue;
+                }
                 let src_geom = if along[0] {
                     &geom_loops_store0
                 } else {
@@ -1765,6 +1773,64 @@ fn polyline_distance(poly: &PolylineCurve<Point3>, p: Point3) -> f64 {
             (a + ab * t).distance(p)
         })
         .fold(f64::INFINITY, f64::min)
+}
+
+/// Whether the edge of `shell` that `leader` runs along lies on `surface` with the solid on neither
+/// or on both sides of it there, as the rim of a cone does on the wall of a rod it stands in.
+/// Such an edge only touches the surface and divides nothing. `None` where that can't be told.
+fn parts_nothing(
+    shell: &Shell<Point3, Curve, Surface>,
+    surface: &Surface,
+    leader: &PolylineCurve<Point3>,
+) -> Option<bool> {
+    let middle = leader.len() / 2;
+    let at = leader[middle];
+    let length: f64 = leader.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let step = length * 1e-3;
+    // The point of a surface nearest to `p`, and the normal there.
+    let on = |surface: &Surface, p: Point3| {
+        let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+        Some((surface.subs(u, v), surface.normal(u, v)))
+    };
+    // The two faces at the edge: their surfaces, the way out of the solid, and which way the face
+    // lies from the edge.
+    let mut sides = Vec::new();
+    for face in shell.face_iter() {
+        for edge in face.absolute_boundaries().iter().flat_map(|wire| wire.edge_iter()) {
+            let curve = edge.oriented_curve();
+            let (t0, t1) = curve.range_tuple();
+            let Some(t) = curve.search_nearest_parameter(at, None, 100) else {
+                continue;
+            };
+            let t = t.clamp(t0, t1);
+            if curve.subs(t).distance(at) <= TOLERANCE * 10.0 {
+                let surface = face.surface();
+                let (_, normal) = on(&surface, at)?;
+                let out = if face.orientation() { 1.0 } else { -1.0 };
+                sides.push((surface, out, normal.cross(curve.der(t)).normalize()));
+            }
+        }
+    }
+    let [first, second] = &sides[..] else {
+        return None;
+    };
+    // How far `p` is outside of a face's surface.
+    let off = |(surface, out, _): &(Surface, f64, Vector3), p: Point3| {
+        let (foot, normal) = on(surface, p)?;
+        let off = (p - foot).dot(normal) * out;
+        (off.abs() > step * 1e-7).then_some(off)
+    };
+    let (beside, _) = on(&second.0, at + second.2 * step)?;
+    let ridge = off(first, beside).is_none_or(|off| off < 0.0);
+    let inside = |p: Point3| {
+        let (p, _) = on(surface, p)?;
+        let (a, b) = (off(first, p)? < 0.0, off(second, p)? < 0.0);
+        Some(if ridge { a && b } else { a || b })
+    };
+    let (_, normal) = on(surface, at)?;
+    let along = leader[middle + 1.min(leader.len() - 1 - middle)] - leader[middle - 1.min(middle)];
+    let across = normal.cross(along).normalize() * step;
+    Some(inside(at + across)? == inside(at - across)?)
 }
 
 /// The run of edges in `loops` from `from` to `to` that follows `leader`, as (wire, edge,

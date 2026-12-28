@@ -1596,6 +1596,29 @@ mod tests {
         }
     }
 
+    /// A cone standing in a rod, its rim on the wall of the rod: the wall is outside of the cone
+    /// on both sides of the rim, and nothing is cut there.
+    #[test]
+    fn a_rim_that_only_touches_a_wall_does_not_cut_it() {
+        let rod = Brep::cylinder(DVec3::new(0.0, 0.0, -2.0), 0.75, 2.0).unwrap();
+        let cone = turned(&[(0.0, -0.25), (0.75, -0.25), (0.375, 0.25), (0.0, 0.25)], 1.0);
+        let slice = |bottom: f64, top: f64| {
+            std::f64::consts::PI * 0.25 / 3.0 * (bottom * bottom + bottom * top + top * top)
+        };
+        let whole = 1.125 * std::f64::consts::PI;
+        let (within, above) = (slice(0.75, 0.5625), slice(0.5625, 0.375));
+        // Cut out of the rod, the cone would leave no wall at its rim, which no solid can have.
+        for (case, solid, exact) in [
+            ("union", rod.union(&cone, 0.01), whole + above),
+            ("shared", rod.intersection(&cone, 0.01), within),
+        ] {
+            let solid = solid.unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert!(solid.to_mesh_auto().unwrap().stats().is_watertight, "{case}");
+            let volume = crate::finish::measure(&solid, None).unwrap().volume;
+            assert!((volume - exact).abs() < 1e-7, "{case}: {volume} for {exact}");
+        }
+    }
+
     #[test]
     fn booleans_of_twisted_lofts_work() {
         let section = |r: f64, z: f64, turn: f64| {
