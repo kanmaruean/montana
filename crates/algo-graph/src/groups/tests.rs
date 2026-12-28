@@ -23,6 +23,7 @@ fn run_both(d: &GraphDoc, cache: &mut EvalCache) -> EvalOutput {
     let cached = evaluate_cached(d, &reg, cache).unwrap();
     assert!(fresh.outputs == cached.outputs, "cached outputs differ");
     assert!(fresh.values == cached.values, "cached node values differ");
+    assert_eq!(fresh.moved, cached.moved, "cached notes differ");
     fresh
 }
 
@@ -484,4 +485,57 @@ fn cached_runs_match_fresh_ones_through_random_edits() {
             }
         }
     }
+}
+
+/// A plate that a rod and a box beside each other run into has to be moved to be joined to them.
+/// The report says so even where only a number comes out, from the cache and out of a group.
+#[test]
+fn a_boolean_that_moved_a_solid_is_noted() {
+    let plain = json!({
+        "nodes": [
+            { "id": "rod", "op": "brep_cylinder", "inputs": { "base": [0, 0, -1], "radius": 0.5, "height": 2 } },
+            { "id": "turn", "op": "rotate_brep", "inputs": { "axis": [1, 0, 0], "angle_deg": 90 } },
+            { "id": "move", "op": "move_brep", "inputs": { "vector": [1, 0.5, -1] } },
+            { "id": "box", "op": "brep_box", "inputs": { "center": [1, 1, 0.5], "size_x": 1, "size_y": 1, "size_z": 2 } },
+            { "id": "beside", "op": "brep_union" },
+            { "id": "plate", "op": "brep_box", "inputs": { "center": [-0.5, 0, 0], "size_x": 3, "size_y": 1.5, "size_z": 1.5 } },
+            { "id": "join", "op": "brep_union" },
+            { "id": "bigger", "op": "scale_brep", "inputs": { "factor": [2, 2, 2] } },
+            { "id": "size", "op": "brep_measure" }
+        ],
+        "wires": [
+            { "from": "rod.brep", "to": "turn.brep" },
+            { "from": "turn.brep", "to": "move.brep" },
+            { "from": "move.brep", "to": "beside.a" },
+            { "from": "box.brep", "to": "beside.b" },
+            { "from": "beside.brep", "to": "join.a" },
+            { "from": "plate.brep", "to": "join.b" },
+            { "from": "join.brep", "to": "bigger.brep" },
+            { "from": "bigger.brep", "to": "size.brep" }
+        ],
+        "outputs": ["size.volume"]
+    });
+    let mut cache = EvalCache::new();
+    let d = doc(plain.clone());
+    run_both(&d, &mut cache);
+    let again = run_both(&d, &mut cache);
+    assert_eq!(again.moved.keys().collect::<Vec<_>>(), ["join"]);
+    let notes = again.inspection_report(&d).notes;
+    assert!(notes.len() == 1 && notes[0].starts_with("'join' is not exact") && notes[0].contains("2.0e-4"), "{notes:?}");
+
+    let mut inside = plain;
+    inside["outputs"] = json!([{ "name": "volume", "from": "size.volume" }]);
+    let d = doc(json!({
+        "groups": { "part": inside },
+        "nodes": [{ "id": "one", "op": "group:part" }],
+        "outputs": ["one.volume"]
+    }));
+    let mut cache = EvalCache::new();
+    run_both(&d, &mut cache);
+    assert_eq!(run_both(&d, &mut cache).moved.keys().collect::<Vec<_>>(), ["one/join"]);
+
+    // Nothing to note about solids that are exact.
+    let out = run_both(&scale_doc(), &mut EvalCache::new());
+    let report = serde_json::to_value(out.inspection_report(&scale_doc())).unwrap();
+    assert!(report.get("notes").is_none());
 }

@@ -256,7 +256,7 @@ pub(crate) fn blend(brep: &Brep, edges: &[usize], kind: Blend) -> Result<Brep> {
     }
     let out = blend_model(&model, &picked, kind)?;
     let solid = out.build()?;
-    let result = Brep::placed(solid, brep.origin(), kind.name())?;
+    let result = Brep::placed(solid, brep.origin(), kind.name())?.with_moved_by(brep.moved_by());
     // The result must mesh into a closed surface: anything else would be a broken solid.
     let mesh = result.to_mesh_auto()?;
     let st = mesh.stats();

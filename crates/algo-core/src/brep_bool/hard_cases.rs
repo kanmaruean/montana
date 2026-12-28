@@ -182,3 +182,42 @@ fn touching_faces_and_narrow_strips() {
         1e-6,
     );
 }
+
+/// A rod and a box that touch along a line on the side of a plate: the plate has to be moved for
+/// that, and whatever is made of the result says how far it is off.
+#[test]
+fn a_result_with_a_solid_moved_says_so() {
+    let block =
+        |center: [f64; 3], size: [f64; 3]| Brep::box_centered(center.into(), size.into()).unwrap();
+    let rod = placed(
+        turned((0.5, 0.5), (-1.0, 1.0)),
+        [1.0, 0.0, 0.0],
+        90.0,
+        [1.0, 0.5, -1.0],
+    );
+    let beside = rod
+        .union(&block([1.0, 1.0, 0.5], [1.0, 1.0, 2.0]), TOLERANCE)
+        .unwrap();
+    assert_eq!(beside.moved_by(), 0.0);
+    let plate = block([-0.5, 0.0, 0.0], [3.0, 1.5, 1.5]);
+    let both = beside.union(&plate, TOLERANCE).unwrap();
+    let moved_by = both.moved_by();
+    assert!(moved_by > 0.0 && moved_by <= 0.1 * TOLERANCE, "{moved_by}");
+    assert_eq!(both.stats().moved_by, moved_by);
+
+    let far = both.translate(DVec3::new(5e4, 0.0, 0.0)).unwrap();
+    assert_eq!(far.moved_by(), moved_by);
+    let bigger = both
+        .scale_about(DVec3::ONE, DVec3::new(2.0, 10.0, 1.0))
+        .unwrap();
+    assert!((bigger.moved_by() - 10.0 * moved_by).abs() < 1e-12);
+    let hole = turned((0.1, 0.1), (-2.0, 2.0))
+        .translate(DVec3::X * -1.0)
+        .unwrap();
+    let drilled = both.difference(&hole, TOLERANCE).unwrap();
+    assert_eq!(drilled.moved_by(), moved_by);
+    let apart = block([9.0, 0.0, 0.0], [1.0; 3]);
+    let all = Brep::union_all(&[&apart, &both, &hole], TOLERANCE).unwrap();
+    let off: Vec<f64> = all.iter().map(Brep::moved_by).collect();
+    assert_eq!(off, [0.0, moved_by]);
+}

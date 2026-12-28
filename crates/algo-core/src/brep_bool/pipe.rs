@@ -15,7 +15,7 @@ use crate::brep::{
 use crate::error::{CoreError, Result};
 use crate::geometry::Polyline;
 
-use super::{BBox3, BoolOp, boolean};
+use super::{BBox3, BoolOp, Found, boolean};
 
 #[derive(Clone, Debug)]
 struct PipeNode {
@@ -1235,7 +1235,7 @@ fn candidate_sphere_orientations(
     scored.into_iter().map(|(_, _, ex, ez)| (ex, ez)).collect()
 }
 
-fn union_cluster_items(items: &[(bool, Solid)], tol: f64) -> Result<Solid> {
+fn union_cluster_items(items: &[(bool, Solid)], tol: f64) -> Result<Found> {
     let m = items.len();
     if m == 0 {
         return Err(CoreError::InvalidParameter(
@@ -1243,7 +1243,7 @@ fn union_cluster_items(items: &[(bool, Solid)], tol: f64) -> Result<Solid> {
         ));
     }
     if m == 1 {
-        return Ok(items[0].1.clone());
+        return Ok(Found::exact(items[0].1.clone()));
     }
 
     let mut boxes = Vec::with_capacity(m);
@@ -1268,7 +1268,7 @@ fn union_cluster_items(items: &[(bool, Solid)], tol: f64) -> Result<Solid> {
 
     let mut merged = vec![false; m];
     merged[seed] = true;
-    let mut acc = items[seed].1.clone();
+    let mut acc = Found::exact(items[seed].1.clone());
     let mut acc_box = boxes[seed];
     let mut merged_count = 1usize;
 
@@ -1287,17 +1287,23 @@ fn union_cluster_items(items: &[(bool, Solid)], tol: f64) -> Result<Solid> {
             .or_else(|| (0..m).find(|&v| !merged[v]))
             .ok_or_else(|| CoreError::InvalidParameter("brep_pipe cluster merge stalled".into()))?;
 
-        let mut merged_ok = boolean(&acc, &items[next_idx].1, BoolOp::Union, tol);
+        let mut merged_ok = boolean(&acc.solid, &items[next_idx].1, BoolOp::Union, tol);
         if merged_ok.is_err() {
             for mult in [0.5, 2.0, 0.25] {
                 let alt_tol = (tol * mult).max(1e-5);
-                if let Ok(next_acc) = boolean(&acc, &items[next_idx].1, BoolOp::Union, alt_tol) {
+                if let Ok(next_acc) =
+                    boolean(&acc.solid, &items[next_idx].1, BoolOp::Union, alt_tol)
+                {
                     merged_ok = Ok(next_acc);
                     break;
                 }
             }
         }
-        acc = merged_ok?;
+        let next = merged_ok?;
+        acc = Found {
+            moved_by: acc.moved_by + next.moved_by,
+            ..next
+        };
         acc_box = acc_box.merge(&boxes[next_idx]);
         merged[next_idx] = true;
         merged_count += 1;
@@ -1319,7 +1325,7 @@ fn solve_cluster(
     ctx: &ComponentContext<'_>,
     cluster_nodes: &[usize],
     cluster_node_set: &HashSet<usize>,
-) -> Result<Solid> {
+) -> Result<Found> {
     let nodes = ctx.nodes;
     let edges = ctx.edges;
     let roles = ctx.roles;
@@ -1358,7 +1364,8 @@ fn solve_cluster(
         let (ei, u, _) = stubs[0];
         let e = edges[ei];
         let dir_out = edge_dir_from(&e, u);
-        return build_tip_dome(nodes[u].pos, dir_out, e.frame_x, radius, node_radius);
+        return build_tip_dome(nodes[u].pos, dir_out, e.frame_x, radius, node_radius)
+            .map(Found::exact);
     }
 
     let (lo, hi) = cluster_nodes.iter().fold(
@@ -1439,10 +1446,13 @@ fn solve_cluster(
         items.extend(base_cyls.iter().cloned());
 
         match union_cluster_items(&items, eff_tol) {
-            Ok(solid) => {
+            Ok(found) => {
                 let xform = Matrix4::from_translation(to_vec3(cluster_center))
                     * Matrix4::from_scale(1.0 / scale);
-                return Ok(builder::transformed(&solid, xform));
+                return Ok(Found {
+                    solid: builder::transformed(&found.solid, xform),
+                    moved_by: found.moved_by / scale,
+                });
             }
             Err(e) => {
                 last_err = Some(e);
@@ -1765,10 +1775,12 @@ pub(crate) fn pipe_network_merged(
         };
 
         let mut cluster_solids = Vec::with_capacity(clusters.len());
+        let mut moved_by = 0.0_f64;
         for cluster_nodes in &clusters {
             let cluster_set: HashSet<usize> = cluster_nodes.iter().copied().collect();
-            let solid = solve_cluster(&ctx, cluster_nodes, &cluster_set)?;
-            cluster_solids.push(solid);
+            let found = solve_cluster(&ctx, cluster_nodes, &cluster_set)?;
+            moved_by = moved_by.max(found.moved_by);
+            cluster_solids.push(found.solid);
         }
 
         let solid = stitch_component(
@@ -1779,7 +1791,7 @@ pub(crate) fn pipe_network_merged(
             cluster_solids,
             radius,
         )?;
-        out.push(Brep::placed(solid, frame, "brep_pipe")?);
+        out.push(Brep::placed(solid, frame, "brep_pipe")?.with_moved_by(moved_by));
     }
 
     Ok(out)

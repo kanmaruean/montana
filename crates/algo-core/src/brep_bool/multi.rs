@@ -9,7 +9,16 @@ use crate::brep::{
 };
 use crate::error::{CoreError, Result};
 
-use super::{BBox3, BoolOp, boolean};
+use super::{BBox3, BoolOp, Found, boolean};
+
+/// `a` and `b` in one, off by as much as the one that is off more and by what this union adds.
+fn joined(a: &Found, b: &Found, tol: f64) -> Result<Found> {
+    let found = boolean(&a.solid, &b.solid, BoolOp::Union, tol)?;
+    Ok(Found {
+        moved_by: a.moved_by.max(b.moved_by) + found.moved_by,
+        ..found
+    })
+}
 
 struct ClusterUnionFind {
     parent: Vec<usize>,
@@ -83,13 +92,13 @@ fn is_compact_hub(solid: &Solid, bbox: &BBox3) -> bool {
     min_e > 0.0 && max_e / min_e <= 2.0
 }
 
-fn union_balanced_tree(mut layer: Vec<Solid>, tol: f64) -> Result<Solid> {
+fn union_balanced_tree(mut layer: Vec<Found>, tol: f64) -> Result<Found> {
     while layer.len() > 1 {
         let mut next = Vec::with_capacity(layer.len().div_ceil(2));
         let mut iter = layer.into_iter();
         while let Some(a) = iter.next() {
             if let Some(b) = iter.next() {
-                next.push(boolean(&a, &b, BoolOp::Union, tol)?);
+                next.push(joined(&a, &b, tol)?);
             } else {
                 next.push(a);
             }
@@ -106,9 +115,9 @@ fn union_hub_first(
     breps: &[&Brep],
     local_boxes: &[BBox3],
     members: &[usize],
-    solids: Vec<Solid>,
+    solids: Vec<Found>,
     tol: f64,
-) -> Result<Solid> {
+) -> Result<Found> {
     let m = members.len();
     let is_hub: Vec<bool> = members
         .iter()
@@ -142,7 +151,7 @@ fn union_hub_first(
             CoreError::InvalidParameter("brep_union_all produced empty cluster".into())
         })?;
 
-    let mut slots: Vec<Option<Solid>> = solids.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<Found>> = solids.into_iter().map(Some).collect();
     let mut merged = vec![false; m];
     merged[seed] = true;
     let mut acc = slots[seed].take().ok_or_else(|| {
@@ -166,7 +175,7 @@ fn union_hub_first(
         let rhs = slots[next_idx].take().ok_or_else(|| {
             CoreError::InvalidParameter("brep_union_all missing cluster member solid".into())
         })?;
-        acc = boolean(&acc, &rhs, BoolOp::Union, tol)?;
+        acc = joined(&acc, &rhs, tol)?;
         merged[next_idx] = true;
         merged_count += 1;
     }
@@ -249,7 +258,7 @@ pub(crate) fn union_all(breps: &[&Brep], tol: f64) -> Result<Vec<Brep>> {
         );
         let frame = cluster_frame(anchor, rel_lo, rel_hi);
 
-        let mut solids: Vec<Solid> = Vec::with_capacity(members.len());
+        let mut solids: Vec<Found> = Vec::with_capacity(members.len());
         for &idx in &members {
             let b = breps[idx];
             let shift = if frame == DVec3::ZERO {
@@ -275,18 +284,19 @@ pub(crate) fn union_all(breps: &[&Brep], tol: f64) -> Result<Vec<Brep>> {
                 return Err(too_far("brep_union_all cluster coordinate", world_max));
             }
 
-            if shift == DVec3::ZERO {
-                solids.push(b.solid().clone());
+            let solid = if shift == DVec3::ZERO {
+                b.solid().clone()
             } else {
-                solids.push(builder::transformed(
-                    b.solid(),
-                    Matrix4::from_translation(to_vec3(shift)),
-                ));
-            }
+                builder::transformed(b.solid(), Matrix4::from_translation(to_vec3(shift)))
+            };
+            solids.push(Found {
+                solid,
+                moved_by: b.moved_by(),
+            });
         }
 
-        let solid = union_hub_first(breps, &local_boxes, &members, solids, tol)?;
-        out.push(Brep::placed(solid, frame, "brep union_all")?);
+        let found = union_hub_first(breps, &local_boxes, &members, solids, tol)?;
+        out.push(Brep::placed(found.solid, frame, "brep union_all")?.with_moved_by(found.moved_by));
     }
 
     Ok(out)
