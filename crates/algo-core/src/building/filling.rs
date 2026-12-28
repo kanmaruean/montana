@@ -147,6 +147,7 @@ impl FillingPart {
             end: [self.x[1]; 2],
             height: top - foot,
             holes: self.holes.iter().map(|&[x, z]| [x, z.map(|z| z - foot)]).collect(),
+            top: None,
         };
         let (mut vertices, faces) = board.mesh();
         vertices.iter_mut().for_each(|v| v.z += foot);
@@ -258,6 +259,7 @@ mod tests {
             thickness_mm,
             side,
             openings: vec![WallOpening { at, sill, width_mm: w * 1e3, height_mm: h * 1e3, filling, name: None, key: "0".into() }],
+            under: Vec::new(),
             material: Material { name: "Brick".into(), kind, density_kg_m3: 1800.0, e_modulus_pa: None, yield_pa: None },
             load_bearing: true,
             external: true,

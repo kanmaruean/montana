@@ -64,7 +64,7 @@ enum Commands {
         #[arg(long = "file", value_name = "NODE.PORT=FILE")]
         file: Vec<String>,
         /// Output geometry path (.obj, .stl, .glb, or .step/.stp for geometry; .dxf, .svg or .pdf for drawings and curves;
-        /// .ifc for buildings from `building_frame`, `building_walls` and `building_slabs`; .csv for the tables of
+        /// .ifc for buildings from `building_frame`, `building_walls`, `building_slabs`, `building_stairs` and `building_rooms`; .csv for the tables of
         /// `parts_list`, `cutting_sheets` and `equipment_list`).
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -667,7 +667,7 @@ fn main() -> ExitCode {
                             let some = parts.iter().filter(|(_, n)| *n > 0);
                             list(some.map(|(k, n)| format!("{n} {k}{}", if *n == 1 { "" } else { "s" })).collect())
                         };
-                        let plates = [("wall", b.walls), ("slab", b.slabs), ("opening", b.openings)];
+                        let plates = [("wall", b.walls), ("slab", b.slabs), ("stair", b.stairs), ("room", b.rooms), ("opening", b.openings)];
                         let parts: Vec<_> = b.members.iter().map(|(k, n)| (*k, *n)).chain(plates).collect();
                         let fillings = match count(&[("door", b.doors), ("window", b.windows)]) {
                             none if none.is_empty() => none,
@@ -683,7 +683,7 @@ fn main() -> ExitCode {
                         }
                         println!(
                             "    storeys: {}",
-                            list(b.storeys.iter().map(|s| format!("{} at {:.3} m ({})", s.name, s.elevation_m, s.members + s.walls + s.slabs)).collect())
+                            list(b.storeys.iter().map(|s| format!("{} at {:.3} m ({})", s.name, s.elevation_m, s.members + s.walls + s.slabs + s.stairs + s.rooms)).collect())
                         );
                     }
                     if let Some([lo, hi]) = out_sum.number_range {

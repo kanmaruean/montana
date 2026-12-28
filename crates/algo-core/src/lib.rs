@@ -50,8 +50,8 @@ pub use climate::{
     test_faces,
 };
 pub use building::{
-    Building, BuildingMember, Material, MaterialKind, MemberKind, OpeningKind, OpensTo, Slab, SlabFace, SlabKind,
-    SlabOpening, Storey, Wall, WallOpening, WallSide,
+    Building, BuildingMember, Material, MaterialKind, MemberKind, OpeningKind, OpensTo, Room, Slab, SlabFace, SlabKind,
+    SlabOpening, Stair, StairShape, Storey, Wall, WallOpening, WallSide,
 };
 pub use csg::CsgOp;
 pub use curve_offset::{Corners, offset_curve};
