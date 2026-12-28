@@ -1647,6 +1647,30 @@ mod tests {
         }
     }
 
+    /// The tip of a cone just reaches the inside of a ball, and pokes through its mesh. The ball
+    /// stays whole there.
+    #[test]
+    fn a_tip_that_only_touches_does_not_cut() {
+        let volume = |solid: &Brep| crate::finish::measure(solid, None).unwrap().volume;
+        let cone = turned(&[(0.0, -3.0), (1.5, -3.0), (0.0, 0.0)], 1.0);
+        for (middle, radius) in [((0.4, 0.4, -0.7), 0.9), ((-0.9, 0.6, -1.8), 2.1), ((0.2, 0.6, -0.9), 1.1)] {
+            let ball = Brep::sphere(DVec3::from(middle), radius).unwrap();
+            let shared = volume(&ball.intersection(&cone, 0.01).unwrap());
+            let left = ball.difference(&cone, 0.01).unwrap();
+            assert!(left.to_mesh_auto().unwrap().stats().is_watertight);
+            let off = volume(&left) + shared - volume(&ball);
+            assert!(off.abs() < 1e-6, "ball of {radius}: {off} off");
+        }
+        // Every attempt failed at the loop around this tip.
+        let cone = turned(&[(0.0, -2.862506949079328), (1.7101449144492333, -2.862506949079328), (0.0, 0.0)], 1.0);
+        let axis = DVec3::new(0.622835661644022, 0.6516178701010173, -0.39074879561109666);
+        let ball = Brep::sphere(DVec3::ZERO, 1.746247894586903).unwrap();
+        let ball = ball.rotate_axis(DVec3::ZERO, axis, 164.92293637492443).unwrap();
+        let ball = ball.translate(DVec3::new(-0.8509323523320848, 0.47897676376604853, -1.447714440376962)).unwrap();
+        let both = volume(&cone.union(&ball, 0.01).unwrap());
+        assert!((both - 25.208425).abs() < 1e-5, "{both}");
+    }
+
     /// A step on a rod, thinner than the tolerance the result is checked at: the two sides of the
     /// ring between them are meshed as lines that cross.
     #[test]
