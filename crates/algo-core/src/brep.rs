@@ -18,6 +18,7 @@ use crate::error::{CoreError, Result};
 use crate::export::STEP_SCHEMA;
 use crate::geometry::{Mesh, Polyline};
 use crate::plane::RigidMove;
+use crate::ruled_face::{Parting, part_shared_sides};
 use crate::step_revolution::{balls_as_spheres, turn_over, unstretched};
 use crate::surface_search::{Searched, mesh_by_truck};
 
@@ -995,7 +996,10 @@ impl Brep {
     /// For a solid read from a file: `Ok(true)` when its faces point inward (so it must be turned
     /// over), `Ok(false)` when outward, and the reason when it doesn't mesh into a closed shape.
     pub(crate) fn check_imported(&self) -> std::result::Result<bool, String> {
-        let mesh = self.to_mesh_auto().map_err(|e| format!("it could not be meshed: {e}"))?;
+        let unmeshed = |e: CoreError| format!("it could not be meshed: {e}");
+        let WeldedFaces { vertices, faces, mended, .. } =
+            WeldedFaces::closing(&self.solid, self.auto_tolerance(), MeshUse::Alone).map_err(unmeshed)?;
+        let mesh = Mesh::new(vertices, faces).map_err(unmeshed)?;
         if mesh.faces().is_empty() {
             return Err("it meshed into no triangles".into());
         }
@@ -1005,6 +1009,10 @@ impl Brep {
                 "its mesh is not closed ({} open and {} non-manifold edges)",
                 stats.open_boundary_edges, stats.non_manifold_edges
             ));
+        }
+        // Mending the mesh closes faces without width too.
+        if mended && crate::brep_bool::runs_along_itself(&self.solid, 10.0 * Self::MIN_TESSELLATION_TOL) {
+            return Err("the outline of one of its faces runs along itself".into());
         }
         // Measured around the mesh's own center, so a solid far from the origin keeps its sign.
         let verts = mesh.vertices();
@@ -1095,23 +1103,35 @@ pub(crate) fn mesh_shell(shell: &Shell, tolerance: f64) -> MeshedShell {
     meshed
 }
 
+/// What to do about faces whose mesh misses a part of their outline.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outlines {
+    /// Nothing: the faces beside them may miss the same part, so that the mesh closes.
+    AsMeshed,
+    /// Mesh them again ([`crate::whole_outline`]).
+    Whole,
+}
+
 /// [`mesh_faces`] for a mesh that leaves the kernel: curved faces such as a ball's, and those of
 /// extruded curves such as a cylinder's side, are brought within the tolerance too. That takes
 /// longer and leaves the faces' boundaries as they are, so booleans, which mesh their solids to
 /// find crossings and see that results close, do without. Where two surfaces barely touch, the
 /// crossing they find depends on those triangles.
-pub(crate) fn mesh_faces_closely(solid: &Solid, tolerance: f64) -> Vec<MeshedShell> {
+pub(crate) fn mesh_faces_closely(solid: &Solid, tolerance: f64, outlines: Outlines) -> Vec<MeshedShell> {
     let meshed = mesh_faces(solid, tolerance);
     for (shell, mesh) in solid.boundaries().iter().zip(&meshed) {
+        if outlines == Outlines::Whole {
+            crate::whole_outline::mesh_whole_outlines(shell, mesh, tolerance);
+        }
         crate::ruled_face::mesh_curved_faces(shell, mesh, tolerance);
     }
-    crate::ruled_face::part_shared_sides(solid.boundaries(), &meshed);
+    part_shared_sides(solid.boundaries(), &meshed, Parting::Extruded);
     meshed
 }
 
 /// [`mesh_faces_closely`] with more points on the edges that would mesh as one line or cross
 /// another edge of their face; `None` when the solid has none.
-fn mesh_faces_apart(solid: &Solid, tolerance: f64) -> Option<Vec<MeshedShell>> {
+fn mesh_faces_apart(solid: &Solid, tolerance: f64, outlines: Outlines) -> Option<Vec<MeshedShell>> {
     let shells = solid.boundaries();
     let parted: Vec<_> = shells.iter().map(|shell| crate::close_edges::parted(shell, tolerance)).collect();
     if parted.iter().all(Option::is_none) {
@@ -1123,12 +1143,15 @@ fn mesh_faces_apart(solid: &Solid, tolerance: f64) -> Option<Vec<MeshedShell>> {
             None => triangulate_faces(shell, tolerance),
         };
         crate::thin_face::mesh_thin_faces(shell, &meshed, tolerance);
+        if outlines == Outlines::Whole {
+            crate::whole_outline::mesh_whole_outlines(shell, &meshed, tolerance);
+        }
         crate::ruled_face::mesh_ruled_faces(shell, &meshed, tolerance);
         crate::ruled_face::mesh_curved_faces(shell, &meshed, tolerance);
         meshed
     };
     let meshed: Vec<_> = shells.iter().zip(&parted).map(mesh).collect();
-    crate::ruled_face::part_shared_sides(shells, &meshed);
+    part_shared_sides(shells, &meshed, Parting::Extruded);
     Some(meshed)
 }
 
@@ -1150,19 +1173,46 @@ struct WeldedFaces {
     closed: bool,
     /// No gaps, but more than two triangles to an edge.
     folded: bool,
-    /// Closed only because edges were given each other's points, which takes more triangles.
+    /// A gap was closed after the faces were welded, by triangles that lie back to back on others.
+    laid_over: bool,
+    /// Closed only because edges were given each other's points, or sides that two faces shared
+    /// were parted, which takes more triangles.
     matched: bool,
+    /// Closed only with parts of the faces' outlines that their meshes had missed, or with sides
+    /// parted that two faces shared.
+    mended: bool,
 }
 
 impl WeldedFaces {
-    /// The mesh of `solid` at a tolerance, with edges that came out as one line, or across each
-    /// other, parted where that closes it.
+    /// The mesh of `solid` at a tolerance. Where that has gaps, or triangles laid over others to
+    /// close them, the first of these that closes it: edges parted that came out as one line, or
+    /// across each other; sides parted that two faces share; the faces' whole outlines.
     fn at(solid: &Solid, tolerance: f64, mesh_use: MeshUse) -> Result<Self> {
-        let first = Self::weld(solid, mesh_faces_closely(solid, tolerance), mesh_use)?;
-        let apart = if first.closed { None } else { mesh_faces_apart(solid, tolerance) };
-        let apart = apart.and_then(|meshed| Self::weld(solid, meshed, mesh_use).ok());
-        let matched = !first.folded;
-        Ok(apart.filter(|mesh| mesh.closed).map_or(first, |mesh| Self { matched, ..mesh }))
+        let first = Self::weld(solid, mesh_faces_closely(solid, tolerance, Outlines::AsMeshed), mesh_use)?;
+        if first.closed && !first.laid_over {
+            return Ok(first);
+        }
+        let weld = |meshed: Vec<MeshedShell>| Self::weld(solid, meshed, mesh_use).ok();
+        let whole = || weld(mesh_faces_closely(solid, tolerance, Outlines::Whole));
+        if first.closed {
+            let better = |whole: &Self| whole.closed && !whole.laid_over && whole.faces.len() <= first.faces.len();
+            return Ok(whole().filter(better).unwrap_or(first));
+        }
+        let folded = first.folded;
+        let apart = |outlines| {
+            let mesh = mesh_faces_apart(solid, tolerance, outlines).and_then(weld)?;
+            Some(Self { matched: !folded, ..mesh })
+        };
+        if let Some(apart) = apart(Outlines::AsMeshed).filter(|mesh| mesh.closed) {
+            return Ok(apart);
+        }
+        let first = first.with_sides_parted(solid, mesh_use)?;
+        if first.closed {
+            return Ok(first);
+        }
+        let closed = |mesh: Self| mesh.with_sides_parted(solid, mesh_use).ok().filter(|mesh| mesh.closed);
+        let mended = whole().and_then(closed).or_else(|| apart(Outlines::Whole).and_then(closed));
+        Ok(mended.map_or(first, |mesh| Self { mended: true, ..mesh }))
     }
 
     /// The mesh of `solid` at a tolerance, or at the first of some finer ones, as parts of it, at
@@ -1180,7 +1230,7 @@ impl WeldedFaces {
             }
             match Self::at(solid, finer_tolerance, mesh_use) {
                 Ok(finer) if finer.closed && !first.closed => return Ok(finer),
-                // A finer mesh can take fewer triangles than edges with each other's points.
+                // A finer mesh can take fewer triangles than one with points added.
                 Ok(finer) if finer.closed && !finer.matched => {
                     let fewer = finer.faces.len() < first.faces.len();
                     return Ok(if fewer { finer } else { first });
@@ -1191,15 +1241,24 @@ impl WeldedFaces {
         Ok(first)
     }
 
+    /// The mesh with the sides parted that more than two triangles came to share, if it has any.
+    fn with_sides_parted(self, solid: &Solid, mesh_use: MeshUse) -> Result<Self> {
+        if !self.folded || !part_shared_sides(solid.boundaries(), &self.meshed, Parting::Any) {
+            return Ok(self);
+        }
+        Ok(Self { matched: true, mended: true, ..Self::weld(solid, self.meshed, mesh_use)? })
+    }
+
+    /// The faces' meshes as one.
     fn weld(solid: &Solid, meshed: Vec<MeshedShell>, mesh_use: MeshUse) -> Result<Self> {
-        let (vertices, mut faces) = weld_meshed_shells(solid, &meshed)?;
+        let (vertices, mut faces, laid_over) = weld_and_patch(solid, &meshed)?;
         if mesh_use == MeshUse::Alone {
             crate::flat_triangles::turn_over(&vertices, &mut faces);
         }
         let stats = Mesh::new(vertices.clone(), faces.clone()).map(|mesh| mesh.stats());
         let closed = stats.as_ref().is_ok_and(|s| s.is_watertight);
         let folded = stats.is_ok_and(|s| s.open_boundary_edges == 0 && s.non_manifold_edges > 0);
-        Ok(Self { meshed, vertices, faces, closed, folded, matched: false })
+        Ok(Self { meshed, vertices, faces, closed, folded, laid_over, matched: false, mended: false })
     }
 }
 
@@ -1313,6 +1372,11 @@ pub(crate) fn weld_meshed_shells(
     solid: &Solid,
     meshed: &[MeshedShell],
 ) -> Result<(Vec<DVec3>, Vec<[u32; 3]>)> {
+    weld_and_patch(solid, meshed).map(|(vertices, faces, _)| (vertices, faces))
+}
+
+/// [`weld_meshed_shells`], and whether gaps were closed by triangles laid over others.
+fn weld_and_patch(solid: &Solid, meshed: &[MeshedShell]) -> Result<(Vec<DVec3>, Vec<[u32; 3]>, bool)> {
     let mut poly = truck_meshalgo::prelude::PolygonMesh::default();
     // Merge the faces' meshes one by one, noting which face each position came from.
     let mut position_face: Vec<usize> = Vec::new();
@@ -1348,8 +1412,8 @@ pub(crate) fn weld_meshed_shells(
 
     reconcile_manifold_winding(&mut faces);
     resolve_overloaded_edges(&vertices, &mut faces);
-    close_tessellation_pinholes(solid, &vertices, &mut faces);
-    Ok((vertices, faces))
+    let laid_over = close_tessellation_pinholes(solid, &vertices, &mut faces);
+    Ok((vertices, faces, laid_over))
 }
 
 /// The furthest a file's edges can lie off its surfaces for the faces beside them to be joined
@@ -1993,13 +2057,17 @@ fn resolve_overloaded_edges(vertices: &[DVec3], faces: &mut [[u32; 3]]) {
     }
 }
 
-fn close_tessellation_pinholes(solid: &Solid, vertices: &[DVec3], faces: &mut Vec<[u32; 3]>) {
+/// The cosine between the normals of two triangles that lie on each other, the one upside down.
+const BACK_TO_BACK: f64 = -0.99;
+
+/// Closes small gaps in a welded mesh. Says whether that took triangles laid over others.
+fn close_tessellation_pinholes(solid: &Solid, vertices: &[DVec3], faces: &mut Vec<[u32; 3]>) -> bool {
     if !solid
         .boundaries()
         .iter()
         .all(|s| s.shell_condition() == truck_topology::shell::ShellCondition::Closed)
     {
-        return;
+        return false;
     }
 
     let mut directed: HashMap<(u32, u32), usize> = HashMap::with_capacity(faces.len() * 3);
@@ -2022,7 +2090,7 @@ fn close_tessellation_pinholes(solid: &Solid, vertices: &[DVec3], faces: &mut Ve
         })
         .collect();
     if open_edges.is_empty() {
-        return;
+        return false;
     }
     open_edges.sort_unstable();
 
@@ -2031,6 +2099,7 @@ fn close_tessellation_pinholes(solid: &Solid, vertices: &[DVec3], faces: &mut Ve
         next_map.entry(u).or_default().push(v);
     }
 
+    let mut laid_over = false;
     let mut used_edges: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     for &(start_u, start_v) in &open_edges {
         if used_edges.contains(&(start_u, start_v)) {
@@ -2080,8 +2149,24 @@ fn close_tessellation_pinholes(solid: &Solid, vertices: &[DVec3], faces: &mut Ve
             used_edges.insert(e);
         }
         forward.reverse();
+        let around: Vec<DVec3> = forward.iter().map(|&v| vertices[v as usize]).collect();
+        let before = faces.len();
         fill_pinhole_polygon(forward, vertices, faces, &mut directed);
+        laid_over |= crate::whole_outline::width(&around) > crate::whole_outline::NO_WIDTH
+            && faces[before..].iter().any(|patch| lies_on_another(patch, vertices, &faces[..before]));
     }
+    laid_over
+}
+
+/// Whether a triangle lies back to back on one of `others` that shares a side with it.
+fn lies_on_another(triangle: &[u32; 3], vertices: &[DVec3], others: &[[u32; 3]]) -> bool {
+    let normal = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| vertices[i as usize]);
+        (b - a).cross(c - a).normalize_or_zero()
+    };
+    let up = normal(triangle);
+    let beside = others.iter().filter(|other| other.iter().filter(|v| triangle.contains(v)).count() == 2);
+    beside.map(normal).any(|other| up.dot(other) < BACK_TO_BACK)
 }
 
 /// Reconcile isolated single-triangle winding flips (e.g. from curved-boundary chord grazing in

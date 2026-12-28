@@ -36,6 +36,7 @@ use intersection::promote_solid_curves;
 use loops::{LoopsStoreQuadruple, create_loops_stores};
 
 pub(crate) use multi::union_all;
+pub(crate) use outline::runs_along_itself;
 pub(crate) use pipe::pipe_network_merged;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1053,23 +1054,47 @@ fn result_is_sound(solid: &Solid, tol: f64) -> bool {
     // finer one: gaps along a short or grazing edge often show at one tolerance only.
     let tolerance = tol.min((hi - lo).length() * 2e-3).max(TOLERANCE * 10.0);
     let fine = (tolerance * 0.2).max(TOLERANCE * 10.0);
-    if outline::crosses_itself(solid, (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0)) {
+    let clear = (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0);
+    if outline::crosses_itself(solid, clear) {
         return false;
     }
     let meshed = mesh_faces(solid, tolerance);
     meshed
         .iter()
         .all(|shell| faces_mesh_within_bounds(shell, tolerance))
-        && is_watertight(weld_meshed_shells(solid, &meshed))
+        && closes(solid, &meshed, tolerance, clear)
         // At fine tolerances both meshings stop at the same floor, and the second would only
         // repeat the first: on a solid a unit across at 1e-5 that costs some ten seconds.
-        && (fine > tolerance * (1.0 - 1e-9)
-            || is_watertight(crate::brep::tessellate_solid(solid, fine)))
+        && (fine > tolerance * (1.0 - 1e-9) || closes(solid, &mesh_faces(solid, fine), fine, clear))
 }
 
-fn is_watertight(mesh: Result<(Vec<glam::DVec3>, Vec<[u32; 3]>)>) -> bool {
-    mesh.and_then(|(vertices, faces)| crate::geometry::Mesh::new(vertices, faces))
-        .is_ok_and(|mesh| mesh.stats().is_watertight)
+/// Whether the faces' meshes make one without gaps. If they don't, that can be the mesher's fault,
+/// so they are mended as [`crate::Brep::to_mesh`] does: triangles without area turned over, and
+/// parts of outlines that were missed added. An outline that runs along itself would close with
+/// those too, but is no part of a sound solid, and the next boolean there could fail.
+fn closes(solid: &Solid, meshed: &[MeshedShell], tolerance: f64, clear: f64) -> bool {
+    let is_watertight = |vertices, faces| {
+        crate::geometry::Mesh::new(vertices, faces).is_ok_and(|mesh| mesh.stats().is_watertight)
+    };
+    let welded = || weld_meshed_shells(solid, meshed);
+    if welded().is_ok_and(|(vertices, faces)| is_watertight(vertices, faces)) {
+        return true;
+    }
+    if runs_along_itself(solid, clear) {
+        return false;
+    }
+    let mended = || {
+        welded().is_ok_and(|(vertices, mut faces)| {
+            crate::flat_triangles::turn_over(&vertices, &mut faces);
+            is_watertight(vertices, faces)
+        })
+    };
+    mended() || {
+        for (shell, meshed) in solid.boundaries().iter().zip(meshed) {
+            crate::whole_outline::mesh_whole_outlines(shell, meshed, tolerance);
+        }
+        mended()
+    }
 }
 
 type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
