@@ -37,10 +37,16 @@ pub(crate) enum AnalyticSurface {
 impl AnalyticSurface {
     /// Unsigned distance from `point` to the full analytic surface (free of patch-domain poles).
     pub(crate) fn distance_to_point(self, point: Point3) -> f64 {
+        self.signed_distance(point).abs()
+    }
+
+    /// Distance from `point` to the full analytic surface, below zero on the side its axis or
+    /// center is on, and for a plane on the side its normal points away from.
+    pub(crate) fn signed_distance(self, point: Point3) -> f64 {
         let p = to_dvec3(point);
         match self {
-            Self::Plane { origin, normal } => (p - origin).dot(normal).abs(),
-            Self::Sphere { center, radius, .. } => (p.distance(center) - radius).abs(),
+            Self::Plane { origin, normal } => (p - origin).dot(normal),
+            Self::Sphere { center, radius, .. } => p.distance(center) - radius,
             Self::Cylinder {
                 origin,
                 axis,
@@ -48,7 +54,7 @@ impl AnalyticSurface {
                 ..
             } => {
                 let d = p - origin;
-                ((d - axis * d.dot(axis)).length() - radius).abs()
+                (d - axis * d.dot(axis)).length() - radius
             }
             Self::Cone {
                 apex,
@@ -63,7 +69,7 @@ impl AnalyticSurface {
                 } else {
                     let dist = (d - axis * h).length();
                     let (sin, cos) = half_angle.sin_cos();
-                    (dist * cos - h * sin).abs()
+                    dist * cos - h * sin
                 }
             }
         }

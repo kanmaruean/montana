@@ -1,4 +1,5 @@
 pub(crate) mod analytic;
+mod closed_form;
 mod collision;
 mod coplanar;
 mod divide;
@@ -684,28 +685,40 @@ struct MeshAttempt {
     refine: f64,
     /// Offset of the second mesh, as a fraction of the tolerance.
     nudge: f64,
+    /// Whether cuts along lines and conics come from their closed form instead of the meshes.
+    closed_form: bool,
 }
 
-const MESH_ATTEMPTS: [MeshAttempt; 5] = [
+const MESH_ATTEMPTS: [MeshAttempt; 6] = [
     MeshAttempt {
         refine: 1.0,
         nudge: 0.0,
+        closed_form: false,
     },
     MeshAttempt {
         refine: 0.5,
         nudge: 0.0,
+        closed_form: false,
     },
     MeshAttempt {
         refine: 1.0,
         nudge: 1e-4,
+        closed_form: false,
     },
     MeshAttempt {
         refine: 0.25,
         nudge: 0.0,
+        closed_form: false,
     },
     MeshAttempt {
         refine: 0.5,
         nudge: 1e-4,
+        closed_form: false,
+    },
+    MeshAttempt {
+        refine: 0.5,
+        nudge: 0.0,
+        closed_form: true,
     },
 ];
 
@@ -895,6 +908,7 @@ const SHIFT_STEPS: [(f64, &[MeshAttempt]); 3] = [
         &[MeshAttempt {
             refine: 0.05,
             nudge: 0.0,
+            closed_form: false,
         }],
     ),
 ];
@@ -1124,6 +1138,7 @@ fn boolean_attempt(
         &poly_shell1,
         tess_tol,
         nudge,
+        attempt.closed_form,
     )
     .map_err(failed)?;
 
@@ -1558,6 +1573,27 @@ mod tests {
         let lens = 0.25 * 0.5f64.acos() - 0.25 * 0.1875f64.sqrt();
         let exact = 0.5 * std::f64::consts::PI + 2.0 + 6.75 - 0.5 * lens * 1.25 - 0.15625;
         assert!((both - exact).abs() < 1e-3, "{both} for {exact}");
+    }
+
+    /// Two pipes that meet at a corner with a ball in it: all three touch in the same two points,
+    /// and the cut between the pipes, the ball's edge and the rims of the pipes all end there.
+    #[test]
+    fn pipes_meet_at_a_corner_with_a_ball_in_it() {
+        for (r, length) in [(0.5f64, 3.0), (12.5, 75.0)] {
+            let pipe = Brep::cylinder(DVec3::ZERO, r, length).unwrap();
+            let along_x = pipe.rotate_axis(DVec3::ZERO, DVec3::Y, 90.0).unwrap();
+            let along_y = pipe.rotate_axis(DVec3::ZERO, DVec3::X, -90.0).unwrap();
+            let ball = Brep::sphere(DVec3::ZERO, r).unwrap();
+            let tol = 0.02 * r;
+            let corner = along_x.union(&ball, tol).unwrap().union(&along_y, tol).unwrap();
+            assert!(corner.to_mesh(tol).unwrap().stats().is_watertight);
+            // The pipes share a quarter of what two crossing pipes share, and a quarter of the
+            // ball is in neither.
+            let (pi, cube) = (std::f64::consts::PI, r.powi(3));
+            let exact = 2.0 * pi * r * r * length - 4.0 / 3.0 * cube + pi / 3.0 * cube;
+            let volume = crate::finish::measure(&corner, None).unwrap().volume;
+            assert!((volume / exact - 1.0).abs() < 1e-5, "{volume} for {exact}");
+        }
     }
 
     #[test]
