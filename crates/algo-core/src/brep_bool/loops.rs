@@ -1271,6 +1271,8 @@ pub(crate) fn create_loops_stores(
             Origin::ClosedForm(edges) => along = edges,
             // A curve the meshes give along a boundary edge is that edge itself.
             Origin::Meshes if along[0] || along[1] => continue,
+            // Only the meshes cross there.
+            Origin::Meshes if maybe_ic.is_none() && stay_apart(&polyline, [&surface0, &surface1]) => continue,
             Origin::Meshes => {}
         }
         let ic_with_params = maybe_ic.ok_or_else(|| {
@@ -2144,6 +2146,25 @@ fn runs_along_an_edge(
                     distance(curve, mid) <= tol
                 })
             })
+    })
+}
+
+/// Whether two surfaces don't meet along a cut that their meshes give: put on either of them, its
+/// points all lie on one side of the other. The tip of a cone that just reaches a ball from the
+/// inside pokes through the ball's mesh, as that lies a little inside the ball.
+fn stay_apart(polyline: &PolylineCurve<Point3>, surfaces: [&Surface; 2]) -> bool {
+    let nearest = |surface: &Surface, p: Point3| search_nearest_parameter(surface, p, None, 100);
+    [surfaces, [surfaces[1], surfaces[0]]].iter().all(|&[on, other]| {
+        let height = |&p: &Point3| {
+            let (u, v) = nearest(on, p)?;
+            let p = on.subs(u, v);
+            let (u, v) = nearest(other, p)?;
+            Some((p - other.subs(u, v)).dot(other.normal(u, v)))
+        };
+        let heights: Option<Vec<f64>> = polyline.iter().map(height).collect();
+        heights.is_some_and(|heights| {
+            heights.iter().all(|&h| h > TOLERANCE * 10.0) || heights.iter().all(|&h| h < -TOLERANCE * 10.0)
+        })
     })
 }
 
