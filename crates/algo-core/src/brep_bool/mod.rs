@@ -9,6 +9,7 @@ mod outline;
 mod pipe;
 mod polyline;
 mod sphere_cylinder;
+mod turn;
 
 use std::collections::{HashMap, HashSet};
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape};
@@ -739,6 +740,9 @@ fn boolean_at_scale(
         Err(AttemptError::Empty(e)) => return Err(e),
         Err(AttemptError::Failed(e)) => e,
     };
+    if let Some(solid) = boolean_with_turn(a, b, op, tol, &crossing) {
+        return Ok(solid);
+    }
     if let Some(solid) = boolean_at_finer_tolerance(a, b, op, tol, &crossing) {
         return Ok(solid);
     }
@@ -953,6 +957,30 @@ fn boolean_with_shift(
         }
     }
     None
+}
+
+/// Solves the boolean with the seams of round solids turned to other places. Their shapes stay
+/// the same, so unlike with [`boolean_with_shift`] the result is exact.
+fn boolean_with_turn(
+    a: &Solid,
+    b: &Solid,
+    op: BoolOp,
+    tol: f64,
+    crossing: &CrossingCheck,
+) -> Option<Solid> {
+    let (round_a, round_b) = (turn::round(a), turn::round(b));
+    turn::TURNS.iter().find_map(|&[by_a, by_b]| {
+        let turned = |solid, round: Option<turn::Round>, by: f64| {
+            round.filter(|_| by != 0.0).map(|round| turn::turned(solid, round, by))
+        };
+        let (new_a, new_b) = (turned(a, round_a, by_a), turned(b, round_b, by_b));
+        if new_a.is_none() && new_b.is_none() {
+            return None;
+        }
+        let (a, b) = (new_a.as_ref().unwrap_or(a), new_b.as_ref().unwrap_or(b));
+        let attempts = &MESH_ATTEMPTS_COARSE;
+        boolean_with_meshes(a, b, op, tol, attempts, true, &mut None, crossing, true).ok()
+    })
 }
 
 /// Fractions of the tolerance tried when no meshing works, before moving the second solid.

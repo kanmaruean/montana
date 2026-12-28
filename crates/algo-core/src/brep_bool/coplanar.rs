@@ -522,8 +522,12 @@ fn newton_intersect_2d(
     let tc1 = t1.clamp(r1_lo, r1_hi);
     // Reject tangent or coincident hits (e.g. equal stacked cylinder rims that share every
     // sample point); their only real splits are each other's endpoints.
+    // Curves that cross at less than 1e-4 run past each other by a few billionths: they touch,
+    // and Newton's method ends beside the place, or on either side of it.
+    let straight = [c0, c1].iter().all(|c| matches!(c, Curve::Line(_)));
+    let least = if straight { 1e-6 } else { 1e-4 };
     let (_, _, cdet, cnorm) = tangent_jacobian(tc0, tc1);
-    if !cdet.is_finite() || cdet.abs() <= 1e-6 * cnorm {
+    if !cdet.is_finite() || cdet.abs() <= least * cnorm {
         return None;
     }
     let q0 = c0.subs(tc0);
