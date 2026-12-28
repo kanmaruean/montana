@@ -23,7 +23,7 @@ use truck_modeling::{
 
 use truck_topology::{EdgeID, Face, Shell};
 
-use crate::brep::{MeshedShell, mesh_faces, mesh_shell, weld_meshed_shells};
+use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shell, weld_meshed_shells};
 use crate::error::{CoreError, Result};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
@@ -1069,32 +1069,35 @@ fn result_is_sound(solid: &Solid, tol: f64) -> bool {
 }
 
 /// Whether the faces' meshes make one without gaps. If they don't, that can be the mesher's fault,
-/// so they are mended as [`crate::Brep::to_mesh`] does: triangles without area turned over, and
-/// parts of outlines that were missed added. An outline that runs along itself would close with
-/// those too, but is no part of a sound solid, and the next boolean there could fail.
+/// so they are mended as [`crate::Brep::to_mesh`] does: triangles without area turned over, parts
+/// of outlines that were missed added, and edges parted that run closer together than the
+/// tolerance. An outline that runs along itself would close with those too, but is no part of a
+/// sound solid, and the next boolean there could fail.
 fn closes(solid: &Solid, meshed: &[MeshedShell], tolerance: f64, clear: f64) -> bool {
     let is_watertight = |vertices, faces| {
         crate::geometry::Mesh::new(vertices, faces).is_ok_and(|mesh| mesh.stats().is_watertight)
     };
-    let welded = || weld_meshed_shells(solid, meshed);
-    if welded().is_ok_and(|(vertices, faces)| is_watertight(vertices, faces)) {
+    let welded = |meshed: &[MeshedShell]| weld_meshed_shells(solid, meshed);
+    if welded(meshed).is_ok_and(|(vertices, faces)| is_watertight(vertices, faces)) {
         return true;
     }
     if runs_along_itself(solid, clear) {
         return false;
     }
-    let mended = || {
-        welded().is_ok_and(|(vertices, mut faces)| {
+    let mended = |meshed: &[MeshedShell]| {
+        welded(meshed).is_ok_and(|(vertices, mut faces)| {
             crate::flat_triangles::turn_over(&vertices, &mut faces);
             is_watertight(vertices, faces)
         })
     };
-    mended() || {
+    let whole = || {
         for (shell, meshed) in solid.boundaries().iter().zip(meshed) {
             crate::whole_outline::mesh_whole_outlines(shell, meshed, tolerance);
         }
-        mended()
-    }
+        mended(meshed)
+    };
+    let apart = || mesh_faces_apart(solid, tolerance, Outlines::Whole);
+    mended(meshed) || whole() || apart().is_some_and(|meshed| mended(&meshed))
 }
 
 type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
@@ -1641,6 +1644,18 @@ mod tests {
             assert!(solid.to_mesh_auto().unwrap().stats().is_watertight, "{case}");
             let volume = crate::finish::measure(&solid, None).unwrap().volume;
             assert!((volume - exact).abs() < 1e-7, "{case}: {volume} for {exact}");
+        }
+    }
+
+    /// A step on a rod, thinner than the tolerance the result is checked at: the two sides of the
+    /// ring between them are meshed as lines that cross.
+    #[test]
+    fn a_step_thinner_than_the_tolerance_is_sound() {
+        let rod = Brep::cylinder(DVec3::ZERO, 10.0, 40.0).unwrap();
+        for aside in [0.0, 0.005] {
+            let collar = Brep::cylinder(DVec3::new(aside, 0.0, 10.0), 10.01, 20.0).unwrap();
+            let solid = rod.union(&collar, 0.01).unwrap();
+            assert!(result_is_sound(solid.solid(), 0.02), "{aside} aside");
         }
     }
 
