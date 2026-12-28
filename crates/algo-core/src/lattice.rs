@@ -28,22 +28,22 @@ pub const MAX_LATTICE_POINTS: usize = 100_000;
 // ============================================================================
 
 #[derive(Debug, Clone, Copy)]
-struct BvhNode {
-    min: DVec3,
-    max: DVec3,
+pub(crate) struct BvhNode {
+    pub(crate) min: DVec3,
+    pub(crate) max: DVec3,
     /// Leaf: first triangle in `order`; inner: index of the left child (right is `left + 1`).
-    start: u32,
+    pub(crate) start: u32,
     /// Leaf: number of triangles; inner: 0.
-    count: u32,
+    pub(crate) count: u32,
 }
 
 /// A closed triangle mesh used as a solid region: point-inside tests, segment crossings and
 /// distances to its surface, accelerated by a bounding-volume hierarchy.
 #[derive(Debug, Clone)]
 pub struct Solid {
-    tris: Vec<[DVec3; 3]>,
-    order: Vec<u32>,
-    nodes: Vec<BvhNode>,
+    pub(crate) tris: Vec<[DVec3; 3]>,
+    pub(crate) order: Vec<u32>,
+    pub(crate) nodes: Vec<BvhNode>,
     min: DVec3,
     max: DVec3,
     /// Tiny fixed offset added to every ray origin so rays don't run exactly through mesh
@@ -80,6 +80,12 @@ impl Solid {
                 return Err(CoreError::NonFiniteCoordinate { context: "lattice shape" });
             }
         }
+        Ok(Self::of_triangles(tris))
+    }
+
+    /// At least one triangle, closed or not: only for a closed surface do inside tests mean
+    /// anything.
+    pub(crate) fn of_triangles(tris: Vec<[DVec3; 3]>) -> Self {
         let mut min = tris[0][0];
         let mut max = tris[0][0];
         for t in &tris {
@@ -99,7 +105,7 @@ impl Solid {
             jitter: (diag * 3.718_281_828e-9, diag * -2.414_213_562e-9),
         };
         solid.build_bvh();
-        Ok(solid)
+        solid
     }
 
     /// Lower corner of the shape's bounding box.
@@ -172,7 +178,7 @@ impl Solid {
     }
 
     /// Visit every triangle whose BVH leaf box passes `test`.
-    fn visit(&self, test: impl Fn(DVec3, DVec3) -> bool, mut f: impl FnMut(&[DVec3; 3])) {
+    pub(crate) fn visit(&self, test: impl Fn(DVec3, DVec3) -> bool, mut f: impl FnMut(&[DVec3; 3])) {
         let mut stack = vec![0usize];
         while let Some(n) = stack.pop() {
             let node = self.nodes[n];
@@ -361,7 +367,7 @@ const MAX_SEAM_EDGES: usize = 4000;
 
 /// True when every open edge of `mesh` lies along other open edges, i.e. the cracks are
 /// T-junction seams with no gap rather than holes.
-fn open_edges_are_seams(mesh: &Mesh) -> bool {
+pub(crate) fn open_edges_are_seams(mesh: &Mesh) -> bool {
     let verts = mesh.vertices();
     let mut uses: HashMap<(u32, u32), i32> = HashMap::new();
     for f in mesh.faces() {
@@ -389,7 +395,7 @@ fn open_edges_are_seams(mesh: &Mesh) -> bool {
     })
 }
 
-fn closest_point_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
+pub(crate) fn closest_point_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
@@ -433,7 +439,7 @@ fn closest_point_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
 /// Merges points closer than `tol` into one index (the first one seen keeps its position).
 pub(crate) struct Welder {
     tol: f64,
-    points: Vec<DVec3>,
+    pub(crate) points: Vec<DVec3>,
     cells: HashMap<[i64; 3], Vec<u32>>,
 }
 

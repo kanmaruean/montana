@@ -257,6 +257,7 @@ pub fn default_registry() -> NodeRegistry {
     // For the workshop
     reg.register(crate::fabrication::PartsListNode);
     reg.register(crate::fabrication::CuttingSheetsNode);
+    reg.register(crate::clash::ClashCheckNode);
 
     reg
 }

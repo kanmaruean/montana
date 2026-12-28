@@ -6,6 +6,7 @@
 //! so parts from several nodes can be put together first.
 
 mod filling;
+mod parts;
 mod slab;
 mod wall;
 
@@ -20,6 +21,7 @@ use crate::geometry::Mesh;
 use crate::section::SectionShape;
 
 pub use filling::{DoorLeaves, Filling, FillingBody, FillingKind, FillingPart, OpeningKind, OpensTo, WindowPanes};
+pub use parts::BuildingPart;
 pub use slab::{ROOF_MIN_SLOPE_DEG, Slab, SlabBody, SlabFace, SlabKind, SlabOpening};
 pub use wall::{JoinAt, Wall, WallBody, WallJoin, WallOpening, WallSide};
 

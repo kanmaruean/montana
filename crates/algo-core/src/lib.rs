@@ -5,6 +5,7 @@ pub mod building;
 pub mod climate;
 mod close_edges;
 mod collision;
+pub mod clash;
 pub mod csg;
 pub mod curve_offset;
 pub mod drawing;

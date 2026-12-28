@@ -8,7 +8,7 @@ Always follow this closed-loop workflow so you catch errors and verify geometry 
 
 1. **Discover operators** (once per session):
    - CLI: `montana catalog --json`
-   - MCP: `catalog` (optional `category`: `list`, `tree`, `math`, `logic`, `point`, `vector`, `plane`, `curve`, `transform`, `mesh`, `boolean`, `brep`, `structure`, `script`, `random`)
+   - MCP: `catalog` (optional `category`: `list`, `tree`, `math`, `logic`, `point`, `vector`, `plane`, `curve`, `transform`, `mesh`, `boolean`, `brep`, `structure`, `script`, `random`, `analysis`)
 2. **Validate statically** before expensive ops (`multipipe`, `brep_*`):
    - CLI: `montana validate graph.json --json` (or pipe via stdin: `montana validate - --json`)
    - MCP: `validate_graph`
@@ -114,6 +114,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 | Sunlight, shading and energy studies | `weather_data` or `weather_clear_sky`, `solar_radiation`, `sun_hours`, `sun_path`, `energy_balance` | `.glb` (legend colours), `.png` via `render` |
 | Generative architecture / attractors / mesh CSG | `series`, `range`, `grid_2d`, `polygon`, `bspline_curve`, `loft`, `csg_*` | `.glb`, `.stl`, `.obj`, `.step` (`faceted_brep`) |
 | Panelled facades, roofs and canopies; a part repeated over a surface | `surface_grid`, then `surface_panels` or `place_in_cells` | `.glb`, `.stl`, `.obj`; `.step` with exact solids placed `rigid` or `fit` |
+| Finding clashes between equipment, pipes, ducts and a building, or in an assembly | `clash_check` on `brep_*` solids, `import_ifc`, `import_step`, `building_*` nodes | `.csv` (the list), `.png` via `render`, `.glb` |
 | Lists and cutting files for the workshop | `parts_list` on a `building_frame`; `cutting_sheets` on `surface_panels` outlines | `.csv` (tables), `.dxf` or `.svg` (sheets) |
 
 **STEP export behavior**:
@@ -127,7 +128,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 
 **Far from the origin** (site or survey coordinates): `.glb` writes positions relative to the model's center and keeps the offset in the node's translation, so detail survives. `.stl` stores plain 32-bit coordinates, so it stops with an error when the rounding there would distort the model; use `.glb`, `.obj` or `.step` instead, or move the model nearer the origin. The `montana preview` window also draws such a model relative to its own center, with the grid on world coordinates around it.
 
-## 5. Operator Quick Reference (194 Operators)
+## 5. Operator Quick Reference (195 Operators)
 
 - **List**: `series`, `range`, `list_item`, `merge_lists`, `list_length`, `reverse_list`, `sort_list`, `shift_list`, `sublist`, `split_list`, `cull_index`, `cull_pattern`, `cull_nth`, `repeat_list`, `partition_list`, `cross_reference`, `unique_list`, `shuffle_list`
 - **Tree**: `flatten`, `graft`, `flip_tree`, `simplify_tree`, `trim_tree`
@@ -147,6 +148,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 - **Structure**: `truss_analysis`, `frame_analysis`, `frame_section`, `load_case` (named loads for combinations), `building_frame` (beams, columns and braces for IFC), `building_walls`, `building_slabs`, `building_join`
 - **Lattice**: `unit_cell_lattice`, `voronoi_lattice`, `populate_solid`, `lattice_mesh`, `tpms_lattice`
 - **Panel**: `surface_grid`, `surface_panels`, `place_in_cells`
+- **Analysis**: `clash_check` (what is in the way of what in 3D: overlaps, things too close, things in the model twice)
 - **Fabrication**: `parts_list` (members with lengths and weights as CSV), `cutting_sheets` (panels laid flat, labelled and packed on sheets)
 - **Physics**: `form_find`
 - **Script**: `script`, `script_list`
@@ -310,6 +312,21 @@ Take a design to the workshop: members as a list, panels flat on sheets. See `sh
 - **`import_ifc`**: an IFC file (`.ifc`; IFC2x3, IFC4, IFC4x3) from a product library or a building program to one coloured mesh per object, in mm (the file's unit is converted) and where the object stands. `meshes`, `names`, `kinds` (`IfcDoor`), `types` (often the maker's product name), `materials`, `sizes` (width, depth, height along the object's own axes) and `planes` (those axes) go together item by item; `properties` has a branch of `Set.Name: value` lines per object; `mesh` is all of it merged. `only: "IfcDoor, IfcWindow"` reads just those kinds. To draw one product, bring it from its own axes to the origin with `orient` (`planes` to `from`, `to: "XY"`), then `drawing_view` it. Curves come as straight pieces within `tolerance_mm`; `exact: true` also gives solids with curved faces as `breps` (slow for whole buildings). Openings are cut out of what they are in. Left out unless `only` names them: rooms, zones and the openings themselves; always: lines, 2D symbols and texts. Not read: rail and road alignments (`IfcSectionedSolid`, `IfcCurveSegment`), `.ifcXML`, `.ifczip`. Slopes on the flanges of rolled sections are drawn level. Read `report`: it names each object or cut that could not be read, and says when meshes have gaps, as many makers' files do (fine to draw, not to cut).
 - **`import_revit`**: a Revit family (`.rfa`, saved by Revit 2015 to 2027; no Revit needed) to coloured `meshes` in mm, one per body, with `names`, the merged `mesh`, the `type` and its `parameters` (`name: value`). The shapes are those Revit saved for the type the file was last saved with: other types are named in `report`, but their shapes are not in the file. Left out: the ceiling, wall or face block a hosted family is modelled on, hidden forms, simplified forms for coarse views, and bodies whose subcategory or material has a word of `leave_out` in its name (default `coverage, clearance`: a speaker's sound cone can be 50 m wide). Everything is a mesh (curves within 0.3 mm), so use mesh nodes, `drawing_view` for plans and elevations of it, and `.glb`, `.stl`, `.obj` or faceted `.step`. Lines of `report` that start with `INCOMPLETE` or `MISSING` name shapes that could not be read (some spline surfaces of imported CAD): tell the user, as nothing stands in for them. Projects (`.rvt`) are not read.
 - **Large and far-off files**: files up to 64 MB. Parts far from the origin keep their position (solids are kept in a local frame, as built ones are).
+
+### Clash Check (`clash_check`, `.csv`)
+
+`clash_check` finds what is in the way of what in 3D: equipment, ducts and pipes that run into walls, beams or each other, parts of an assembly that share space, and things with too little free space around them. See `examples/clash_plant_room.json`.
+
+- **What goes in**: `parts` are what you place, `against` is what is there already. Parts are checked with each other (unless `check_parts_together` is false) and with everything in `against`; the things in `against` are not checked with each other. Both take exact solids, meshes and buildings in one list, from any node: `building_frame`, `building_walls`, `import_ifc`, `import_step`, `import_revit`. All branches make one check. A product of several bodies counts as several parts, which may clash with each other: wire its merged `mesh`, or leave the pairs out with `ignore`.
+- **Names**: wire `names` and `kinds` of `import_ifc` into `names` and `kinds` (or `against_names`, `against_kinds`), so that a clash says `Duct 12 (IfcDuctSegment) and Beam 3 (IfcBeam)`. The members, walls, slabs, doors and windows of a building come with the names an IFC file gives them. A name that several parts have gets a number, `Pump [2]`.
+- **Units**: positions are in model units, `model_unit_m` metres each. Unwired, it is the unit of the buildings, or millimetres without any. Buildings are brought to it by themselves, solids and meshes are not: with a frame in metres and equipment in millimetres, set `model_unit_m: 0.001`. The report has a line when the two inputs are not in one place or differ greatly in size.
+- **Touching or clashing**: `depth` is how far the surface of one part reaches into the material of the other. Up to `tolerance_mm` (1 by default) the pair only touches, as a bracket on a wall, a beam on a column or a pin in its hole does; deeper is an `overlap`. Take 0.1 or less for small assemblies. Pairs that touch are listed in `touching`. Parts of thin metal, such as ducts, have no room to be deep in each other: they clash as `pass through` when their walls cross, and the depth of an overlap is never more than half a wall, so judge those by the size of the zone. Parts of which one lies on the other all over, as when a thing is in the model twice, are in the `same place`.
+- **Free space**: `clearance_mm` keeps space around the parts, one value for all or one per item. Anything nearer is `too close`, with the space there is and the space it needs. The larger clearance of a pair counts, `against` has none of its own, and what a part touches is left out, since that is what it stands on or hangs from.
+- **Pairs to leave out**: `ignore` takes `one | other`, by name or kind with `*` for any letters: `IfcDoor | IfcWall`, `Hanger* | *`, or one alone (`IfcSpace`) for a part that is not checked at all. In a building, members and walls of which one ends on the other are drawn to overlap at the joint, and doors and windows belong in their walls: these pairs are left out by themselves. The report counts what each rule left out, and names rules that fit no part.
+- **What can't be told is said**: read `not_checked` and `report`, not only `count`. A mesh that isn't closed, as in many makers' files, has no inside: what passes through its surface is found, but something that may lie inside of it is put in `not_checked`. Hairline gaps (up to a hundredth of the tolerance), faces turned the wrong way and faces divided differently along a shared edge don't matter. Parts with walls thinner than two tolerances are named, as an overlap of theirs could be taken for touching.
+- **Results**: `clashes` in words, `table` for `--out clashes.csv`, `points`, `depths_mm` and `gaps_mm` item by item, and `zones`, a box around each clash. `mesh` shows the whole model with what clashes in red (overlaps) and orange (too close), paler for what is in `against`; `clashing` has only those parts. A pair is one clash however many places it overlaps in; its zone is around all of them. `zones` go into `drawing_view` next to the plan to mark the places on a drawing.
+- **Precision and speed**: curved faces of exact solids are meshed within a tenth of the tolerance, imported meshes are taken as they are. Depths are found to about 1%, and gaps to the meshes' own precision. Only pairs near each other are looked at: 5,000 pipes and boxes take a second or two, and so do 40 crowded parts of 80,000 triangles each.
+- **Limits**: the model stands still: no swing of doors, no way in for equipment, no movement or insulation unless you model it. Rooms (`IfcSpace`) are solids like any other, so leave them out.
 
 ### 2D Drawings (`drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet`, `section_curves`, `contour_curves`)
 
@@ -721,6 +738,7 @@ See `examples/` for complete working graphs:
 - `examples/portal_frame_sizing.json` — Portal frame with in-plane pinned bases: `montana optimize` finds the lightest tube columns and box beam that keep utilization ≤ 1, deflection ≤ span/250 and walls no thinner than 1/40 of the section
 - `examples/braced_frame_ifc.json` — Braced two-storey steel frame (box columns, I-beams, tube braces) checked by `frame_analysis` and written as columns, beams and braces on named storeys with `building_frame` (→ `.ifc`)
 - `examples/small_building_ifc.json` — Two-storey building with a steel frame, slabs with a stair opening, mitred brick walls with doors and windows (`opening_kind`), and partitions, put together with `building_join` (→ `.ifc`)
+- `examples/clash_plant_room.json` — A small plant room with four planted mistakes: equipment, ducts and pipes checked against a steel frame, walls and a floor (`clash_check` → `.csv`, `.png`)
 - `examples/frame_load_combinations.json` — The steel building frame under dead, live, roof and wind load cases: seven strength and three service combinations in one `frame_analysis`, with the governing combination per member
 - `examples/truss_tower_sizing.json` — The braced tower with tube diameter and wall thickness as genes: `montana optimize` finds the lightest tubes that keep utilization ≤ 1 and the top displacement ≤ 0.3 mm
 - `examples/truss_tower_tradeoff.json` — The same tower with two objectives, mass and top displacement: `montana optimize` returns the weight-against-stiffness Pareto front of safe designs
