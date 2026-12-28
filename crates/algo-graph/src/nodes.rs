@@ -188,6 +188,8 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::annotate::DrawingAngleDimensionsNode);
     reg.register(crate::annotate::DrawingNotesNode);
     reg.register(crate::annotate::TitleBlockNode);
+    reg.register(crate::coverage::DeviceLayoutNode);
+    reg.register(crate::coverage::DeviceCoverageNode);
     reg.register(crate::blocks::EquipmentBlocksNode);
     reg.register(crate::blocks::DrawingBlockNode);
     reg.register(crate::blocks::DxfBlockNode);

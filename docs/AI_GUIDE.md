@@ -8,7 +8,7 @@ Always follow this closed-loop workflow so you catch errors and verify geometry 
 
 1. **Discover operators** (once per session):
    - CLI: `montana catalog --json`
-   - MCP: `catalog` (optional `category`: `list`, `tree`, `math`, `logic`, `point`, `vector`, `plane`, `curve`, `transform`, `mesh`, `boolean`, `brep`, `structure`, `script`, `random`)
+   - MCP: `catalog` (optional `category`: `list`, `tree`, `math`, `logic`, `point`, `vector`, `plane`, `curve`, `transform`, `mesh`, `boolean`, `brep`, `structure`, `script`, `random`, `coverage`)
 2. **Validate statically** before expensive ops (`multipipe`, `brep_*`):
    - CLI: `montana validate graph.json --json` (or pipe via stdin: `montana validate - --json`)
    - MCP: `validate_graph`
@@ -110,6 +110,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 | Equipment as CAD blocks with IDs on plans and elevations, shop drawing notes and symbols | `equipment_blocks` or `dxf_block`, `insert_blocks`; `drawing_notes` with `column`; `title_symbol`, `elevation_symbol` | `.dxf`, `.svg`, `.pdf` |
 | A drawing sheet with a title block down its right side, logos, legend, revisions, watermark | `title_block_side` with `drawing_image`, `drawing_legend`, `drawing_table`, then `drawing_layout` for the viewports | `.dxf`, `.svg`, `.pdf` |
 | Equipment lists and legends counted from the sheets | `insert_blocks` on plans and elevations, `drawing_layout`, then `equipment_list` into `drawing_legend` and `drawing_on_sheets` | `.csv` (the list), `.dxf`, `.pdf`, `.svg` (the sheets) |
+| Loudspeakers, lights or sensors spaced over a room; camera views, viewing distances and gaps on the plan | `device_layout`, `device_coverage`, then `drawing_curves` and `insert_blocks` | `.dxf`, `.svg`, `.pdf` |
 | Shop drawings on an office's own template, over an architect's plan | `dxf_sheet` for the template, `import_dxf` with `drawing_xref` for the plan, `drawing_layers`, then `drawing_layout` | `.dxf`, `.svg`, `.pdf` |
 | Sunlight, shading and energy studies | `weather_data` or `weather_clear_sky`, `solar_radiation`, `sun_hours`, `sun_path`, `energy_balance` | `.glb` (legend colours), `.png` via `render` |
 | Generative architecture / attractors / mesh CSG | `series`, `range`, `grid_2d`, `polygon`, `bspline_curve`, `loft`, `csg_*` | `.glb`, `.stl`, `.obj`, `.step` (`faceted_brep`) |
@@ -127,7 +128,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 
 **Far from the origin** (site or survey coordinates): `.glb` writes positions relative to the model's center and keeps the offset in the node's translation, so detail survives. `.stl` stores plain 32-bit coordinates, so it stops with an error when the rounding there would distort the model; use `.glb`, `.obj` or `.step` instead, or move the model nearer the origin. The `montana preview` window also draws such a model relative to its own center, with the grid on world coordinates around it.
 
-## 5. Operator Quick Reference (194 Operators)
+## 5. Operator Quick Reference (196 Operators)
 
 - **List**: `series`, `range`, `list_item`, `merge_lists`, `list_length`, `reverse_list`, `sort_list`, `shift_list`, `sublist`, `split_list`, `cull_index`, `cull_pattern`, `cull_nth`, `repeat_list`, `partition_list`, `cross_reference`, `unique_list`, `shuffle_list`
 - **Tree**: `flatten`, `graft`, `flip_tree`, `simplify_tree`, `trim_tree`
@@ -151,6 +152,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 - **Physics**: `form_find`
 - **Script**: `script`, `script_list`
 - **Drawing**: `drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet` (2D drawings for DXF, SVG and PDF), `drawing_dimensions`, `drawing_radius_dimensions`, `drawing_angle_dimensions`, `drawing_notes`, `title_block` (sizes, notes and the title block), `drawing_model`, `drawing_layout` (sheets with viewports), `title_block_side`, `drawing_table`, `drawing_legend`, `drawing_image` (sheet templates, tables, logos and watermarks), `equipment_blocks`, `drawing_block`, `dxf_block`, `insert_blocks` (CAD blocks with attributes), `equipment_list` (devices counted for a CSV and legends), `drawing_on_sheets` (legends and tables on finished sheets), `title_symbol`, `elevation_symbol`, `section_symbol`, `drawing_layers` (an office's layers), `drawing_font` (one font for all texts that have none of their own), `import_dxf`, `drawing_xref` (plans from DXF files, references to DWG files), `dxf_sheet` (a sheet of an office's own template), `section_curves`, `contour_curves` (cuts as curves in space)
+- **Coverage**: `device_layout` (devices spaced over a room from mounting height and angle), `device_coverage` (what loudspeakers, lights, sensors, cameras and screens cover, and the gaps)
 - **Import**: `import_step` (STEP → exact B-Rep solids), `import_mesh` (OBJ, STL → meshes), `import_ifc` (IFC → coloured meshes with names, types, materials and properties), `import_revit` (Revit families → coloured meshes)
 - **Climate**: `weather_clear_sky`, `weather_data`, `sun_position`, `sun_path`, `solar_radiation`, `sun_hours`
 - **Energy**: `energy_balance`
@@ -317,7 +319,7 @@ Plans, elevations, sections and isometrics as flat line work at real size (1 uni
 
 - **`drawing_view`**: `geometry` (solids, meshes and curves in one list) seen from a named `view` or along `direction`. Visible lines go on layer `VISIBLE`, hidden ones dashed on `HIDDEN` (off with `hidden_lines: false`). Overlapping lines are drawn once, so there is nothing to clean up in CAD.
 - **`drawing_section`**: cut by the plane through `origin`, square to `direction`, which is the way you look: `[0, 0, -1]` for a floor plan (origin 1200 above the floor), `[0, 1, 0]` for a section seen from the front, `[1, 0, 0]` from the left. Cut outlines go on `CUT` (closed polylines and circles), hatching on `HATCH`, and what lies behind on `VISIBLE`; `depth` limits how far behind, `beyond: false` leaves only the cut. Each item is cut and hatched on its own. A plane exactly on a flat face takes the material behind it; if a section comes out empty, move the plane a little or turn `direction` round.
-- **`drawing_curves`**: grid lines, centre lines or contours on a layer of their own, with `color`, `linetype` and `lineweight_mm`. `fill` fills closed curves in the layer's colour: `solid` (a room on a key plan, with a pale `color` such as 11), `lines` or `cross` (trunking, walls) with `fill_spacing` between the lines in mm at real size.
+- **`drawing_curves`**: grid lines, centre lines or contours on a layer of their own, with `color`, `linetype` and `lineweight_mm`. `fill` fills closed curves in the layer's colour: `solid` (a room on a key plan, with a pale `color` such as 11), `lines` or `cross` (trunking, walls) with `fill_spacing` between the lines in mm at real size; `holes: true` leaves curves inside others empty.
 - **`drawing_sheet`**: drawings in a `row` or `column` with `titles` and the scale under each, or on top of each other (`overlay`, for a grid over a plan). It takes one list: join wires with `merge_lists`. `plot_scale` (50 for 1:50; 0 picks one that fits the paper) sizes text, hatching, dashes and line widths, never the geometry. See below for `paper`, `title_block` and `notes`.
 - **Layers per part**: `layer_prefix` takes one name per item (the last repeats): `["WALL", "SLAB"]` gives `WALL-CUT`, `SLAB-CUT`, ...
 - **What is exact**: on B-Reps, straight edges, circles and the outlines of cylinders, cones and spheres are true lines, arcs, circles and ellipses, and cut outlines have true arcs. Freeform faces, and slanted cuts through round ones, give polylines whose points lie on the surface. Meshes are drawn as they are: a 32-sided mesh cylinder gives 32 sides, so build round parts from `brep_*` nodes when they go to CAD. On organic meshes (`multipipe`, `lattice_mesh`, `tpms_lattice`) set `crease_angle_deg: 180` and `hidden_lines: false`, or every small facet is drawn.
@@ -559,6 +561,33 @@ Wires: `tpl.drawing` to `page.sheet`, `tpl.paper` to `page.paper`, the model to 
 - **Line widths in pictures**: in a PNG of a sheet, lines are as wide as they are on paper. A 0.05 mm line on A3 is under half a pixel wide at 3640 pixels, so it looks light grey. To judge thin lines, render at 3640 x 2574 or more (about 220 dpi) and look at it at full size.
 - **Colours**: a sheet with viewports is shown as a plotter with a colour plot style prints it: the pure colours of the index, 7 black, 255 white and covering what lies under it, and the picture is exactly the paper. Other drawings have slightly darker colours that read well on a screen. DXF files hold only the index.
 
+### Device Coverage (`device_layout`, `device_coverage`)
+
+What loudspeakers, lights, sensors, cameras and screens cover of a room, on the plan. Both nodes work out geometry only: no sound levels, light levels or picture detail. All lengths are in the model's unit.
+
+- **Angles are full angles**, from edge to edge, as data sheets give them: a loudspeaker's coverage angle (where it is 6 dB down), a light's beam angle (where it has half its intensity; CIE 17-27-077 defines it as a full angle), a camera's field of view. When a source gives the angle from the axis to the edge, double it.
+- **Two heights count**: the device's, and `target_height`, the level that is to be covered. Straight down, a device covers a circle of radius (mounting height - target height) x tan(angle / 2): 90 degrees at 3.2 m cover 2 m around at ears 1.2 m up, but 3.2 m around on the floor. Usual levels: 0 for the floor, about 0.75 m for tables, 1.2 m for people who sit, 1.5 m or more for people who stand.
+- **`device_layout`** spaces devices that look straight down over `area`, a closed outline of any shape at floor level.
+  - `overlap` says how neighbours meet. `none`: circles touch, and the corners between four of them stay open (21% of the floor). `minimum`: as far apart as leaves no gap, 1.41 x the radius in a square grid and 1.73 x in a staggered one. `full`: each circle reaches the middle of the next. These are the edge-to-edge, minimum overlap and full overlap layouts of ceiling loudspeaker guides. `spacing` sets the largest distance yourself, as for a rule of a standard, and takes no care of gaps.
+  - The grid with the fewest devices is fitted from wall to wall, half a step from the walls, so real steps are a little shorter: see `column_spacing` and `row_spacing`. In a corridor a row's steps get longer than in a hall, as its circles only have to meet at the walls.
+  - Where a slanted wall, an inside corner or a column cuts the grid, floor that no device sees gets one of its own, off the grid; `notes` counts them. A gap smaller than `ignore_gaps_percent` of one device's circle stays open instead (1 unless you say otherwise; `notes` counts them too): 5 or so keeps a column in the open, which nearly always hides a little floor, from costing a device; 0 covers every last corner.
+  - Give `radius` instead of `angle_deg` where a maker or a standard does. Wire the `angle_deg` output into `device_coverage` either way.
+- **`device_coverage`** takes the devices' `points` with their heights and gives the `outlines` of what each covers, the `gaps` and the `covered_percent` of `area`.
+  - Straight down unless aimed: `directions` (`[1, 0, -0.5]`) or `aim_at` (a point), one per device.
+  - `shape: "round"` is a cone (oval with a `vertical_angle_deg`), `"rectangular"` a pyramid: a camera with its horizontal and vertical field of view.
+  - `min_distance` and `max_distance` are measured from the device itself, not on the plan.
+  - Walls stop it: the sides of `area` and `obstacles` (closed curves are solid, open ones are screens) reach from the floor to above every device. Leave out what is lower, such as a desk.
+  - A beam that reaches the horizon has no end: give it a `max_distance` or an `area`.
+- **Viewing distances**: put the screen's middle in `points`, the way it faces in `directions`, the eyes' height in `target_height`, the angle people may sit at in `angle_deg`, and the nearest and farthest seat in `min_distance` and `max_distance`. For several bands repeat the point: `max_distance` 4, 6 and 8 times the picture's height is a common rule for reading detail, for slides and for video. Take the factors from the standard the project goes by.
+- **Drawing it**: `outlines` and `gaps` into `drawing_curves` on layers of their own, laid over the plan with `drawing_sheet` and `arrange: "overlay"`; `points` into `insert_blocks` for the devices, which `equipment_list` then counts. Fill gaps with `holes: true`, or a covered spot in the middle of a gap is filled too.
+
+```json
+{ "id": "speakers_at", "op": "device_layout", "inputs": { "mounting_height": 3000, "target_height": 1200, "angle_deg": 110 } },
+{ "id": "cover", "op": "device_coverage", "inputs": { "target_height": 1200 } }
+```
+
+with wires `room.curve` → `speakers_at.area` and `cover.area`, `speakers_at.points` → `cover.points`, `speakers_at.angle_deg` → `cover.angle_deg`.
+
 ### Climate & Energy Analysis
 
 All pure Rust and deterministic; no EnergyPlus or Radiance is needed.
@@ -735,6 +764,7 @@ See `examples/` for complete working graphs:
 - `examples/drawing_layouts.json` — Two A3 sheets of a made-up hall from one model: a plan at 1:200, details at 1:60, 1:50 and 1:40, and a 1:1000 key plan with layers frozen (`drawing_model` + `drawing_layout` → `.dxf` with layout tabs)
 - `examples/drawing_equipment_blocks.json` — A made-up loudspeaker and projector, modelled in 3D, as blocks for their sides, put on the plan and the front elevation of a small hall by the same points, with IDs, elevation and section marks, view titles, and equipment lists on right-angled leaders in columns left and right of the plan.
 - `examples/drawing_sheet_template.json` — An A3 shop drawing of a made-up audio-visual contractor: a plan at 1:50 and as a 1:200 key plan, in a template with logo, notes, legends, revisions and a watermark (`title_block_side` + `drawing_legend` + `drawing_image` + `drawing_layout` → `.dxf` / `.svg`); run with `--file logo.file=examples/files/heron_reed_logo.png --file mark.file=examples/files/heron_reed_logo.png`
+- `examples/drawing_device_coverage.json` — A made-up seminar room with an inside corner and a column on three plans: ceiling loudspeakers spaced and fitted by `device_layout`, what two cameras see and don't, and the 4, 6 and 8 picture height bands in front of a screen (`device_coverage`).
 - `examples/drawing_equipment_list.json` — Two A3 sheets of a made-up training suite, each with a plan, an elevation and a key plan, whose legends and equipment list are counted from the drawing (`equipment_list` + `drawing_legend` + `drawing_on_sheets` → `.dxf` / `.pdf`, `.csv`)
 - `examples/drawing_referenced_plan.json` — Loudspeakers over a made-up architect's plan that stays in its own DWG (`import_dxf` + `drawing_xref` + `equipment_blocks` + `drawing_layout` → `.dxf`); run with `--file plan.file=examples/files/hall_plan.dxf`
 - `examples/drawing_shop_drawing.json` — From a 3D model to a shop drawing: a made-up hall with speakers as solids, cut and looked at, on the paper, layers and dimension style of an office's own DXF template (`drawing_section` + `equipment_blocks` + `dxf_sheet` + `drawing_layers` + `drawing_layout` → `.dxf` / `.svg`); run with `--file template.file=examples/files/heron_template.dxf --file office.file=examples/files/heron_template.dxf`

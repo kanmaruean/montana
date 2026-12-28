@@ -2,6 +2,7 @@ pub mod annotate;
 pub mod blocks;
 pub mod building;
 pub mod climate;
+pub mod coverage;
 pub mod curves;
 pub mod drawing;
 pub mod dxf;
