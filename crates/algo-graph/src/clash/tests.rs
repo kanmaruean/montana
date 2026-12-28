@@ -246,3 +246,82 @@ fn the_example_has_the_mistakes_it_says() {
         (9, 0)
     );
 }
+
+/// Two floors 3 m apart in metres, with a half turn stair through the hole it needs in the upper
+/// one and a room beside it, against a box.
+fn stairwell(floor_thickness_mm: f64, center: [f64; 3], size: [f64; 3]) -> EvalOutput {
+    let slab = |z: f64| json!({ "center": [2, 0.5, z], "width": 9, "depth": 5 });
+    let [size_x, size_y, size_z] = size;
+    let nodes = json!([
+        { "id": "ground", "op": "rectangle", "inputs": slab(0.0) },
+        { "id": "above", "op": "rectangle", "inputs": slab(3.0) },
+        { "id": "den", "op": "rectangle", "inputs": { "center": [5, 0.5, 0], "width": 2, "depth": 4 } },
+        { "id": "stairs", "op": "building_stairs", "inputs": { "starts": [[0, 0, 0]], "height": 3, "shape": "half_left" } },
+        { "id": "base", "op": "building_slabs", "inputs": { "kind": "base" } },
+        { "id": "floor", "op": "building_slabs", "inputs": { "kind": "floor", "thickness_mm": floor_thickness_mm } },
+        { "id": "rooms", "op": "building_rooms", "inputs": { "height": 2.5 } },
+        { "id": "slabs", "op": "merge_lists", "inputs": {} },
+        { "id": "rest", "op": "merge_lists", "inputs": {} },
+        { "id": "all", "op": "merge_lists", "inputs": {} },
+        { "id": "house", "op": "building_join", "inputs": {} },
+        { "id": "duct", "op": "box", "inputs": { "center": center, "size_x": size_x, "size_y": size_y, "size_z": size_z } },
+        { "id": "p", "op": "merge_lists", "inputs": {} }
+    ]);
+    let wires = [
+        ("ground.curve", "base.outlines"),
+        ("above.curve", "floor.outlines"),
+        ("stairs.openings", "floor.openings"),
+        ("den.curve", "rooms.outlines"),
+        ("base.building", "slabs.a"),
+        ("floor.building", "slabs.b"),
+        ("stairs.building", "rest.a"),
+        ("rooms.building", "rest.b"),
+        ("slabs.list", "all.a"),
+        ("rest.list", "all.b"),
+        ("all.list", "house.parts"),
+        ("house.building", "p.a"),
+        ("duct.mesh", "p.b"),
+        ("p.list", "c.parts"),
+    ];
+    try_run(nodes, &wires, json!({ "names": ["", "Duct"] })).unwrap()
+}
+
+#[test]
+fn stairs_are_checked_and_rooms_are_said_to_be_space() {
+    // Through both flights, and through the room beside them.
+    let out = stairwell(200.0, [2.0, 0.5, 1.4], [8.0, 0.2, 0.2]);
+    let clashes = texts(&out, "clashes");
+    assert_eq!(clashes.len(), 1, "{clashes:?}");
+    assert!(
+        clashes[0].contains("Stair 1 (stair)") && clashes[0].contains("Duct"),
+        "{clashes:?}"
+    );
+    // The stair stands on one slab and reaches the edge of the other.
+    let touching = texts(&out, "touching");
+    for slab in ["Base slab 1 (base)", "Floor 1 (floor)"] {
+        assert!(
+            touching
+                .iter()
+                .any(|t| t.contains("Stair 1") && t.contains(slab)),
+            "{touching:?}"
+        );
+    }
+    assert_eq!(texts(&out, "not_checked"), [] as [&str; 0]);
+    let report = texts(&out, "report");
+    assert!(
+        report
+            .iter()
+            .any(|l| l.contains("1 room") && l.contains("space")),
+        "{report:?}"
+    );
+
+    // Under the lower flight there is room for it, and a floor thicker than the stair was made
+    // for runs into the flight that reaches under it.
+    let out = stairwell(400.0, [2.4, -0.3, 0.2], [0.2, 0.2, 0.2]);
+    let clashes = texts(&out, "clashes");
+    assert_eq!(clashes.len(), 1, "{clashes:?}");
+    assert!(
+        clashes[0].contains("Floor 1 (floor)") && clashes[0].contains("Stair 1 (stair)"),
+        "{clashes:?}"
+    );
+}

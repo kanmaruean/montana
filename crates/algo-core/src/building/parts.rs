@@ -1,5 +1,5 @@
-//! A building taken apart: a closed mesh for each member, wall, slab, door and window, with the
-//! name an IFC file gives it.
+//! A building taken apart: a closed mesh for each member, wall, slab, stair, door and window, with
+//! the name an IFC file gives it.
 
 use std::collections::BTreeMap;
 
@@ -9,15 +9,16 @@ use super::{Building, MemberKind, SlabKind, slab, wall};
 use crate::error::Result;
 use crate::geometry::Mesh;
 
-/// One member, wall, slab, door or window of a [`Building`].
+/// One member, wall, slab, stair, door or window of a [`Building`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildingPart {
     /// Its own name, or its kind and number (`Beam 3`) as in an IFC file.
     pub name: String,
-    /// `column`, `beam`, `brace`, `wall`, `door`, `window`, `floor`, `roof`, `base` or `landing`.
+    /// `column`, `beam`, `brace`, `wall`, `door`, `window`, `floor`, `roof`, `base`, `landing` or
+    /// `stair`.
     pub kind: &'static str,
     /// In the building's units, coloured by material. A door or window is a frame and its panels,
-    /// each closed.
+    /// and a stair its flights and landing, each closed.
     pub mesh: Mesh,
     /// The line a member or wall is drawn on, and how far its body reaches from it at most.
     pub line: Option<([DVec3; 2], f64)>,
@@ -51,7 +52,8 @@ impl BuildingPart {
 }
 
 impl Building {
-    /// Every part with a body of its own: members, then walls, doors and windows, then slabs.
+    /// Every part with a body of its own: members, then walls, doors and windows, then slabs, then
+    /// stairs. Rooms are the space between them, and no parts.
     pub fn parts(&self) -> Result<Vec<BuildingPart>> {
         self.check()?;
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -139,6 +141,23 @@ impl Building {
                 in_wall: None,
             });
         }
+        for (body, s) in self.stair_bodies()?.into_iter().zip(&self.stairs) {
+            let pieces = body.meshes()?.into_iter().map(|(mut points, faces)| {
+                points
+                    .iter_mut()
+                    .for_each(|p| *p = s.place(*p, self.unit_m));
+                let colors = vec![s.material.kind.color(); faces.len()];
+                Mesh::new(points, faces)?.with_face_colors(colors)
+            });
+            let pieces = pieces.collect::<Result<Vec<_>>>()?;
+            out.push(BuildingPart {
+                name: called(&s.name, "Stair"),
+                kind: "stair",
+                mesh: Mesh::merge(&pieces.iter().collect::<Vec<_>>())?,
+                line: None,
+                in_wall: None,
+            });
+        }
         Ok(out)
     }
 }
@@ -146,7 +165,10 @@ impl Building {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::building::{BuildingMember, Material, MaterialKind, Slab, SlabFace, Wall, WallSide};
+    use crate::building::{
+        BuildingMember, Material, MaterialKind, Slab, SlabFace, StairShape, Wall, WallSide,
+        stair_for_tests,
+    };
 
     fn material(kind: MaterialKind) -> Material {
         Material {
@@ -218,6 +240,7 @@ mod tests {
                 name: None,
                 key: String::new(),
             }],
+            stairs: vec![stair_for_tests(StairShape::HalfLeft, 18, 9)],
             ..Default::default()
         };
         let parts = b.parts().unwrap();
@@ -231,6 +254,7 @@ mod tests {
                 ("Wall 1", "wall"),
                 ("Wall 2", "wall"),
                 ("Base slab 1", "base"),
+                ("Stair 1", "stair"),
             ]
         );
         assert!(parts.iter().all(|p| p.mesh.stats().is_watertight));

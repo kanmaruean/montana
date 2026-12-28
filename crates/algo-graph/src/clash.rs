@@ -31,7 +31,7 @@ const NOT_TOLD: [u8; 3] = [146, 104, 196];
 const OVERLAP: [[u8; 3]; 3] = [[220, 62, 54], [238, 186, 180], [140, 0, 70]];
 const TOO_CLOSE: [[u8; 3]; 3] = [[240, 160, 36], [246, 222, 176], [168, 92, 0]];
 
-const GEOMETRY: &str = "exact solids, meshes and buildings, in one list (use `merge_lists` to join wires). A building is taken apart into its members, walls, slabs, doors and windows";
+const GEOMETRY: &str = "exact solids, meshes and buildings, in one list (use `merge_lists` to join wires). A building is taken apart into its members, walls, slabs, stairs, doors and windows; its rooms are space and left out";
 
 /// Everything wired to a port as one list; empty when nothing is. One node makes one check, so
 /// parts in different branches are held against each other too.
@@ -111,6 +111,7 @@ impl NodeOp for ClashCheckNode {
             tolerance,
             parts: Vec::new(),
             failed: Vec::new(),
+            rooms: 0,
         };
         for (against, items) in given.iter().enumerate() {
             let [names, kinds] = [["names", "kinds"], ["against_names", "against_kinds"]][against];
@@ -135,7 +136,10 @@ impl NodeOp for ClashCheckNode {
             )?;
         }
         let Taken {
-            mut parts, failed, ..
+            mut parts,
+            failed,
+            rooms,
+            ..
         } = taken;
         if parts.len() < 2 {
             return Err(bad(
@@ -164,6 +168,7 @@ impl NodeOp for ClashCheckNode {
             found: &found,
             unit_mm,
             failed,
+            rooms,
         };
         let clashes = &found.clashes;
         let mm = |v: f64| Value::Number(v * unit_mm);
@@ -237,6 +242,8 @@ struct Taken {
     parts: Vec<ClashPart>,
     /// Parts that have no mesh, and why.
     failed: Vec<(usize, String)>,
+    /// How many rooms the buildings have.
+    rooms: usize,
 }
 
 impl Taken {
@@ -305,12 +312,15 @@ impl Taken {
                 .flat_map(|&(i, b)| std::iter::repeat_n(i, count(b)))
                 .collect()
         };
-        let (members, walls, slabs) = (
+        let (members, walls, slabs, stairs) = (
             from(|b| b.members.len()),
             from(|b| b.walls.len()),
             from(|b| b.slabs.len()),
+            from(|b| b.stairs.len()),
         );
+        self.rooms += whole.rooms.len();
         let (mut member, mut wall, mut slab) = (members.iter(), walls.iter(), slabs.iter());
+        let mut stair = stairs.iter();
         let mut item_of: Vec<usize> = Vec::new();
         for (place, p) in whole.parts()?.into_iter().enumerate() {
             let i = match (p.in_wall, p.kind) {
@@ -319,6 +329,7 @@ impl Taken {
                 (_, "column" | "beam" | "brace") => {
                     *member.next().expect("a member of one of them")
                 }
+                (_, "stair") => *stair.next().expect("a stair of one of them"),
                 _ => *slab.next().expect("a slab of one of them"),
             };
             item_of.push(i);
@@ -379,6 +390,7 @@ struct Told<'a> {
     found: &'a ClashCheck,
     unit_mm: f64,
     failed: Vec<(usize, String)>,
+    rooms: usize,
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -512,6 +524,12 @@ impl Told<'_> {
         }
         if f.joined > 0 {
             out.push(format!("Left out: {} that the building joins (members and walls that meet, doors and windows in their walls)", count(f.joined, "pair")));
+        }
+        if self.rooms > 0 {
+            out.push(format!(
+                "Left out: {}, as they are the space between the parts",
+                count(self.rooms, "room")
+            ));
         }
         for (k, (rule, n)) in spec.ignore.iter().zip(&f.ignored).enumerate() {
             out.push(if f.idle.contains(&k) {
