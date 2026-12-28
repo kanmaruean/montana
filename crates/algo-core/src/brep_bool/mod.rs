@@ -23,7 +23,7 @@ use truck_modeling::{
 
 use truck_topology::{EdgeID, Face, Shell};
 
-use crate::brep::{MeshedShell, mesh_faces, mesh_shell, weld_meshed_shells};
+use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shell, weld_meshed_shells};
 use crate::error::{CoreError, Result};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
@@ -1069,32 +1069,35 @@ fn result_is_sound(solid: &Solid, tol: f64) -> bool {
 }
 
 /// Whether the faces' meshes make one without gaps. If they don't, that can be the mesher's fault,
-/// so they are mended as [`crate::Brep::to_mesh`] does: triangles without area turned over, and
-/// parts of outlines that were missed added. An outline that runs along itself would close with
-/// those too, but is no part of a sound solid, and the next boolean there could fail.
+/// so they are mended as [`crate::Brep::to_mesh`] does: triangles without area turned over, parts
+/// of outlines that were missed added, and edges parted that run closer together than the
+/// tolerance. An outline that runs along itself would close with those too, but is no part of a
+/// sound solid, and the next boolean there could fail.
 fn closes(solid: &Solid, meshed: &[MeshedShell], tolerance: f64, clear: f64) -> bool {
     let is_watertight = |vertices, faces| {
         crate::geometry::Mesh::new(vertices, faces).is_ok_and(|mesh| mesh.stats().is_watertight)
     };
-    let welded = || weld_meshed_shells(solid, meshed);
-    if welded().is_ok_and(|(vertices, faces)| is_watertight(vertices, faces)) {
+    let welded = |meshed: &[MeshedShell]| weld_meshed_shells(solid, meshed);
+    if welded(meshed).is_ok_and(|(vertices, faces)| is_watertight(vertices, faces)) {
         return true;
     }
     if runs_along_itself(solid, clear) {
         return false;
     }
-    let mended = || {
-        welded().is_ok_and(|(vertices, mut faces)| {
+    let mended = |meshed: &[MeshedShell]| {
+        welded(meshed).is_ok_and(|(vertices, mut faces)| {
             crate::flat_triangles::turn_over(&vertices, &mut faces);
             is_watertight(vertices, faces)
         })
     };
-    mended() || {
+    let whole = || {
         for (shell, meshed) in solid.boundaries().iter().zip(meshed) {
             crate::whole_outline::mesh_whole_outlines(shell, meshed, tolerance);
         }
-        mended()
-    }
+        mended(meshed)
+    };
+    let apart = || mesh_faces_apart(solid, tolerance, Outlines::Whole);
+    mended(meshed) || whole() || apart().is_some_and(|meshed| mended(&meshed))
 }
 
 type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
@@ -1641,6 +1644,42 @@ mod tests {
             assert!(solid.to_mesh_auto().unwrap().stats().is_watertight, "{case}");
             let volume = crate::finish::measure(&solid, None).unwrap().volume;
             assert!((volume - exact).abs() < 1e-7, "{case}: {volume} for {exact}");
+        }
+    }
+
+    /// The tip of a cone just reaches the inside of a ball, and pokes through its mesh. The ball
+    /// stays whole there.
+    #[test]
+    fn a_tip_that_only_touches_does_not_cut() {
+        let volume = |solid: &Brep| crate::finish::measure(solid, None).unwrap().volume;
+        let cone = turned(&[(0.0, -3.0), (1.5, -3.0), (0.0, 0.0)], 1.0);
+        for (middle, radius) in [((0.4, 0.4, -0.7), 0.9), ((-0.9, 0.6, -1.8), 2.1), ((0.2, 0.6, -0.9), 1.1)] {
+            let ball = Brep::sphere(DVec3::from(middle), radius).unwrap();
+            let shared = volume(&ball.intersection(&cone, 0.01).unwrap());
+            let left = ball.difference(&cone, 0.01).unwrap();
+            assert!(left.to_mesh_auto().unwrap().stats().is_watertight);
+            let off = volume(&left) + shared - volume(&ball);
+            assert!(off.abs() < 1e-6, "ball of {radius}: {off} off");
+        }
+        // Every attempt failed at the loop around this tip.
+        let cone = turned(&[(0.0, -2.862506949079328), (1.7101449144492333, -2.862506949079328), (0.0, 0.0)], 1.0);
+        let axis = DVec3::new(0.622835661644022, 0.6516178701010173, -0.39074879561109666);
+        let ball = Brep::sphere(DVec3::ZERO, 1.746247894586903).unwrap();
+        let ball = ball.rotate_axis(DVec3::ZERO, axis, 164.92293637492443).unwrap();
+        let ball = ball.translate(DVec3::new(-0.8509323523320848, 0.47897676376604853, -1.447714440376962)).unwrap();
+        let both = volume(&cone.union(&ball, 0.01).unwrap());
+        assert!((both - 25.208425).abs() < 1e-5, "{both}");
+    }
+
+    /// A step on a rod, thinner than the tolerance the result is checked at: the two sides of the
+    /// ring between them are meshed as lines that cross.
+    #[test]
+    fn a_step_thinner_than_the_tolerance_is_sound() {
+        let rod = Brep::cylinder(DVec3::ZERO, 10.0, 40.0).unwrap();
+        for aside in [0.0, 0.005] {
+            let collar = Brep::cylinder(DVec3::new(aside, 0.0, 10.0), 10.01, 20.0).unwrap();
+            let solid = rod.union(&collar, 0.01).unwrap();
+            assert!(result_is_sound(solid.solid(), 0.02), "{aside} aside");
         }
     }
 

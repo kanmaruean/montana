@@ -1131,7 +1131,7 @@ pub(crate) fn mesh_faces_closely(solid: &Solid, tolerance: f64, outlines: Outlin
 
 /// [`mesh_faces_closely`] with more points on the edges that would mesh as one line or cross
 /// another edge of their face; `None` when the solid has none.
-fn mesh_faces_apart(solid: &Solid, tolerance: f64, outlines: Outlines) -> Option<Vec<MeshedShell>> {
+pub(crate) fn mesh_faces_apart(solid: &Solid, tolerance: f64, outlines: Outlines) -> Option<Vec<MeshedShell>> {
     let shells = solid.boundaries();
     let parted: Vec<_> = shells.iter().map(|shell| crate::close_edges::parted(shell, tolerance)).collect();
     if parted.iter().all(Option::is_none) {
