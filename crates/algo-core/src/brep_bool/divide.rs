@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 
+use truck_geometry::prelude::IntersectionCurve;
 use truck_modeling::{
     BoundedCurve, Curve, InnerSpace, Line, MetricSpace, Origin, ParameterDivision1D,
     ParametricCurve, ParametricSurface, ParametricSurface3D, Plane, Point2, Point3, PolylineCurve,
@@ -12,7 +13,9 @@ use crate::error::{CoreError, Result};
 use crate::surface_search::{search_nearest_parameter, search_parameter};
 
 use super::analytic::{build_analytic_curve_for_polyline, exact_path};
-use super::intersection::{SurfaceSeed, double_projection_with_fallback};
+use super::intersection::{
+    SurfaceSeed, double_projection_with_fallback, promote_intersection_curve,
+};
 use super::loops::{BoundaryWire, Loops, LoopsStore, ShapesOpStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -728,22 +731,51 @@ fn bridge(
     None
 }
 
-/// An exact curve on the surface of `domain` from one point to another that stays inside it: a
-/// line, or a conic in the plane that stands on the surface between them.
+/// A curve on the surface of `domain` from one point to another that stays inside it, in the plane
+/// that stands on the surface between them: a line or a conic where it is one, and otherwise a
+/// spline as close as those of other cuts.
 fn path_within(domain: &FaceDomain, from: Point3, to: Point3, tol: f64) -> Option<Curve> {
     const STEPS: usize = 64;
     let middle = from + (to - from) * 0.5;
     let (u, v) = search_nearest_parameter(&domain.surface, middle, None, 100)?;
     let up = domain.surface.normal(u, v);
-    let plane = Plane::new(from, to, from + up);
-    let points = exact_path(&domain.surface, &plane.into(), from, to, STEPS)?;
-    if !points[1..STEPS].iter().all(|&p| domain.contains(p)) {
+    let plane = Surface::Plane(Plane::new(from, to, from + up));
+    let inside = |points: &[Point3]| points[1..STEPS].iter().all(|&p| domain.contains(p));
+    if let Some(points) = exact_path(&domain.surface, &plane, from, to, STEPS) {
+        if !inside(&points) {
+            return None;
+        }
+        if matches!(domain.surface, Surface::Plane(_)) {
+            return Some(Curve::Line(Line(from, to)));
+        }
+        let points = PolylineCurve(points);
+        return build_analytic_curve_for_polyline(&domain.surface, &plane, &points, tol);
+    }
+    // A hyperbola down the side of a cone, or a curve that is no conic: followed point by point.
+    let way = to - from;
+    let mut points = vec![from];
+    for k in 1..STEPS {
+        let (ahead, seeds) = (
+            from + way * (k as f64 / STEPS as f64),
+            [&domain.surface, &plane].map(|surface| SurfaceSeed::new(surface, None)),
+        );
+        let [on_face, on_plane] = seeds;
+        let max_drift = 0.5 * way.magnitude();
+        let found = double_projection_with_fallback(on_face, on_plane, ahead, way, 100, max_drift)?;
+        points.push(found.0);
+    }
+    points.push(to);
+    if !inside(&points) {
         return None;
     }
-    if matches!(domain.surface, Surface::Plane(_)) {
-        return Some(Curve::Line(Line(from, to)));
-    }
-    build_analytic_curve_for_polyline(&domain.surface, &plane.into(), &PolylineCurve(points), tol)
+    let line = PolylineCurve(points);
+    let cut = IntersectionCurve::new_unchecked(
+        Box::new(domain.surface.clone()),
+        Box::new(plane),
+        line,
+        tol,
+    );
+    promote_intersection_curve(&cut, tol, 0.0, 0.0).ok()
 }
 
 fn wire_edges_match_face(
