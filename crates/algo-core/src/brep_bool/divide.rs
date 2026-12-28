@@ -398,7 +398,15 @@ impl FaceDomain {
         let wires = face
             .boundaries()
             .iter()
-            .map(|wire| create_parameter_boundary(face, wire, &mut polys, tol).ok())
+            .map(|wire| {
+                let mut outline = create_parameter_boundary(face, wire, &mut polys, tol).ok()?;
+                // truck takes nothing to be inside a clockwise outline. Those of holes are, and
+                // those around a face that is turned round, such as the wall of a drilled hole.
+                if outline.area() < 0.0 {
+                    outline.reverse();
+                }
+                Some(outline)
+            })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             surface: face.surface(),
@@ -617,4 +625,39 @@ pub(crate) fn divide_faces(
         }
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::DVec3;
+
+    use super::*;
+    use crate::Brep;
+
+    #[test]
+    fn a_face_holds_its_points_whichever_way_it_is_turned() {
+        // The wall of a hole is a face turned round, and the plate around it has a hole in it.
+        let plate = Brep::box_centered(DVec3::ZERO, DVec3::new(8.0, 8.0, 2.0)).unwrap();
+        let drill = Brep::cylinder(DVec3::new(0.0, 0.0, -2.0), 1.0, 4.0).unwrap();
+        let drilled = plate.difference(&drill, 0.01).unwrap();
+        let (mut walls, mut tops) = (0, 0);
+        for face in drilled.solid().face_iter() {
+            let domain = FaceDomain::new(face, 0.01).unwrap();
+            let held = |points: &[(f64, f64, f64)]| {
+                let inside = |&&(x, y, z): &&(f64, f64, f64)| domain.contains(Point3::new(x, y, z));
+                points.iter().filter(inside).count()
+            };
+            let corners: Vec<Point3> = face.vertex_iter().map(|v| v.point()).collect();
+            if corners.iter().all(|p| p.x.hypot(p.y) < 1.01) {
+                let around = (0..12).map(|i| (i as f64 * 30.0 + 7.0).to_radians().sin_cos());
+                let around: Vec<_> = around.map(|(y, x)| (x, y, 0.3)).collect();
+                walls += held(&around);
+            } else if corners.iter().all(|p| (p.z - 1.0).abs() < 1e-9) {
+                assert_eq!(held(&[(3.0, 0.5, 1.0), (-2.0, -2.0, 1.0)]), 2);
+                assert_eq!(held(&[(0.2, 0.1, 1.0), (5.0, 0.0, 1.0)]), 0);
+                tops += 1;
+            }
+        }
+        assert_eq!((walls, tops), (12, 1));
+    }
 }

@@ -1498,6 +1498,31 @@ mod tests {
         }
     }
 
+    /// A countersink as it is usually drawn: a cone that starts with the radius of the hole.
+    #[test]
+    fn a_countersink_cuts_into_a_drilled_hole_exactly() {
+        let pi = std::f64::consts::PI;
+        for (size, axis, angle) in [
+            (10.0, DVec3::X, 90.0),
+            (1.0, DVec3::new(1.0, 2.0, 3.0), 40.0),
+        ] {
+            let case = format!("size {size}, turned {angle} about {axis}");
+            let block = Brep::box_centered(DVec3::Z * 0.5 * size, DVec3::new(4.0, 4.0, 1.0) * size);
+            let drill = Brep::cylinder(DVec3::Z * -size, 0.5 * size, 3.0 * size);
+            let sink = turned(&[(0.0, 0.5), (0.5, 0.5), (1.0, 1.0), (0.0, 1.0)], size);
+            let [block, drill, sink] = [block.unwrap(), drill.unwrap(), sink]
+                .map(|solid| solid.rotate_axis(DVec3::ZERO, axis, angle).unwrap());
+            let exact = 16.0 - pi * 0.125 - pi / 6.0 * 1.75;
+            for [first, second] in [[&drill, &sink], [&sink, &drill]] {
+                let cut = block.difference(first, 0.01).and_then(|cut| cut.difference(second, 0.01));
+                let cut = cut.unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert!(cut.to_mesh_auto().unwrap().stats().is_watertight, "{case}");
+                let volume = crate::finish::measure(&cut, None).unwrap().volume / size.powi(3);
+                assert!((volume - exact).abs() < 1e-8, "{case}: {volume} for {exact}");
+            }
+        }
+    }
+
     #[test]
     fn booleans_of_twisted_lofts_work() {
         let section = |r: f64, z: f64, turn: f64| {
