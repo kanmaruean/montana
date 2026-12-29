@@ -25,6 +25,9 @@ pub struct EvalOutput {
     /// Nodes that did not run because no declared output depends on them, in topological
     /// order. Empty when `GraphDoc::outputs` is omitted (then every node runs).
     pub skipped_nodes: Vec<String>,
+    /// Nodes whose exact solids only came out with a part moved, and by how much. Nodes inside a
+    /// group are named as `group node/inner node`.
+    pub moved: BTreeMap<String, f64>,
 }
 
 /// Structured, AI-readable inspection report for an evaluated graph.
@@ -36,6 +39,9 @@ pub struct InspectionReport {
     pub eval_order: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped_nodes: Vec<String>,
+    /// What to know about the results before relying on them, such as solids that aren't exact.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub outputs: Vec<OutputSummary>,
 }
 
@@ -221,11 +227,13 @@ impl OutputSummary {
                         face_count: 0,
                         edge_count: 0,
                         vertex_count: 0,
+                        moved_by: 0.0,
                     });
                     entry.shell_count += s.shell_count;
                     entry.face_count += s.face_count;
                     entry.edge_count += s.edge_count;
                     entry.vertex_count += s.vertex_count;
+                    entry.moved_by = entry.moved_by.max(s.moved_by);
                     if let Ok(m) = b.to_mesh(default_tolerance(b)) {
                         meshes.push(m);
                     }
@@ -458,8 +466,21 @@ impl EvalOutput {
             wire_count: doc.wires.len(),
             eval_order: self.eval_order.clone(),
             skipped_nodes: self.skipped_nodes.clone(),
+            notes: self.notes(),
             outputs,
         }
+    }
+
+    /// What to know about the results before relying on them, one sentence or two each.
+    pub fn notes(&self) -> Vec<String> {
+        self.moved
+            .iter()
+            .map(|(node, by)| {
+                format!(
+                    "'{node}' is not exact: it only came out with one solid moved by {by:.1e}, so its faces, and whatever is made or measured from it, can be off by that much"
+                )
+            })
+            .collect()
     }
 }
 
@@ -939,6 +960,8 @@ struct CachedNode {
     signature: u64,
     /// Everything the node put in the values map: its outputs, and for a `loop_end`, its body's.
     values: Vec<((String, String), DataTree<Value>)>,
+    /// What the run added to [`EvalOutput::moved`].
+    moved: Vec<(String, f64)>,
     /// How long the run that gave them took.
     took: Duration,
 }
@@ -1120,6 +1143,7 @@ fn evaluate_inner(
         order: &level.order,
         given: BTreeMap::new(),
         passes: 0,
+        moved: BTreeMap::new(),
     };
     let mut values: BTreeMap<(String, String), DataTree<Value>> = BTreeMap::new();
     ev.run_level(cache, &BTreeMap::new(), &mut values)?;
@@ -1157,6 +1181,7 @@ fn evaluate_inner(
         graph_name: doc.name.clone(),
         values,
         outputs,
+        moved: ev.moved,
         eval_order: level.order,
         skipped_nodes,
     })
@@ -1205,6 +1230,8 @@ pub(crate) struct Evaluator<'a> {
     pub given: BTreeMap<(String, String), DataTree<Value>>,
     /// Loop passes run so far, over all loops, in groups and out.
     pub passes: u64,
+    /// See [`EvalOutput::moved`].
+    pub moved: BTreeMap<String, f64>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -1249,6 +1276,7 @@ impl<'a> Evaluator<'a> {
                 for (key, tree) in &hit.values {
                     values.insert(key.clone(), tree.clone());
                 }
+                self.moved.extend(hit.moved.iter().cloned());
                 cache.reused.push(node_id.clone());
                 continue;
             }
@@ -1276,11 +1304,18 @@ impl<'a> Evaluator<'a> {
                 .filter(|(key, _)| touched(&key.0))
                 .map(|(key, tree)| (key.clone(), tree.clone()))
                 .collect();
+            let moved = self
+                .moved
+                .iter()
+                .filter(|(path, _)| touched(path.split('/').next().unwrap_or(path)))
+                .map(|(path, by)| (path.clone(), *by))
+                .collect();
             cache.nodes.insert(
                 node_id.clone(),
                 CachedNode {
                     signature,
                     values: added,
+                    moved,
                     took,
                 },
             );
@@ -1356,6 +1391,7 @@ impl<'a> Evaluator<'a> {
             order: &group.level.order,
             given,
             passes: self.passes,
+            moved: BTreeMap::new(),
         };
         let mut inner_values = BTreeMap::new();
         let result = match cache {
@@ -1363,6 +1399,9 @@ impl<'a> Evaluator<'a> {
             None => inner.run_level(None, &BTreeMap::new(), &mut inner_values),
         };
         self.passes = inner.passes;
+        for (at, by) in inner.moved {
+            self.note_moved(format!("{node_id}/{at}"), by);
+        }
         result.map_err(|err| match err {
             GraphError::Eval { node_id: at, op, message } => GraphError::Eval {
                 node_id: format!("{node_id}/{at}"),
@@ -1473,10 +1512,26 @@ impl<'a> Evaluator<'a> {
                 ));
             }
         }
+        // Only the node that moved a solid is named, not those that go on with it: a scaled solid
+        // is off by more than the one it was made from, but nothing was moved again.
+        let farthest = |trees: &BTreeMap<String, DataTree<Value>>| {
+            let solids = trees.values().flat_map(DataTree::iter_items);
+            solids.fold(0.0_f64, |by, v| if let Value::Brep(b) = v { by.max(b.moved_by()) } else { by })
+        };
+        let (before, after) = (farthest(&node_inputs), farthest(&produced));
+        if after > before && node.op != "scale_brep" {
+            self.note_moved(node.id.clone(), after - before);
+        }
         for (out_name, out_tree) in produced {
             values.insert((node.id.clone(), out_name), out_tree);
         }
         Ok(())
+    }
+
+    /// Keep that node `at` moved a solid; of the passes of a loop, the farthest counts.
+    fn note_moved(&mut self, at: String, by: f64) {
+        let farthest = self.moved.entry(at).or_insert(by);
+        *farthest = farthest.max(by);
     }
 }
 

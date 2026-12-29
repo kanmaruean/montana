@@ -365,6 +365,21 @@ impl<'a> Sheet<'a> {
         solve([sx.length_squared(), sx.dot(sy), sy.length_squared()], DVec2::new(sx.dot(by), sy.dot(by)))
     }
 
+    /// How the nearest place moves from `at` while the edge goes on: `slopes` are the squares of
+    /// the surface's, less its bend under the gap, and `along` is the edge's way along them. Beside
+    /// an edge that runs out past the rim of the surface the place stays at the rim, and moves
+    /// along that only: what lies beyond is the strip's, and would count twice.
+    fn step(&self, at: DVec2, slopes: [f64; 3], along: DVec2) -> Option<DVec2> {
+        let (low, high) = self.bounds;
+        if at.y <= low.y || at.y >= high.y {
+            Some(DVec2::new(along.x / slopes[0], 0.0))
+        } else if at.x <= low.x || at.x >= high.x {
+            Some(DVec2::new(0.0, along.y / slopes[2]))
+        } else {
+            solve(slopes, along)
+        }
+    }
+
     /// The sums per area of (x, y).
     fn density(&self, at: DVec2) -> Sums {
         let (sx, sy) = self.slopes(at);
@@ -577,7 +592,7 @@ impl EdgePath {
                 *slope -= bend.dot(gap);
             }
         }
-        let step = solve(slopes, DVec2::new(sx.dot(along), sy.dot(along)))?;
+        let step = sheet.step(at, slopes, DVec2::new(sx.dot(along), sy.dot(along)))?;
         let mut out = sheet.across(at).times(step.y * sheet.sense());
         if off > 1e-9 * sheet.scale.size {
             let normal = if sheet.swapped { sy.cross(sx) } else { sx.cross(sy) }.normalize_or_zero();
