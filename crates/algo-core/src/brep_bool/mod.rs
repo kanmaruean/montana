@@ -12,6 +12,7 @@ mod outline;
 mod pipe;
 mod polyline;
 mod sphere_cylinder;
+mod tips;
 mod turn;
 
 use std::collections::{HashMap, HashSet};
