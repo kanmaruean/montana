@@ -26,6 +26,7 @@ use super::intersection::{
     IntersectionCurveWithParameters, curve_surface_projection, intersection_curves,
     promote_intersection_curve,
 };
+use super::tips::{lead_around_tips, up_at_tip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapesOpStatus {
@@ -347,6 +348,17 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         self.push(r#loop);
     }
 
+    /// Notes the side of the other solid that the face is on along `edges` of its own outline:
+    /// `status` to the left of them.
+    fn tell_side_along(&mut self, edges: &[Edge<P, C>], status: ShapesOpStatus) {
+        for wire in self.iter_mut().filter(|wire| wire.status == ShapesOpStatus::Unknown) {
+            let along = |own: &Edge<P, C>| edges.iter().find(|edge| edge.id() == own.id()).map(|edge| edge.orientation() == own.orientation());
+            if let Some(forward) = wire.edge_iter().find_map(along) {
+                wire.status = if forward { status } else { status.not() };
+            }
+        }
+    }
+
     /// Adds a cut between the corners `[start, end]`, as [`Loops::corners`] gives them.
     fn add_edge(
         &mut self,
@@ -447,8 +459,13 @@ impl Loops<Point3, Curve> {
             (1..=8).map(away).fold(0.0, f64::max)
         };
         let reach = sides.iter().flatten().chain([&curve]).map(far).fold(f64::INFINITY, f64::min);
-        let (u, v) = search_nearest_parameter(surface, center, None, 100)?;
-        let up = surface.normal(u, v);
+        let up = match up_at_tip(surface, center) {
+            Some(up) => up,
+            None => {
+                let (u, v) = search_nearest_parameter(surface, center, None, 100)?;
+                surface.normal(u, v)
+            }
+        };
         let out = [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()]
             .into_iter()
             .map(|axis| up.cross(axis))
@@ -1002,13 +1019,19 @@ fn create_poly_independent_loop(
 
 /// Where a cut comes from.
 #[derive(Clone, Copy, Debug)]
-enum Origin {
+pub(crate) enum Origin {
     Meshes,
     /// A boundary edge of the first or the second face.
     Edge(usize),
     /// The closed form of the crossing, and which of the two faces have an edge along it.
     ClosedForm([bool; 2]),
 }
+
+/// A cut between two faces, one of each solid: as it was found, and moved onto both surfaces.
+pub(crate) type Crossing = (
+    [usize; 2],
+    (PolylineCurve<Point3>, Option<IntersectionCurveWithParameters>, Origin),
+);
 
 pub(crate) struct LoopsStoreQuadruple {
     pub(crate) geom_loops_store0: LoopsStore<Point3, Curve>,
@@ -1102,7 +1125,7 @@ pub(crate) fn create_loops_stores(
     let mut exact0: Vec<Option<Option<ExactFace>>> = (0..store0_len).map(|_| None).collect();
     let mut exact1: Vec<Option<Option<ExactFace>>> = (0..store1_len).map(|_| None).collect();
 
-    let mut crossings = Vec::new();
+    let mut crossings: Vec<Crossing> = Vec::new();
 
     for face_index0 in 0..store0_len {
         for face_index1 in 0..store1_len {
@@ -1223,6 +1246,7 @@ pub(crate) fn create_loops_stores(
             crossings.extend(contacts);
         }
     }
+    lead_around_tips(&mut crossings, [geom_shell0, geom_shell1], tol)?;
     // Edges of a face first: their ends are exact, and the curves from the meshes join onto them.
     crossings.sort_by_key(|(_, (_, _, origin))| match origin {
         Origin::Edge(_) | Origin::ClosedForm([true, _] | [_, true]) => 0,
@@ -1273,6 +1297,15 @@ pub(crate) fn create_loops_stores(
             Origin::Meshes if along[0] || along[1] => continue,
             // Only the meshes cross there.
             Origin::Meshes if maybe_ic.is_none() && stay_apart(&polyline, [&surface0, &surface1]) => continue,
+            Origin::Meshes
+                if maybe_ic.as_ref().is_some_and(|ic| {
+                    [&geom_shell0[face_index0], &geom_shell1[face_index1]]
+                        .into_iter()
+                        .any(|face| runs_outside(ic.leader(), face))
+                }) =>
+            {
+                continue;
+            }
             Origin::Meshes => {}
         }
         let ic_with_params = maybe_ic.ok_or_else(|| {
@@ -1446,6 +1479,14 @@ pub(crate) fn create_loops_stores(
                     && pedges.last().is_some_and(|e| e.back() == &pv1);
                 if !ends_match {
                     continue;
+                }
+                if cross_clearly(leader, [&surface0, &surface1]) {
+                    let (src_store, src_status) = if along[0] {
+                        (&mut geom_loops_store0, status0)
+                    } else {
+                        (&mut geom_loops_store1, status1)
+                    };
+                    src_store[src].tell_side_along(&gedges, src_status);
                 }
                 let dst_surface = if along[0] { surface1 } else { surface0 };
                 let (dst_geom, dst_poly) = if along[0] {
@@ -2147,6 +2188,69 @@ fn runs_along_an_edge(
                 })
             })
     })
+}
+
+/// Whether a cut on both surfaces lies outside of `face` from end to end, or on its outline. Where
+/// an edge only touches the other solid, as the rim of a cone does the wall of a rod around it,
+/// the meshes cross, but the surfaces go on to cross beyond the edge, where the face has ended.
+fn runs_outside(leader: &PolylineCurve<Point3>, face: &Face<Point3, Curve, Surface>) -> bool {
+    const SAMPLES: usize = 8;
+    let surface = face.surface();
+    let (t0, t1) = leader.range_tuple();
+    let mut farthest = 0.0f64;
+    // The middle first: nearly every cut is inside there, and settled.
+    for i in [4, 2, 6, 1, 3, 5, 7] {
+        let p = leader.subs(t0 + (t1 - t0) * i as f64 / SAMPLES as f64);
+        match depth_within(p, face, &surface) {
+            Some(depth) if depth <= TOLERANCE => farthest = farthest.min(depth),
+            _ => return false,
+        }
+    }
+    farthest < -3.0 * TOLERANCE
+}
+
+/// How far a point of the surface of `face` is from the outline of the face, less than zero
+/// outside of it. `None` where it is nearest to a corner that doesn't tell.
+pub(crate) fn depth_within(
+    p: Point3,
+    face: &Face<Point3, Curve, Surface>,
+    surface: &Surface,
+) -> Option<f64> {
+    let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+    let up = surface.normal(u, v);
+    // For each edge how far off it is, and on which side of it the point is.
+    let sides: Vec<(f64, f64)> = face
+        .absolute_boundaries()
+        .iter()
+        .flat_map(|wire| wire.edge_iter())
+        .map(|edge| {
+            let curve = edge.oriented_curve();
+            let (t0, t1) = curve.range_tuple();
+            let t = curve.search_nearest_parameter(p, None, 100)?.clamp(t0, t1);
+            let to = p - curve.subs(t);
+            let within = up.cross(curve.der(t)).normalize();
+            Some((to.magnitude(), to.dot(within)))
+        })
+        .collect::<Option<_>>()?;
+    let off = sides.iter().map(|side| side.0).fold(f64::INFINITY, f64::min);
+    let mut nearest = sides.iter().filter(|side| side.0 <= off + TOLERANCE * 0.1).map(|side| side.1);
+    let first = nearest.next()?;
+    // Two edges meet where it is nearest: only when both agree is there no doubt.
+    nearest.all(|side| (side < 0.0) == (first < 0.0)).then_some(if first < 0.0 { -off } else { off })
+}
+
+/// Whether two surfaces cross in the middle of `leader` at an angle that leaves no doubt about the
+/// side of each other they go on to.
+fn cross_clearly(leader: &PolylineCurve<Point3>, surfaces: [&Surface; 2]) -> bool {
+    let p = leader[leader.len() / 2];
+    let normals = surfaces.map(|surface| {
+        let (u, v) = search_nearest_parameter(surface, p, None, 100)?;
+        Some(surface.normal(u, v))
+    });
+    let [Some(a), Some(b)] = normals else {
+        return false;
+    };
+    a.cross(b).magnitude() > 1e-3
 }
 
 /// Whether two surfaces don't meet along a cut that their meshes give: put on either of them, its

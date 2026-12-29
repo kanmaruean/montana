@@ -3,6 +3,8 @@ mod closed_form;
 mod collision;
 mod coplanar;
 mod divide;
+#[cfg(test)]
+mod hard_cases;
 mod intersection;
 mod loops;
 mod multi;
@@ -10,6 +12,7 @@ mod outline;
 mod pipe;
 mod polyline;
 mod sphere_cylinder;
+mod tips;
 mod turn;
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +30,7 @@ use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shel
 use crate::error::{CoreError, Result};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
+use analytic::{AnalyticSurface, recognize_surface};
 use coplanar::CoplanarInfo;
 use divide::{
     ClassifiedShells, FaceClassification, FaceDomain, FacesClassification, divide_faces,
@@ -598,20 +602,34 @@ fn classify_unknown_into(
     Ok(())
 }
 
+/// What a boolean gives.
+pub(crate) struct Found {
+    pub solid: Solid,
+    /// How far one of the two solids was moved to get it ([`boolean_with_shift`]); 0 for an exact
+    /// result.
+    pub moved_by: f64,
+}
+
+impl Found {
+    fn exact(solid: Solid) -> Self {
+        Self { solid, moved_by: 0.0 }
+    }
+}
+
 /// A boolean of two solids as the user asks for one: the result of the first meshing is checked
 /// for gaps and stray faces too, and solved another way when it has them.
-pub(crate) fn boolean_checked(a: &Solid, b: &Solid, op: BoolOp, tol: f64) -> Result<Solid> {
+pub(crate) fn boolean_checked(a: &Solid, b: &Solid, op: BoolOp, tol: f64) -> Result<Found> {
     boolean_with(a, b, op, tol, true)
 }
 
 /// A boolean of two solids inside a larger operation, such as merging a pipe network or
 /// [`union_all`]. The result of the first meshing is trusted as it is: checking it means meshing
 /// the whole result, which on a growing union costs more than the booleans themselves.
-pub(crate) fn boolean(a: &Solid, b: &Solid, op: BoolOp, tol: f64) -> Result<Solid> {
+pub(crate) fn boolean(a: &Solid, b: &Solid, op: BoolOp, tol: f64) -> Result<Found> {
     boolean_with(a, b, op, tol, false)
 }
 
-fn boolean_with(a: &Solid, b: &Solid, op: BoolOp, tol: f64, check_first: bool) -> Result<Solid> {
+fn boolean_with(a: &Solid, b: &Solid, op: BoolOp, tol: f64, check_first: bool) -> Result<Found> {
     if !tol.is_finite() || tol <= 0.0 {
         return Err(CoreError::InvalidParameter(format!(
             "{} failed: tolerance must be finite and > 0, got {tol}",
@@ -639,9 +657,9 @@ fn boolean_with(a: &Solid, b: &Solid, op: BoolOp, tol: f64, check_first: bool) -
                         "brep_union failed combining disjoint shells: {e}"
                     ))
                 })?;
-                maybe_promote(solid, tol)
+                maybe_promote(solid, tol).map(Found::exact)
             }
-            BoolOp::Difference => Ok(a.clone()),
+            BoolOp::Difference => Ok(Found::exact(a.clone())),
             BoolOp::Intersection => Err(CoreError::InvalidParameter(
                 "brep_intersection failed: solids are disjoint (empty intersection)".into(),
             )),
@@ -666,8 +684,11 @@ fn boolean_with(a: &Solid, b: &Solid, op: BoolOp, tol: f64, check_first: bool) -
         let sa = builder::transformed(a, up);
         let sb = builder::transformed(b, up);
         let scaled_tol = (tol * scale).min(0.05);
-        let res = boolean_at_scale(&sa, &sb, op, scaled_tol, check_first)?;
-        return Ok(builder::transformed(&res, down));
+        let found = boolean_at_scale(&sa, &sb, op, scaled_tol, check_first)?;
+        return Ok(Found {
+            solid: builder::transformed(&found.solid, down),
+            moved_by: found.moved_by * inv_scale,
+        });
     }
 
     boolean_at_scale(a, b, op, tol, check_first)
@@ -737,7 +758,7 @@ fn boolean_at_scale(
     op: BoolOp,
     tol: f64,
     check_first: bool,
-) -> Result<Solid> {
+) -> Result<Found> {
     let mut rough = None;
     let crossing = CrossingCheck::new(a, b, tol);
     let first_error = match boolean_with_meshes(
@@ -751,21 +772,26 @@ fn boolean_at_scale(
         &crossing,
         false,
     ) {
-        Ok(solid) => return Ok(solid),
+        Ok(solid) => {
+            let better = has_cap_sliver(a, b, &solid, tol)
+                .then(|| boolean_with_turn(a, b, op, tol, &crossing))
+                .flatten();
+            return Ok(Found::exact(better.unwrap_or(solid)));
+        }
         Err(AttemptError::Empty(e)) => return Err(e),
         Err(AttemptError::Failed(e)) => e,
     };
     if let Some(solid) = boolean_with_turn(a, b, op, tol, &crossing) {
-        return Ok(solid);
+        return Ok(Found::exact(solid));
     }
     if let Some(solid) = boolean_at_finer_tolerance(a, b, op, tol, &crossing) {
-        return Ok(solid);
+        return Ok(Found::exact(solid));
     }
     if let Some(result) = boolean_with_shift(a, b, op, tol, &crossing) {
         return result;
     }
     // Nothing better: keep the first meshing's result, gaps and all, as before these checks.
-    rough.ok_or(first_error)
+    rough.map(Found::exact).ok_or(first_error)
 }
 
 /// Runs the meshing attempts in order and returns the first sound result. The first attempt's
@@ -933,16 +959,18 @@ const SHIFT_DIRECTIONS: [[f64; 3]; 6] = [
 /// cylinders touching along a line), the exact contact is too fine for the mesh-based crossing
 /// search and every meshing fails. Moving one solid by much less than the tolerance turns the
 /// contact into a clear crossing or a clear gap, and the result is still within the tolerance of
-/// the exact one. Each offset is tried both ways and the side with fewer faces wins: that is the
-/// side where the contact disappears instead of leaving a sliver. A union first keeps the side
-/// with fewer pieces, so solids that overlap by less than the offset are not pulled apart.
+/// the exact one. It isn't exact, so it says how far the solid was moved.
+///
+/// Each offset is tried both ways and the side with fewer faces wins: that is the side where the
+/// contact disappears instead of leaving a sliver. A union first keeps the side with fewer
+/// pieces, so solids that overlap by less than the offset are not pulled apart.
 fn boolean_with_shift(
     a: &Solid,
     b: &Solid,
     op: BoolOp,
     tol: f64,
     crossing: &CrossingCheck,
-) -> Option<Result<Solid>> {
+) -> Option<Result<Found>> {
     for (index, (step, attempts)) in SHIFT_STEPS.into_iter().enumerate() {
         // The last, slow step pulls a touching contact apart. Surfaces already seen to cross
         // well past the tolerance do not just touch, so it cannot help them.
@@ -973,7 +1001,14 @@ fn boolean_with_shift(
                 }
             }
             if let Some((_, result)) = best {
-                return Some(result);
+                let moved_by = step * tol;
+                return Some(match result {
+                    Ok(solid) => Ok(Found { solid, moved_by }),
+                    Err(CoreError::InvalidParameter(what)) => Err(CoreError::InvalidParameter(format!(
+                        "{what}; this isn't exact: it was found with one solid moved by {moved_by:.1e}, so something thinner than that can be left"
+                    ))),
+                    Err(e) => Err(e),
+                });
             }
         }
     }
@@ -1251,7 +1286,11 @@ fn boolean_attempt(
         }
     }
 
-    if combined.is_empty() {
+    let mut components = shell_connected_components(&combined);
+    if op == BoolOp::Difference {
+        components.retain(|component| !is_pole_lens(component));
+    }
+    if components.is_empty() {
         return Err(AttemptError::Empty(CoreError::InvalidParameter(match op {
             BoolOp::Intersection => {
                 "brep_intersection failed: solids have empty intersection".into()
@@ -1263,7 +1302,6 @@ fn boolean_attempt(
         })));
     }
 
-    let components = shell_connected_components(&combined);
     let solid = Solid::try_new(components)
         .map_err(|e| {
             CoreError::InvalidParameter(format!(
@@ -1274,6 +1312,85 @@ fn boolean_attempt(
         .map_err(failed)?;
 
     maybe_promote(solid, tess_tol).map_err(failed)
+}
+
+/// Whether a face of the other solid shows as a sliver beside the flat cap at the pole of a ball,
+/// as the end of a rod does with a ball of the rod's radius on it. It is no part of the shape,
+/// and later booleans fail on it; with the ball turned it is gone.
+fn has_cap_sliver(a: &Solid, b: &Solid, result: &Solid, tol: f64) -> bool {
+    let is_ball = |solid| matches!(turn::round(solid), Some(turn::Round::Ball(_)));
+    if !is_ball(a) && !is_ball(b) {
+        return false;
+    }
+    result.face_iter().any(|face| {
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return false;
+        }
+        let points: Vec<Point3> = face
+            .absolute_boundaries()
+            .iter()
+            .flat_map(|wire| wire.edge_iter())
+            .flat_map(|edge| points_along(&edge.curve()))
+            .collect();
+        let farthest = |from: Point3| {
+            let off = |p: &Point3| (p - from).magnitude();
+            points.iter().copied().max_by(|p, q| off(p).total_cmp(&off(q))).unwrap_or(from)
+        };
+        let Some(&first) = points.first() else {
+            return false;
+        };
+        let from = farthest(first);
+        let along = farthest(from) - from;
+        let width = 0.1 * tol * along.magnitude();
+        points.iter().all(|p| (p - from).cross(along).magnitude() < width)
+    })
+}
+
+/// Points of a curve: its ends and three between them.
+fn points_along(curve: &Curve) -> [Point3; 5] {
+    let (t0, t1) = curve.range_tuple();
+    [0.0, 0.25, 0.5, 0.75, 1.0].map(|part| curve.subs(t0 + (t1 - t0) * part))
+}
+
+/// Whether a piece is only what lies between the flat cap at the pole of one ball and another ball
+/// in the same place that is turned: no part of either shape, but of how balls are built.
+fn is_pole_lens(piece: &Shell<Point3, Curve, Surface>) -> bool {
+    let surfaces = piece.face_iter().map(|face| recognize_surface(&face.surface()));
+    let Some(surfaces) = surfaces.collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let ball = surfaces.iter().find_map(|surface| match *surface {
+        AnalyticSurface::Sphere { center, radius, .. } => Some((center, radius)),
+        _ => None,
+    });
+    let Some((center, radius)) = ball else {
+        return false;
+    };
+    let near = 1e-6 * radius;
+    // The way out to each cap, and how far off the center it is.
+    let mut caps = Vec::new();
+    for surface in surfaces {
+        match surface {
+            AnalyticSurface::Sphere { center: c, radius: r, .. }
+                if c.distance(center) <= near && (r - radius).abs() <= near => {}
+            AnalyticSurface::Plane { origin, normal } => {
+                let off = (origin - center).dot(normal);
+                let rim = (radius * radius - off * off).max(0.0).sqrt();
+                if (rim - radius * crate::brep::POLE_CAP).abs() > near {
+                    return false;
+                }
+                caps.push((normal * off.signum(), off.abs()));
+            }
+            _ => return false,
+        }
+    }
+    // All of it lies beyond one of them. A whole ball has two caps, and lies between them.
+    let points: Vec<Point3> =
+        piece.edge_iter().flat_map(|edge| points_along(&edge.curve())).collect();
+    caps.iter().any(|&(out, off)| {
+        let beyond = |p: &Point3| (glam::DVec3::new(p.x, p.y, p.z) - center).dot(out) >= off - near;
+        points.iter().all(beyond)
+    })
 }
 
 fn maybe_promote(solid: Solid, tol: f64) -> Result<Solid> {
