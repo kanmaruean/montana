@@ -66,6 +66,129 @@ fn check(case: &str, a: &Brep, b: &Brep, shared: f64, near: f64) {
     }
 }
 
+/// The tip of the cone lies exactly on the other solid, and the cuts run through it or pass it
+/// by less than the tolerance.
+#[test]
+fn the_tip_of_a_cone_on_another_surface() {
+    let rod = |radius: f64, length: f64| turned((radius, radius), (0.0, length));
+    let cone = |radius: f64, height: f64| turned((radius, 0.0), (-height, 0.0));
+    let cases = [
+        (
+            "a cut around the tip",
+            placed(
+                rod(0.6844645315753338, 1.145071163099973),
+                [
+                    0.48145601093072016,
+                    -0.8763691344324939,
+                    -0.013313517668887791,
+                ],
+                282.18969811554376,
+                [
+                    -0.3877205522532322,
+                    -0.6260909950689391,
+                    -0.7380955299876591,
+                ],
+            ),
+            cone(1.7007901521353708, 1.1577366103345905),
+            1.0981677,
+        ),
+        (
+            "a sliver from the tip",
+            placed(
+                rod(1.1697618315245615, 2.730445891731378),
+                [-0.1002895717009849, -0.7635385361189997, 0.6379270378885723],
+                38.91971539134649,
+                [1.883792626534631, -0.5466207545228183, -1.3320186964257288],
+            ),
+            cone(0.9562712095422001, 1.9935152355533377),
+            0.0010973,
+        ),
+        (
+            "a wide cone",
+            placed(
+                rod(0.5273003643119151, 1.194806712950682),
+                [0.9205573097571563, 0.2866942323740565, 0.26529352908828624],
+                118.67410492489581,
+                [-0.8770958759976365, 0.536716026990115, -0.0674030593377628],
+            ),
+            cone(1.5760609109650856, 1.398292909286126),
+            0.2888227,
+        ),
+        (
+            "on the side of another cone",
+            placed(
+                turned((1.3718060375617416, 0.0), (0.0, 1.2307283191025928)),
+                [0.12493478902430064, -0.8429514129859018, 0.5232821550908506],
+                28.28825731924706,
+                [0.4432698238257603, 0.4997866798752145, -0.6716349047545803],
+            ),
+            cone(1.4207713366587709, 2.6017247928145704),
+            0.2671612,
+        ),
+        (
+            "an outline that comes back to the tip",
+            placed(
+                rod(0.7338696624375216, 0.866517501978991),
+                [0.8077655508565755, 0.49670250059598525, 0.3174924262893025],
+                31.6868385182519,
+                [
+                    -0.8357618681441926,
+                    0.38979664169357386,
+                    -0.2270477918871474,
+                ],
+            ),
+            cone(1.3653450671377274, 2.799599530615498),
+            0.0001632,
+        ),
+        (
+            "an outline narrower than the tolerance",
+            placed(
+                rod(1.1622726221351412, 0.8326809729224819),
+                [-0.7322189916520851, 0.075912527799495, -0.6768254105654536],
+                76.47004039128404,
+                [0.6597277328317638, 0.09583885323869193, -0.9741387666998775],
+            ),
+            cone(1.3611781558206413, 1.2625046969668738),
+            0.5876684,
+        ),
+        (
+            "a narrow tongue the meshes overshoot",
+            placed(
+                rod(0.5049169114714472, 1.4657992182469595),
+                [
+                    -0.6370301649102121,
+                    -0.5912498108667029,
+                    0.49458692880479155,
+                ],
+                203.49109508284022,
+                [
+                    -0.06792283969727919,
+                    1.0225760374106525,
+                    0.28932938671669806,
+                ],
+            ),
+            cone(0.4034447018542494, 1.961583284701075),
+            0.0021602,
+        ),
+        (
+            "on a ball, with a cut across the pole of the ball",
+            placed(
+                Brep::sphere(DVec3::ZERO, 0.8517398741554663).unwrap(),
+                [0.540709382583363, -0.7983818427249398, -0.26499018244728934],
+                351.7228336026636,
+                [0.5438992292996386, 0.47278113888238865, -0.4539960752150838],
+            ),
+            cone(0.8437681946053852, 1.7799561934615808),
+            0.1805150,
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (case, a, b, shared) in &cases {
+            scope.spawn(move || check(case, a, b, *shared, 1e-6));
+        }
+    });
+}
+
 /// The same ball twice, one of them tilted, alone and as the joint of rods.
 #[test]
 fn a_ball_and_itself_turned() {
@@ -117,4 +240,107 @@ fn an_edge_that_runs_past_the_rim_of_its_surface() {
         [-1.0, -1.0, 0.5],
     );
     check("a cone across a rod", &cone, &rod, 0.2463820, 1e-6);
+}
+
+/// Faces and edges that touch without crossing, and cuts that leave a strip narrower than the
+/// tolerance.
+#[test]
+fn touching_faces_and_narrow_strips() {
+    let block =
+        |center: [f64; 3], size: [f64; 3]| Brep::box_centered(center.into(), size.into()).unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let pi = std::f64::consts::PI;
+
+    let rod = placed(turned((0.25, 0.25), (-0.75, 0.75)), z, 0.0, [0.0, 1.0, 1.0]);
+    let around = block([0.5, 0.0, 0.5], [1.5, 2.5, 2.5]);
+    let shared = pi * 0.0625 * 1.5;
+    check(
+        "a rod in a box that touches three of its faces",
+        &rod,
+        &around,
+        shared,
+        1e-6,
+    );
+
+    let around = placed(block([0.0; 3], [2.0, 2.0, 2.5]), y, 90.0, [0.0, 0.0, 0.5]);
+    let cone = placed(
+        turned((0.5, 0.0), (-0.25, 0.25)),
+        z,
+        45.0,
+        [-0.75, 0.25, -0.25],
+    );
+    check(
+        "a cone in a box, its rim touching an edge",
+        &around,
+        &cone,
+        pi / 24.0,
+        1e-6,
+    );
+
+    let rod = placed(turned((1.25, 1.25), (-1.0, 1.0)), y, 45.0, [-0.5, 1.0, 1.0]);
+    let cone = placed(
+        turned((1.25, 0.625), (-0.5, 0.5)),
+        z,
+        90.0,
+        [-1.0, 1.0, 1.0],
+    );
+    check(
+        "the rim of a cone that touches a rod",
+        &rod,
+        &cone,
+        2.5703948,
+        1e-6,
+    );
+
+    let around = block([0.0; 3], [1.5, 1.25, 1.75])
+        .rotate_axis(DVec3::ZERO, DVec3::Y, 30.0)
+        .unwrap();
+    let around = placed(around, x, 30.0, [0.25, 0.0, 0.5]);
+    let cone = placed(turned((0.5, 0.0), (-1.5, 1.5)), z, 135.0, [0.0, -0.5, 0.25]);
+    check(
+        "a strip narrower than the tolerance",
+        &around,
+        &cone,
+        0.1435755,
+        1e-6,
+    );
+}
+
+/// A rod and a box that touch along a line on the side of a plate: the plate has to be moved for
+/// that, and whatever is made of the result says how far it is off.
+#[test]
+fn a_result_with_a_solid_moved_says_so() {
+    let block =
+        |center: [f64; 3], size: [f64; 3]| Brep::box_centered(center.into(), size.into()).unwrap();
+    let rod = placed(
+        turned((0.5, 0.5), (-1.0, 1.0)),
+        [1.0, 0.0, 0.0],
+        90.0,
+        [1.0, 0.5, -1.0],
+    );
+    let beside = rod
+        .union(&block([1.0, 1.0, 0.5], [1.0, 1.0, 2.0]), TOLERANCE)
+        .unwrap();
+    assert_eq!(beside.moved_by(), 0.0);
+    let plate = block([-0.5, 0.0, 0.0], [3.0, 1.5, 1.5]);
+    let both = beside.union(&plate, TOLERANCE).unwrap();
+    let moved_by = both.moved_by();
+    assert!(moved_by > 0.0 && moved_by <= 0.1 * TOLERANCE, "{moved_by}");
+    assert_eq!(both.stats().moved_by, moved_by);
+
+    let far = both.translate(DVec3::new(5e4, 0.0, 0.0)).unwrap();
+    assert_eq!(far.moved_by(), moved_by);
+    let bigger = both
+        .scale_about(DVec3::ONE, DVec3::new(2.0, 10.0, 1.0))
+        .unwrap();
+    assert!((bigger.moved_by() - 10.0 * moved_by).abs() < 1e-12);
+    let hole = turned((0.1, 0.1), (-2.0, 2.0))
+        .translate(DVec3::X * -1.0)
+        .unwrap();
+    let drilled = both.difference(&hole, TOLERANCE).unwrap();
+    assert_eq!(drilled.moved_by(), moved_by);
+    let apart = block([9.0, 0.0, 0.0], [1.0; 3]);
+    let all = Brep::union_all(&[&apart, &both, &hole], TOLERANCE).unwrap();
+    let off: Vec<f64> = all.iter().map(Brep::moved_by).collect();
+    assert_eq!(off, [0.0, moved_by]);
 }

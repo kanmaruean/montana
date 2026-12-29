@@ -15,6 +15,7 @@ use super::polyline::construct_polylines;
 use super::sphere_cylinder::{
     SphereCylinderCurve, is_grazing_sphere_cylinder, sphere_cylinder_curve,
 };
+use super::tips::up_at_tip;
 
 #[derive(Debug, Clone)]
 pub(crate) struct IntersectionCurveWithParameters {
@@ -675,7 +676,10 @@ fn sample_and_refine_hermite(
         if let Some(uv) = uv1_opt {
             hint1 = Some(uv);
         }
+        let at_an_end = idx == 0 || idx + 1 == raw.len();
+        let at_a_tip = at_an_end && [s0, s1].iter().any(|s| up_at_tip(s, pt).is_some());
         let (uv0, uv1, dir) = match (uv0_opt, uv1_opt) {
+            (Some(u0), Some(u1)) if at_a_tip => (u0, u1, chord_dir),
             (Some(u0), Some(u1)) => (u0, u1, intersection_tangent(s0, u0, s1, u1, chord_dir)),
             (Some(u0), None) => (u0, hint1.unwrap_or((0.0, 0.0)), chord_dir),
             (None, Some(u1)) => (hint0.unwrap_or((0.0, 0.0)), u1, chord_dir),

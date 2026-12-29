@@ -727,7 +727,7 @@ pub(crate) fn shell(brep: &Brep, thickness: f64, open: &[usize]) -> Result<Brep>
 
 fn finish(out: Model, brep: &Brep, what: &str) -> Result<Brep> {
     let solid = out.build()?;
-    let result = Brep::placed(solid, brep.origin(), what)?;
+    let result = Brep::placed(solid, brep.origin(), what)?.with_moved_by(brep.moved_by());
     let mesh = result.to_mesh_auto()?;
     let st = mesh.stats();
     if !st.is_watertight {
