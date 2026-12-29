@@ -168,6 +168,13 @@ pub struct BrepStats {
     pub face_count: usize,
     pub edge_count: usize,
     pub vertex_count: usize,
+    /// How far a part was moved to find the solid ([`Brep::moved_by`]); left out when it wasn't.
+    #[serde(default, skip_serializing_if = "is_exact")]
+    pub moved_by: f64,
+}
+
+fn is_exact(moved_by: &f64) -> bool {
+    *moved_by == 0.0
 }
 
 /// Exact double-precision NURBS Boundary Representation (B-Rep) solid backed by `truck`.
@@ -179,6 +186,7 @@ pub struct BrepStats {
 pub struct Brep {
     solid: Solid,
     origin: DVec3,
+    moved_by: f64,
 }
 
 impl PartialEq for Brep {
@@ -220,10 +228,10 @@ impl Brep {
         let (lo, hi) = vertex_bounds(&solid);
         let origin = local_frame(&[lo, hi]);
         if origin == DVec3::ZERO {
-            return Self { solid, origin };
+            return Self { solid, origin, moved_by: 0.0 };
         }
         let solid = builder::transformed(&solid, Matrix4::from_translation(-to_vec3(origin)));
-        Self { solid, origin }
+        Self { solid, origin, moved_by: 0.0 }
     }
 
     /// The solid in its local frame: add `origin()` to its points for world coordinates.
@@ -255,7 +263,19 @@ impl Brep {
                 world,
             ));
         }
-        Ok(Self { solid, origin })
+        Ok(Self { solid, origin, moved_by: 0.0 })
+    }
+
+    /// How far off its exact place a face of this solid can be, because a boolean on the way to
+    /// it only came out with one of its two solids moved by that much; 0 for an exact solid.
+    pub fn moved_by(&self) -> f64 {
+        self.moved_by
+    }
+
+    /// The same solid, made from others that are off by up to `moved_by`.
+    pub(crate) fn with_moved_by(mut self, moved_by: f64) -> Self {
+        self.moved_by = moved_by;
+        self
     }
 
     /// This solid mapped by `p -> linear(p - pivot) + pivot + delta`, where `matrix` is `linear`
@@ -278,11 +298,12 @@ impl Brep {
                 builder::transformed(&self.solid, world_matrix),
                 origin,
                 context,
-            );
+            )
+            .map(|brep| brep.with_moved_by(self.moved_by));
         }
         let shift = linear(self.origin - pivot) + pivot + delta - origin;
         let local = Matrix4::from_translation(to_vec3(shift)) * matrix;
-        Self::placed(builder::transformed(&self.solid, local), origin, context)
+        Ok(Self::placed(builder::transformed(&self.solid, local), origin, context)?.with_moved_by(self.moved_by))
     }
 
     /// `other`'s solid in this solid's local frame, for a boolean between the two.
@@ -316,6 +337,7 @@ impl Brep {
             face_count,
             edge_count,
             vertex_count,
+            moved_by: self.moved_by,
         }
     }
 
@@ -910,7 +932,7 @@ impl Brep {
             return Ok(moved);
         }
         let solid = moved.solid.mapped(|p| *p, Curve::clone, unreflected);
-        Ok(Self { solid, origin: moved.origin }.inverted())
+        Ok(Self { solid, origin: moved.origin, moved_by: self.moved_by }.inverted())
     }
 
     pub fn scale_about(&self, origin: DVec3, factor: DVec3) -> Result<Self> {
@@ -933,6 +955,7 @@ impl Brep {
             back * scale * to_origin,
             "brep scale",
         )
+        .map(|brep| brep.with_moved_by(self.moved_by * factor.abs().max_element()))
     }
 
     /// Exact B-Rep solid boolean union (`a ∪ b`).
@@ -941,14 +964,15 @@ impl Brep {
         if tolerance <= 0.0 {
             return Err(CoreError::InvalidParameter("tolerance must be > 0".into()));
         }
-        let other = self.in_my_frame(other)?;
-        let solid = crate::brep_bool::boolean_checked(
+        let solid = self.in_my_frame(other)?;
+        let found = crate::brep_bool::boolean_checked(
             &self.solid,
-            &other,
+            &solid,
             crate::brep_bool::BoolOp::Union,
             tolerance,
         )?;
-        Self::placed(solid, self.origin, "brep union")
+        let moved_by = self.moved_by.max(other.moved_by) + found.moved_by;
+        Ok(Self::placed(found.solid, self.origin, "brep union")?.with_moved_by(moved_by))
     }
 
     /// Exact B-Rep solid boolean intersection (`a ∩ b`).
@@ -957,14 +981,15 @@ impl Brep {
         if tolerance <= 0.0 {
             return Err(CoreError::InvalidParameter("tolerance must be > 0".into()));
         }
-        let other = self.in_my_frame(other)?;
-        let solid = crate::brep_bool::boolean_checked(
+        let solid = self.in_my_frame(other)?;
+        let found = crate::brep_bool::boolean_checked(
             &self.solid,
-            &other,
+            &solid,
             crate::brep_bool::BoolOp::Intersection,
             tolerance,
         )?;
-        Self::placed(solid, self.origin, "brep intersection")
+        let moved_by = self.moved_by.max(other.moved_by) + found.moved_by;
+        Ok(Self::placed(found.solid, self.origin, "brep intersection")?.with_moved_by(moved_by))
     }
 
     /// Exact B-Rep solid boolean difference (`a \ b`).
@@ -973,14 +998,15 @@ impl Brep {
         if tolerance <= 0.0 {
             return Err(CoreError::InvalidParameter("tolerance must be > 0".into()));
         }
-        let other = self.in_my_frame(other)?;
-        let solid = crate::brep_bool::boolean_checked(
+        let solid = self.in_my_frame(other)?;
+        let found = crate::brep_bool::boolean_checked(
             &self.solid,
-            &other,
+            &solid,
             crate::brep_bool::BoolOp::Difference,
             tolerance,
         )?;
-        Self::placed(solid, self.origin, "brep difference")
+        let moved_by = self.moved_by.max(other.moved_by) + found.moved_by;
+        Ok(Self::placed(found.solid, self.origin, "brep difference")?.with_moved_by(moved_by))
     }
 
     /// Union a slice of B-Rep solids by clustering overlapping bounding boxes deterministically
@@ -1039,7 +1065,7 @@ impl Brep {
     pub(crate) fn inverted(&self) -> Self {
         let mut solid = self.solid.clone();
         solid.not();
-        Self { solid, origin: self.origin }
+        Self { solid, origin: self.origin, moved_by: self.moved_by }
     }
 
     /// [`Brep::to_mesh`] with a chord tolerance of 0.2% of the diagonal of the solid's vertex

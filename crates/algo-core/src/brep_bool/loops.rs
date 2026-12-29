@@ -26,6 +26,7 @@ use super::intersection::{
     IntersectionCurveWithParameters, curve_surface_projection, intersection_curves,
     promote_intersection_curve,
 };
+use super::tips::{lead_around_tips, up_at_tip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapesOpStatus {
@@ -458,8 +459,13 @@ impl Loops<Point3, Curve> {
             (1..=8).map(away).fold(0.0, f64::max)
         };
         let reach = sides.iter().flatten().chain([&curve]).map(far).fold(f64::INFINITY, f64::min);
-        let (u, v) = search_nearest_parameter(surface, center, None, 100)?;
-        let up = surface.normal(u, v);
+        let up = match up_at_tip(surface, center) {
+            Some(up) => up,
+            None => {
+                let (u, v) = search_nearest_parameter(surface, center, None, 100)?;
+                surface.normal(u, v)
+            }
+        };
         let out = [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()]
             .into_iter()
             .map(|axis| up.cross(axis))
@@ -1013,13 +1019,19 @@ fn create_poly_independent_loop(
 
 /// Where a cut comes from.
 #[derive(Clone, Copy, Debug)]
-enum Origin {
+pub(crate) enum Origin {
     Meshes,
     /// A boundary edge of the first or the second face.
     Edge(usize),
     /// The closed form of the crossing, and which of the two faces have an edge along it.
     ClosedForm([bool; 2]),
 }
+
+/// A cut between two faces, one of each solid: as it was found, and moved onto both surfaces.
+pub(crate) type Crossing = (
+    [usize; 2],
+    (PolylineCurve<Point3>, Option<IntersectionCurveWithParameters>, Origin),
+);
 
 pub(crate) struct LoopsStoreQuadruple {
     pub(crate) geom_loops_store0: LoopsStore<Point3, Curve>,
@@ -1113,7 +1125,7 @@ pub(crate) fn create_loops_stores(
     let mut exact0: Vec<Option<Option<ExactFace>>> = (0..store0_len).map(|_| None).collect();
     let mut exact1: Vec<Option<Option<ExactFace>>> = (0..store1_len).map(|_| None).collect();
 
-    let mut crossings = Vec::new();
+    let mut crossings: Vec<Crossing> = Vec::new();
 
     for face_index0 in 0..store0_len {
         for face_index1 in 0..store1_len {
@@ -1234,6 +1246,7 @@ pub(crate) fn create_loops_stores(
             crossings.extend(contacts);
         }
     }
+    lead_around_tips(&mut crossings, [geom_shell0, geom_shell1], tol)?;
     // Edges of a face first: their ends are exact, and the curves from the meshes join onto them.
     crossings.sort_by_key(|(_, (_, _, origin))| match origin {
         Origin::Edge(_) | Origin::ClosedForm([true, _] | [_, true]) => 0,
@@ -2198,7 +2211,7 @@ fn runs_outside(leader: &PolylineCurve<Point3>, face: &Face<Point3, Curve, Surfa
 
 /// How far a point of the surface of `face` is from the outline of the face, less than zero
 /// outside of it. `None` where it is nearest to a corner that doesn't tell.
-fn depth_within(
+pub(crate) fn depth_within(
     p: Point3,
     face: &Face<Point3, Curve, Surface>,
     surface: &Surface,

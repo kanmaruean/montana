@@ -628,6 +628,9 @@ fn main() -> ExitCode {
                     report.node_count,
                     report.wire_count
                 );
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
                 for out_sum in &report.outputs {
                     println!(
                         "  output '{}' -> {} branch(es), {} item(s) [{}]",
@@ -818,6 +821,9 @@ fn main() -> ExitCode {
                     height,
                     out.display()
                 );
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
             }
             ExitCode::SUCCESS
         }

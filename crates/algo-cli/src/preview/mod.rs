@@ -1089,12 +1089,15 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
             })
             .collect()
     };
+    // The page shows its own list of notes, which these go in too.
+    notes.extend(out.notes());
     let report = InspectionReport {
         graph_name: doc.name.clone(),
         node_count: doc.nodes.len(),
         wire_count: doc.wires.len(),
         eval_order: out.eval_order.clone(),
         skipped_nodes: out.skipped_nodes.clone(),
+        notes: Vec::new(),
         outputs: summarize(&declared_outputs),
     };
     let preview_report = summarize(&preview_outputs);
