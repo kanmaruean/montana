@@ -798,6 +798,7 @@ fn montanas_own_files_come_back_the_same() {
         height: 2.5,
         text: "two\nlines".into(),
         given: None,
+        multileader: false,
     };
     on("NOTE", Shape::Note(Box::new(note.clone())));
     on("DOT", Shape::Note(Box::new(Note { end: LeaderEnd::Dot, ink: Ink::ByLayer, ..note })));

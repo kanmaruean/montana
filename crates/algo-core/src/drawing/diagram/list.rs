@@ -132,7 +132,7 @@ pub(super) fn spread(text: &str) -> std::result::Result<Vec<String>, String> {
         if to < from {
             return Err(format!("the range in '{text}' counts down; write the smaller number first"));
         }
-        let long = to - from + 1;
+        let long = (to - from).saturating_add(1);
         if long > MOST as u64 {
             return Err(format!("the range in '{text}' has {long} numbers; {MOST} is the most"));
         }
@@ -209,8 +209,8 @@ pub(super) fn read(spec: &DiagramSpec) -> Result<Lists> {
     if l.devices.is_empty() {
         return Err(bad("`devices` is empty: give a row for each device, such as `CAM-1 | Camera | STAGE | | SDI, LAN`"));
     }
-    let given = l.read_kinds(&spec.kinds, spec)?;
-    l.read_cables(&spec.cables, &ids, given, spec)?;
+    let listed = l.read_kinds(&spec.kinds, spec)?;
+    l.read_cables(&spec.cables, &ids, listed, spec)?;
     l.read_places(&spec.places, &ids);
     l.look_over();
     Ok(l)
@@ -275,8 +275,8 @@ impl Lists {
         Ok(ids)
     }
 
-    /// `kind | colour | line type | thickness | ports`. Says whether there were any.
-    fn read_kinds(&mut self, rows: &[Vec<String>], spec: &DiagramSpec) -> Result<bool> {
+    /// `kind | colour | line type | thickness | ports`. Returns how many were listed.
+    fn read_kinds(&mut self, rows: &[Vec<String>], spec: &DiagramSpec) -> Result<usize> {
         for (n, row) in rows.iter().enumerate().filter(|(_, r)| !is_empty(r)) {
             let n = n + 1;
             let cell = |i: usize| row.get(i).map_or("", |c| c.trim());
@@ -312,11 +312,11 @@ impl Lists {
             let ports = cell(4).split(',').map(tidied).filter(|p| !p.is_empty()).collect();
             self.kinds.push(Kind { name, layer, ports });
         }
-        Ok(!self.kinds.is_empty())
+        Ok(self.kinds.len())
     }
 
     /// `from | to | kind | label | line or text`.
-    fn read_cables(&mut self, rows: &[Vec<String>], ids: &HashMap<String, usize>, given: bool, spec: &DiagramSpec) -> Result<()> {
+    fn read_cables(&mut self, rows: &[Vec<String>], ids: &HashMap<String, usize>, listed: usize, spec: &DiagramSpec) -> Result<()> {
         for (n, row) in rows.iter().enumerate().filter(|(_, r)| !is_empty(r)) {
             let n = n + 1;
             if row.len() > 5 && !is_empty(&row[5..]) {
@@ -340,7 +340,7 @@ impl Lists {
                         None
                     }
                 };
-                let kind = self.kind(&kind, given, &name, spec);
+                let kind = self.kind(&kind, listed, &name, spec);
                 let (from, to) = (self.end(&from, Side::Right, &name, ids), self.end(&to, Side::Left, &name, ids));
                 let (Some(from), Some(to)) = (from, to) else { continue };
                 if matches!((&from, &to), (End::Elsewhere(_), End::Elsewhere(_))) {
@@ -411,12 +411,16 @@ impl Lists {
     }
 
     /// The kind with a name, made up when `kinds` lists none.
-    fn kind(&mut self, name: &str, given: bool, cable: &str, spec: &DiagramSpec) -> usize {
+    fn kind(&mut self, name: &str, listed: usize, cable: &str, spec: &DiagramSpec) -> usize {
         if let Some(i) = self.kinds.iter().position(|k| key(&k.name) == key(name)) {
+            if listed > 0 && !name.is_empty() && i >= listed {
+                let near = meant(name, self.kinds[..listed].iter().map(|k| k.name.as_str()));
+                self.mistakes.push(format!("{cable} is of kind '{name}', which `kinds` doesn't list{near}"));
+            }
             return i;
         }
-        if given && !name.is_empty() {
-            let near = meant(name, self.kinds.iter().map(|k| k.name.as_str()));
+        if listed > 0 && !name.is_empty() {
+            let near = meant(name, self.kinds[..listed].iter().map(|k| k.name.as_str()));
             self.mistakes.push(format!("{cable} is of kind '{name}', which `kinds` doesn't list{near}"));
         }
         self.kinds.push(Kind { name: name.into(), layer: usual_layer(name, self.kinds.len(), spec), ports: Vec::new() });

@@ -398,3 +398,27 @@ fn any_system_can_be_followed() {
         check(&signal_diagram(&s).unwrap(), &format!("seed {seed}, moved"));
     }
 }
+
+#[test]
+fn u64_range_overflow_and_repeated_typo_kinds_are_caught() {
+    // Full u64 range does not overflow in spread().
+    let err = list::spread("A0..18446744073709551615").unwrap_err();
+    assert!(err.contains("is the most"), "{err}");
+
+    // Repeated unlisted cable kinds are each reported and never suggested by meant().
+    let spec = DiagramSpec {
+        devices: vec![
+            vec!["A".into(), "".into(), "".into(), "".into(), "OUT 1..3".into()],
+            vec!["B".into(), "".into(), "".into(), "IN 1..3".into(), "".into()],
+        ],
+        kinds: vec![vec!["video".into(), "5".into()]],
+        cables: vec![
+            vec!["A/OUT 1".into(), "B/IN 1".into(), "vdeo".into(), "C1".into()],
+            vec!["A/OUT 2".into(), "B/IN 2".into(), "vdeo".into(), "C2".into()],
+            vec!["A/OUT 3".into(), "B/IN 3".into(), "vde".into(), "C3".into()],
+        ],
+        ..DiagramSpec::default()
+    };
+    let err = signal_diagram(&spec).unwrap_err().to_string();
+    assert!(err.contains("3 mistakes") && err.contains("did you mean 'video'?") && !err.contains("did you mean 'vdeo'?"), "{err}");
+}

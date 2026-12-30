@@ -64,6 +64,10 @@ impl DimStyle {
     pub(crate) fn gap(&self) -> f64 {
         0.25 * self.text_height
     }
+    /// Between text and line, in letter heights, whoever's style it is.
+    pub(crate) fn clear(&self) -> f64 {
+        self.cad.map_or(self.gap() / self.text_height, |c| c.style.real(147).abs() / c.style.real(140).max(f64::MIN_POSITIVE))
+    }
     /// How far extension lines run past the dimension line.
     pub(crate) fn beyond(&self) -> f64 {
         0.5 * self.text_height

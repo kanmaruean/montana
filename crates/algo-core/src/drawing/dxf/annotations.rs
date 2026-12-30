@@ -13,7 +13,7 @@ use super::{Dxf, dxf_text};
 use crate::drawing::annotate::{Drawn, Measure, leader_line};
 use crate::drawing::text::text_size;
 use crate::drawing::layer_name;
-use crate::drawing::{Align, CadStyle, DimStyle, Dimension, Ends, LeaderEnd, LeaderMeets, Letters, Note, Shape, VAlign};
+use crate::drawing::{Align, CadStyle, DimStyle, Dimension, Ends, Ground, LeaderEnd, LeaderMeets, Letters, Note, Shape, VAlign};
 use crate::error::Result;
 
 /// The block of one dimension: its handles, name and entities.
@@ -38,6 +38,8 @@ pub(super) struct Style {
     other: bool,
     letters: Letters,
     note: Option<NoteLook>,
+    /// The colour behind its texts, or none for the paper's own.
+    ground: Option<Option<u8>>,
     /// The style of an office it is instead, or what that does another way for a kind of dimensions.
     cad: Option<(&'static CadStyle, Option<u8>)>,
 }
@@ -64,7 +66,7 @@ impl NoteLook {
 
 impl Style {
     /// The style of a shape in `letters`, drawn at `scale` on a drawing of scale `usual`.
-    pub(super) fn of(shape: &Shape, scale: f64, usual: f64, letters: Letters) -> Option<Self> {
+    pub(super) fn of(shape: &Shape, scale: f64, usual: f64, letters: Letters, ground: Option<Ground>) -> Option<Self> {
         if let Some(style) = style_of(shape) {
             return Some(Self::cad(style, None));
         }
@@ -75,6 +77,8 @@ impl Style {
             Shape::Leader { height, .. } => {
                 (DimStyle { ends: Ends::Arrow, decimals: 2, text_height: height.min(3.5), cad: None }, true, 1.0)
             }
+            // Those have styles of their own.
+            Shape::Note(n) if n.is_multileader() => return None,
             Shape::Note(n) => {
                 note = Some(NoteLook::of(n));
                 (DimStyle { ends: Ends::Arrow, decimals: 2, text_height: n.height, cad: None }, true, 1.0)
@@ -86,12 +90,13 @@ impl Style {
             // Their text is an entity of its own, with its own style.
             _ => Letters::default(),
         };
-        Some(Self { look, level, times, scale, other: scale != usual, letters, note, cad: None })
+        let ground = ground.filter(|_| matches!(shape, Shape::Dimension(_))).map(|g| g.color);
+        Some(Self { look, level, times, scale, other: scale != usual, letters, note, ground, cad: None })
     }
 
     pub(super) fn cad(style: &'static CadStyle, kind: Option<u8>) -> Self {
         let look = DimStyle { ends: Ends::Arrow, decimals: 0, text_height: 2.5, cad: None };
-        Self { look, level: false, times: 1.0, scale: 1.0, other: false, letters: Letters::default(), note: None, cad: Some((style, kind)) }
+        Self { look, level: false, times: 1.0, scale: 1.0, other: false, letters: Letters::default(), note: None, ground: None, cad: Some((style, kind)) }
     }
 
     /// Whether it takes the place of the style every file has.
@@ -100,12 +105,12 @@ impl Style {
     }
 
     /// Add the style a shape needs to `out`, once.
-    pub(super) fn add(shape: &Shape, scale: f64, usual: f64, letters: Letters, out: &mut Vec<Self>) {
+    pub(super) fn add(shape: &Shape, scale: f64, usual: f64, letters: Letters, ground: Option<Ground>, out: &mut Vec<Self>) {
         if let Some(style) = style_of(shape) {
             let new = Self::records(style).filter(|s| !out.contains(s)).collect::<Vec<_>>();
             return out.extend(new);
         }
-        let Some(s) = Self::of(shape, scale, usual, letters) else { return };
+        let Some(s) = Self::of(shape, scale, usual, letters, ground) else { return };
         // New dimensions start with the first style, which must measure as is.
         for s in [Self { times: 1.0, ..s }, s] {
             if !out.contains(&s) {
@@ -135,6 +140,12 @@ impl Style {
         for (name, v) in [("$DIMDEC", self.look.decimals), ("$DIMADEC", self.look.decimals), ("$DIMZIN", 8), ("$DIMAZIN", 2)] {
             d.put(9, name)?;
             d.put(70, v)?;
+        }
+        if let Some(color) = self.ground {
+            for (name, v) in [("$DIMTFILL", 1 + color.is_some() as u8), ("$DIMTFILLCLR", color.unwrap_or(0))] {
+                d.put(9, name)?;
+                d.put(70, v)?;
+            }
         }
         Ok(())
     }
@@ -191,7 +202,12 @@ impl Style {
             return format!("MONTANA-NOTE-{}MM-{end}-{}MM{gap}{above}{scale}", self.look.text_height, n.size).replace('.', "_");
         }
         let letters = if self.letters == Letters::default() { String::new() } else { format!("-{}", style_name(self.letters)) };
-        format!("MONTANA-{kind}-{}-{}MM{times}{scale}{letters}", self.look.decimals, self.look.text_height).replace('.', "_")
+        let ground = match self.ground {
+            Some(Some(c)) => format!("-BACKGROUND{c}"),
+            Some(None) => "-BACKGROUND".into(),
+            None => String::new(),
+        };
+        format!("MONTANA-{kind}-{}-{}MM{times}{scale}{letters}{ground}", self.look.decimals, self.look.text_height).replace('.', "_")
     }
 }
 
@@ -242,6 +258,10 @@ impl<W: Write> Dxf<'_, W> {
         if style.times != 1.0 {
             self.num(144, style.times)?;
         }
+        if let Some(color) = style.ground {
+            self.put(69, 1 + color.is_some() as u8)?;
+            self.put(70, color.unwrap_or(0))?;
+        }
         // Text level or along the line; over the line, or at its end; zeros at the end dropped.
         let level = style.level as u8;
         for (code, v) in [
@@ -277,7 +297,8 @@ impl<W: Write> Dxf<'_, W> {
             Align::Center => 1,
             Align::Right => 2,
         };
-        if text.contains('\n') {
+        // Only a paragraph can have a background.
+        if text.contains('\n') || self.ground.is_some() {
             self.entity("MTEXT", layer, "AcDbMText")?;
             return self.mtext(at, h, text, angle, (align, valign));
         }
@@ -345,7 +366,18 @@ impl<W: Write> Dxf<'_, W> {
         self.put(7, self.tables.fonts.style_for(self.letters.for_text(text), text))?;
         self.num(50, angle.to_degrees())?;
         self.put(73, 1)?;
-        self.num(44, 1.0)
+        self.num(44, 1.0)?;
+        self.background()
+    }
+
+    /// What is behind the paragraph being written, at its end.
+    pub(super) fn background(&mut self) -> Result<()> {
+        let Some(Ground { color, margin, .. }) = self.ground else { return Ok(()) };
+        // 3 is the colour of the drawing area, whatever the next group says; AutoCAD writes `ByLayer`.
+        self.put(90, if color.is_some() { 1 } else { 3 })?;
+        self.put(63, color.map_or(256, u16::from))?;
+        self.num(45, 1.0 + margin)?;
+        self.put(441, 0)
     }
 
     pub(super) fn solid(&mut self, layer: &str, p: [DVec2; 3]) -> Result<()> {
@@ -360,8 +392,13 @@ impl<W: Write> Dxf<'_, W> {
     pub(super) fn leader(&mut self, layer: &str, shape: &Shape, scale: f64) -> Result<()> {
         let Shape::Leader { tip, out, height, text } = shape else { return Ok(()) };
         let (points, at, align) = leader_line(*tip, *out, *height, scale);
+        // The line goes over the text's background, which reaches past its end.
+        let first = self.ground.is_some();
+        if first {
+            self.text(layer, at, height * scale, text, 0.0, (align, VAlign::Middle))?;
+        }
         self.entity("LEADER", layer, "AcDbLeader")?;
-        self.put(3, self.tables.style_name(shape, scale, self.letters))?;
+        self.put(3, self.tables.style_name(shape, scale, self.letters, None))?;
         // With an arrowhead, straight, its text not tied to it.
         for (code, v) in [(71, 1), (72, 0), (73, 3), (74, 0), (75, 0)] {
             self.put(code, v)?;
@@ -372,20 +409,27 @@ impl<W: Write> Dxf<'_, W> {
         for p in points {
             self.at3(10, p.extend(0.0))?;
         }
-        self.text(layer, at, height * scale, text, 0.0, (align, VAlign::Middle))
+        if first { Ok(()) } else { self.text(layer, at, height * scale, text, 0.0, (align, VAlign::Middle)) }
     }
 
     /// The `DIMENSION` entities of `dim`, and the blocks they show.
     pub(super) fn dimensions(&mut self, layer: &str, dim: &Dimension, scale: f64, blocks: &mut Vec<DimBlock>) -> Result<()> {
         let shape = Shape::Dimension(dim.clone());
-        let style = self.tables.style_name(&shape, scale, self.letters);
+        let style = self.tables.style_name(&shape, scale, self.letters, self.ground);
         for drawn in dim.drawn(scale, self.letters) {
             let record = self.free();
             let (begin, end) = (self.free(), self.free());
             let name = format!("*D{}", blocks.len() + 1);
             let mut body = Vec::new();
             let mut inside = Dxf::inside(&mut body, self, record);
-            for (k, part) in drawn.parts.iter().enumerate() {
+            let ground = self.ground.map(|g| g.of_dimension(dim));
+            let mut parts: Vec<(usize, &Shape)> = drawn.parts.iter().enumerate().collect();
+            if ground.is_some() {
+                // The background must not cover the dimension's own lines.
+                parts.sort_by_key(|(_, p)| !matches!(p, Shape::Text { .. }));
+            }
+            for (k, part) in parts {
+                inside.ground = ground;
                 (inside.ink, inside.pen) = drawn.look(k).unwrap_or_default();
                 // Layer 0 in a block takes the layer the dimension is on.
                 match (part, style_of(&shape)) {
@@ -398,7 +442,7 @@ impl<W: Write> Dxf<'_, W> {
             self.next = inside.next;
             self.dimension(layer, &name, &style, &drawn, drawn.size / dim.times())?;
             if let Some(cad) = dim.style().cad {
-                self.cad_overrides(cad, kind_of(dim), dim.times(), scale)?;
+                self.cad_overrides(cad, kind_of(dim), dim.times(), scale, ground)?;
             }
             blocks.push(DimBlock { record, begin, end, name, body });
         }

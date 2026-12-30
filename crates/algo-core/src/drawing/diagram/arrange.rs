@@ -92,7 +92,7 @@ pub(super) fn arrange(items: &[Item], links: &[Link], loose: &[(usize, bool)], r
         match k {
             // Cables from outside come straight in, so the ends need no room.
             0 if !lines().any(|l| beside(l.from) == 0 || beside(l.to) == 0) => 0,
-            k if k == count && !links.iter().any(|l| beside(l.from) == k || beside(l.to) == k) => 0,
+            k if k == count && !lines().any(|l| beside(l.from) == k || beside(l.to) == k) => 0,
             _ => lot((need[k] * room.tracks + 9) / 10),
         }
     };

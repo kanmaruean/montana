@@ -378,8 +378,9 @@ impl Lists {
                 inner[m] = (at[j].0 + EDGE, at[j].1 + EDGE + TITLE);
                 bodies[m].width = width[j];
             }
+            let inset = members.iter().enumerate().map(|(j, _)| at[j].0 - own[j].left).min().unwrap_or(0);
             let title = sizes.steps(sizes.wide(&self.groups[*g], sizes.id, sizes.bold()) + 2.0 * PAD * sizes.text);
-            outer.push(Item { width: (size.0 + 2 * EDGE).max(title + 2), height: size.1 + 2 * EDGE + TITLE, left: 1, right: 1, stretch: false });
+            outer.push(Item { width: (size.0 + 2 * EDGE).max(inset + title + 2), height: size.1 + 2 * EDGE + TITLE, left: 1, right: 1, stretch: false });
         }
         let mut links = Vec::new();
         for (i, c) in self.cables.iter().enumerate() {
@@ -508,12 +509,13 @@ impl Lists {
                 continue;
             }
             let mut tips = Vec::new();
-            for (end, arrow) in [(&c.from, 0.0), (&c.to, sizes.arrow)] {
+            let pad = PAD * sizes.text;
+            for (end, extra) in [(&c.from, 0.5 * pad), (&c.to, sizes.arrow + 0.25 * pad)] {
                 let (x, y, side, stub) = spot(end).expect("lines have both ends on the diagram");
                 let out = toward(side);
                 let long = (1..=stub).take_while(|k| grid.is_free(y, x + out * k, x + out * k)).last();
                 let Some(long) = long else { break };
-                let room = f64::from(long) * sizes.step >= sizes.wide(&c.label, sizes.label, sizes.letters) + arrow;
+                let room = f64::from(long) * sizes.step >= sizes.wide(&c.label, sizes.label, sizes.letters) + extra;
                 grid.keep(y, x, x + out * long);
                 tips.push(((x, y), (x + out * long, y), side, room));
             }

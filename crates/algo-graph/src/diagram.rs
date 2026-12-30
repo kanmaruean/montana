@@ -65,10 +65,16 @@ impl NodeOp for SignalDiagramNode {
         per_branch_with(inputs, &ports, &["cables", "kinds", "places"], &outs, |b, optional| {
             let separator = single_item(b[11], "separator")?.as_text()?;
             let headed = flag(b[12], "heading_row")?;
-            let rows = |values: &[Value]| -> Result<Vec<Vec<String>>, CoreError> {
+            let rows = |values: &[Value], keep_numeric_head: bool| -> Result<Vec<Vec<String>>, CoreError> {
                 let mut rows = split_rows(&texts(values)?, separator)?;
-                if headed && !rows.is_empty() {
-                    rows.remove(0);
+                if headed && let Some(first) = rows.first() {
+                    let numeric = keep_numeric_head
+                        && first.len() >= 3
+                        && first[1].trim().parse::<f64>().is_ok_and(f64::is_finite)
+                        && first[2].trim().parse::<f64>().is_ok_and(f64::is_finite);
+                    if !numeric {
+                        rows.remove(0);
+                    }
                 }
                 Ok(rows)
             };
@@ -77,10 +83,10 @@ impl NodeOp for SignalDiagramNode {
                 u8::try_from(color).ok().filter(|c| *c > 0).ok_or_else(|| bad(format!("{name} must be from 1 to 255, got {color}")))
             };
             let spec = DiagramSpec {
-                devices: rows(b[0])?,
-                cables: rows(optional[0])?,
-                kinds: rows(optional[1])?,
-                places: rows(optional[2])?,
+                devices: rows(b[0], false)?,
+                cables: rows(optional[0], false)?,
+                kinds: rows(optional[1], false)?,
+                places: rows(optional[2], true)?,
                 untangle: match single_item(b[1], "order")?.as_text()?.trim().to_ascii_lowercase().as_str() {
                     "listed" => false,
                     "untangled" => true,

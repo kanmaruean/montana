@@ -57,6 +57,23 @@ fn lists_come_from_a_spreadsheet_too() {
     let places: Vec<String> = texts(&drawn, 0).iter().map(|p| p.replace(" | ", ",")).collect();
     assert_eq!(texts(&out, 0), places);
     assert_eq!(out.collect_drawing().unwrap(), drawn.collect_drawing().unwrap());
+    // Feeding `places` output back in with `heading_row: true` keeps every device placement.
+    let round = eval(json!({
+        "separator": ",",
+        "heading_row": true,
+        "devices": "ID,Name,Group,In,Out\nCAM-1,Camera,,,SDI\nCAM-2,Camera,,,SDI\nSW-1,Switcher,,\"IN 1, IN 2\",OUT\n",
+        "cables": "From,To,Kind,Label\nCAM-1/SDI,SW-1/IN 1,video,V-1\nCAM-2/SDI,SW-1/IN 2,video,V-2\n",
+        "places": places
+    })).unwrap();
+    assert_eq!(texts(&round, 0), places);
+}
+
+#[test]
+fn the_signal_diagram_example_evaluates_cleanly() {
+    let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/drawing_signal_diagram.json")).unwrap();
+    let doc: GraphDoc = serde_json::from_str(&raw).unwrap();
+    let out = evaluate(&doc, &default_registry()).unwrap();
+    assert!(out.collect_drawing().unwrap().bounds().is_some());
 }
 
 #[test]

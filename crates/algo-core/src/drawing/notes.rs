@@ -6,6 +6,7 @@ use std::f64::consts::FRAC_PI_2;
 use glam::{DAffine2, DVec2, DVec3};
 
 use super::annotate::{SMALLEST, arrow};
+use super::flat::mean_scale;
 use super::text::{LINE_PITCH, line_width, text_size, wrap};
 use super::{Align, Drawing, Entity, Fill, Ink, Layer, Letters, Linetype, Path, Shape, StyledText, VAlign, bad, check_text_height};
 use crate::error::Result;
@@ -28,6 +29,8 @@ pub enum LeaderMeets {
     Underline,
     /// In a line between the first line of the text and the rest, which are centred on it.
     Between,
+    /// Before the text, level with the middle of all its lines.
+    Middle,
 }
 
 /// A text with leaders to the points it is about. A leader runs from its tip to its bend, then
@@ -62,6 +65,9 @@ pub struct Note {
     /// Capital height in paper millimetres.
     pub height: f64,
     pub text: String,
+    /// Written to a DXF as one multileader, which holds its text and leaders, and not as a text beside
+    /// leaders.
+    pub multileader: bool,
     /// Leaders and text as a file has them, in place of those the fields above would give.
     pub given: Option<Box<Given>>,
 }
@@ -72,6 +78,20 @@ pub struct Given {
     /// The corners of each leader, from its tip.
     pub leaders: Vec<Vec<DVec2>>,
     pub text: Option<StyledText>,
+    /// How the leaders of a multileader meet its text.
+    pub joint: Option<Joint>,
+}
+
+/// Where the leaders of a multileader end and its text begins, sized with the drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Joint {
+    /// The end of the first leader, which can run on from there as a line under the text.
+    pub end: DVec2,
+    /// The level piece before it.
+    pub landing: f64,
+    pub gap: f64,
+    /// The height of the text the leaders are level with, as DXF numbers it (groups 173 and 95).
+    pub level: i64,
 }
 
 impl Note {
@@ -96,15 +116,32 @@ impl Note {
             lineweight: None,
             height: text.as_ref().map_or(arrow, |t| t.height),
             text: text.as_ref().map(StyledText::words).unwrap_or_default(),
-            given: Some(Box::new(Given { leaders, text })),
+            multileader: false,
+            given: Some(Box::new(Given { leaders, text, joint: None })),
         }
+    }
+
+    pub(super) fn has_text(&self) -> bool {
+        self.given.as_ref().map_or(!self.text.trim().is_empty(), |g| g.text.is_some())
+    }
+
+    /// Whether it can be written as a multileader: with a text, at the end of its leaders. A leader
+    /// from a file has a text of its own that nothing ties it to.
+    pub(super) fn can_be_one(&self) -> bool {
+        self.has_text() && !self.tips.is_empty() && self.given.as_ref().is_none_or(|g| g.joint.is_some())
+    }
+
+    pub(super) fn is_multileader(&self) -> bool {
+        self.multileader && self.can_be_one()
     }
 }
 
 impl Given {
     fn transformed(&self, m: &DAffine2) -> Self {
         let on = |l: &Vec<DVec2>| l.iter().map(|p| m.transform_point2(*p)).collect();
-        Self { leaders: self.leaders.iter().map(on).collect(), text: self.text.as_ref().map(|t| t.transformed(m)) }
+        let k = mean_scale(&m.matrix2);
+        let joint = self.joint.map(|j| Joint { end: m.transform_point2(j.end), landing: j.landing * k, gap: j.gap * k, ..j });
+        Self { leaders: self.leaders.iter().map(on).collect(), text: self.text.as_ref().map(|t| t.transformed(m)), joint }
     }
 }
 
@@ -159,7 +196,8 @@ fn bend(tip: DVec2, end: DVec2, landing: f64, lean: f64, least: f64) -> f64 {
 impl Note {
     /// Between the leaders and the text, in paper millimetres.
     pub(crate) fn gap(&self) -> f64 {
-        self.gap.unwrap_or(if self.meets == LeaderMeets::FirstLine { 0.5 * self.height } else { 0.25 * self.height })
+        let beside = matches!(self.meets, LeaderMeets::FirstLine | LeaderMeets::Middle);
+        self.gap.unwrap_or(if beside { 0.5 * self.height } else { 0.25 * self.height })
     }
 
     /// The least length of a leader's first piece in paper millimetres. CAD programs leave out an
@@ -185,6 +223,7 @@ impl Note {
             LeaderMeets::FirstLine => 0.5 * self.height,
             LeaderMeets::Underline => self.gap() + tall,
             LeaderMeets::Between => FIRST * self.height,
+            LeaderMeets::Middle => 0.5 * tall,
         };
         (above, (tall - above).max(0.0))
     }
@@ -226,6 +265,10 @@ impl Note {
         match self.meets {
             _ if self.text.is_empty() => {}
             LeaderMeets::FirstLine => {}
+            LeaderMeets::Middle => {
+                laid.text_at.y = edge.y;
+                laid.valign = VAlign::Middle;
+            }
             LeaderMeets::Underline => {
                 laid.text_at.y = edge.y + gap;
                 laid.valign = VAlign::Base;
@@ -291,6 +334,36 @@ impl Note {
         let on = |p: &[DVec2]| p.iter().map(|p| *p * k).collect();
         let given = self.given.as_ref().map(|g| Box::new(g.transformed(&DAffine2::from_scale(DVec2::splat(k)))));
         Self { tips: on(&self.tips), via: on(&self.via), from: self.from * k, given, ..self.clone() }
+    }
+}
+
+impl Shape {
+    /// A plain text at the end of an arrow as a [`Note`] that looks the same.
+    pub(super) fn as_note(&self) -> Option<Note> {
+        let Self::Leader { tip, out, height, text } = self else { return None };
+        let leftward = out.x < 0.0;
+        // Its line is level for a letter's height, and the text begins a quarter of one after it.
+        let level = DVec2::X * if leftward { -height } else { *height };
+        Some(Note {
+            tips: vec![*tip],
+            via: Vec::new(),
+            from: *tip,
+            out: *out + level,
+            leftward,
+            flush_left: false,
+            lean: 0.0,
+            landing: *height,
+            end: LeaderEnd::Arrow,
+            arrow: height.min(3.5),
+            meets: LeaderMeets::Middle,
+            gap: Some(0.25 * height),
+            ink: Ink::ByLayer,
+            lineweight: None,
+            height: *height,
+            text: text.clone(),
+            multileader: false,
+            given: None,
+        })
     }
 }
 
@@ -449,6 +522,7 @@ impl Drawing {
                 lineweight: spec.lineweight,
                 height: *height,
                 text,
+                multileader: false,
                 given: None,
             });
         }

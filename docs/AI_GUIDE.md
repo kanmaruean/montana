@@ -112,6 +112,8 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 | Equipment as CAD blocks with IDs on plans and elevations, shop drawing notes and symbols | `equipment_blocks` or `dxf_block`, `insert_blocks`; `drawing_notes` with `column`; `title_symbol`, `elevation_symbol` | `.dxf`, `.svg`, `.pdf` |
 | A drawing sheet with a title block down its right side, logos, legend, revisions, watermark | `title_block_side` with `drawing_image`, `drawing_legend`, `drawing_table`, then `drawing_layout` for the viewports | `.dxf`, `.svg`, `.pdf` |
 | Equipment lists and legends counted from the sheets | `insert_blocks` on plans and elevations, `drawing_layout`, then `equipment_list` into `drawing_legend` and `drawing_on_sheets` | `.csv` (the list), `.dxf`, `.pdf`, `.svg` (the sheets) |
+| Looking a set of sheets over before it is issued | `drawing_check` after the last `drawing_layout` | `.csv` (the list), `.png` via `render` and `.pdf` (`marked`, with the findings boxed) |
+| What changed since the last issue: a list, revision clouds and revision tables | the finished sheets into `compare_issues` with the DXF of the issue before, then `drawing_table` and `drawing_on_sheets` | `.dxf`, `.pdf` (the sheets), `.csv` (the list) |
 | How devices are connected: audio, video, network and control diagrams from lists of devices and cables | `signal_diagram`, `drawing_legend` for its cables, then `drawing_layout` | `.dxf`, `.svg`, `.pdf` |
 | Loudspeakers, lights or sensors spaced over a room; camera views, viewing distances and gaps on the plan | `device_layout`, `device_coverage`, then `drawing_curves` and `insert_blocks` | `.dxf`, `.svg`, `.pdf` |
 | Shop drawings on an office's own template, over an architect's plan | `dxf_sheet` for the template, `import_dxf` with `drawing_xref` for the plan, `drawing_layers`, then `drawing_layout` | `.dxf`, `.svg`, `.pdf` |
@@ -132,7 +134,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 
 **Far from the origin** (site or survey coordinates): `.glb` writes positions relative to the model's center and keeps the offset in the node's translation, so detail survives. `.stl` stores plain 32-bit coordinates, so it stops with an error when the rounding there would distort the model; use `.glb`, `.obj` or `.step` instead, or move the model nearer the origin. The `montana preview` window also draws such a model relative to its own center, with the grid on world coordinates around it.
 
-## 5. Operator Quick Reference (202 Operators)
+## 5. Operator Quick Reference (206 Operators)
 
 - **List**: `series`, `range`, `list_item`, `merge_lists`, `list_length`, `reverse_list`, `sort_list`, `shift_list`, `sublist`, `split_list`, `cull_index`, `cull_pattern`, `cull_nth`, `repeat_list`, `partition_list`, `cross_reference`, `unique_list`, `shuffle_list`
 - **Tree**: `flatten`, `graft`, `flip_tree`, `simplify_tree`, `trim_tree`
@@ -156,7 +158,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 - **Fabrication**: `parts_list` (members with lengths and weights as CSV), `cutting_sheets` (panels laid flat, labelled and packed on sheets)
 - **Physics**: `form_find`
 - **Script**: `script`, `script_list`
-- **Drawing**: `drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet` (2D drawings for DXF, SVG and PDF), `drawing_dimensions`, `drawing_radius_dimensions`, `drawing_angle_dimensions`, `drawing_notes`, `title_block` (sizes, notes and the title block), `drawing_model`, `drawing_layout` (sheets with viewports), `title_block_side`, `drawing_table`, `drawing_legend`, `drawing_image` (sheet templates, tables, logos and watermarks), `equipment_blocks`, `drawing_block`, `dxf_block`, `insert_blocks` (CAD blocks with attributes), `equipment_list` (devices counted for a CSV and legends), `drawing_on_sheets` (legends and tables on finished sheets), `signal_diagram` (devices, ports and cables from lists), `title_symbol`, `elevation_symbol`, `section_symbol`, `drawing_layers` (an office's layers), `drawing_font` (one font for all texts that have none of their own), `import_dxf`, `drawing_xref` (plans from DXF files, references to DWG files), `dxf_sheet` (a sheet of an office's own template), `section_curves`, `contour_curves` (cuts as curves in space)
+- **Drawing**: `drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet` (2D drawings for DXF, SVG and PDF), `drawing_dimensions`, `drawing_radius_dimensions`, `drawing_angle_dimensions`, `drawing_notes`, `title_block` (sizes, notes and the title block), `drawing_model`, `drawing_layout` (sheets with viewports), `title_block_side`, `drawing_table`, `drawing_legend`, `drawing_image` (sheet templates, tables, logos and watermarks), `equipment_blocks`, `drawing_block`, `dxf_block`, `insert_blocks` (CAD blocks with attributes), `equipment_list` (devices counted for a CSV and legends), `drawing_on_sheets` (legends and tables on finished sheets), `drawing_check` (what is covered, unnamed or points nowhere on a set of sheets), `compare_issues` (what changed since the issue before, with revision clouds), `signal_diagram` (devices, ports and cables from lists), `title_symbol`, `elevation_symbol`, `section_symbol`, `drawing_layers` (an office's layers), `drawing_font` (one font for all texts that have none of their own), `drawing_multileaders`, `text_backgrounds` (notes as multileaders, backgrounds behind texts), `import_dxf`, `drawing_xref` (plans from DXF files, references to DWG files), `dxf_sheet` (a sheet of an office's own template), `section_curves`, `contour_curves` (cuts as curves in space)
 - **Coverage**: `device_layout` (devices spaced over a room from mounting height and angle), `device_coverage` (what loudspeakers, lights, sensors, cameras and screens cover, and the gaps)
 - **Import**: `import_step` (STEP → exact B-Rep solids), `import_mesh` (OBJ, STL → meshes), `import_ifc` (IFC → coloured meshes with names, types, materials and properties), `import_revit` (Revit families → coloured meshes)
 - **Climate**: `weather_clear_sky`, `weather_data`, `sun_position`, `sun_path`, `solar_radiation`, `sun_hours`
@@ -384,7 +386,7 @@ Take a design to the workshop: members as a list, panels flat on sheets. See `sh
 
 ### 2D Drawings (`drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet`, `section_curves`, `contour_curves`)
 
-Plans, elevations, sections and isometrics as flat line work at real size (1 unit = 1 mm) on CAD layers, exported with `--out sheet.dxf` (AutoCAD 2000 format), `.svg` or `.pdf`. A drawing travels on its own `drawing` wires.
+Plans, elevations, sections and isometrics as flat line work at real size (1 unit = 1 mm) on CAD layers, exported with `--out sheet.dxf` (AutoCAD 2000 format, or 2010 with multileaders or text backgrounds), `.svg` or `.pdf`. A drawing travels on its own `drawing` wires.
 
 - **`drawing_view`**: `geometry` (solids, meshes and curves in one list) seen from a named `view` or along `direction`. Visible lines go on layer `VISIBLE`, hidden ones dashed on `HIDDEN` (off with `hidden_lines: false`). Overlapping lines are drawn once, so there is nothing to clean up in CAD.
 - **`drawing_section`**: cut by the plane through `origin`, square to `direction`, which is the way you look: `[0, 0, -1]` for a floor plan (origin 1200 above the floor), `[0, 1, 0]` for a section seen from the front, `[1, 0, 0]` from the left. Cut outlines go on `CUT` (closed polylines and circles), hatching on `HATCH`, and what lies behind on `VISIBLE`; `depth` limits how far behind, `beyond: false` leaves only the cut. Each item is cut and hatched on its own. A plane exactly on a flat face takes the material behind it; if a section comes out empty, move the plane a little or turn `direction` round.
@@ -517,6 +519,46 @@ How devices are counted:
 
 **Read `notes`.** It lists devices in the model that no sheet shows, views that show more than was counted, IDs given twice, variants of dynamic blocks (counted together), and references left out.
 
+#### Looking a set over before it is issued (`drawing_check`)
+
+`drawing_check` finds what is easy to miss on finished sheets. Wire the last `drawing_layout` (or `drawing_on_sheets`) into `drawing`, output `findings`, `not_checked` and `report`, and render `marked`, the same sheets with a numbered red box round each finding. Export the drawing itself, not `marked`. See `examples/drawing_check.json`.
+
+It finds:
+
+- **Text over something**: a note, name, dimension or ID that runs over the lines of equipment, over a mark or view title, or over another text, by more than `tolerance_mm` on paper. A name inside the outline of what it names covers nothing.
+- **Marks that point nowhere**: an elevation or section mark (`3/A-201`) whose sheet is not in the set, or whose sheet has view titles but none with that number. A mark without a sheet, or with a dash, points to a view on its own sheet. View titles that name a sheet that isn't there are found too. Sheets go by the name of the `drawing_layout`, by its first word (`A-201 Elevations`), or by the number in the title block; `A 01`, `A-01` and `A-1` are one. Sheets that others draw go in `other_sheets` (`S-*`).
+- **Equipment without a note**: a kind of equipment that nothing on the sheet names. A leader to it, its own ID or text, a text within 5 mm, a legend with its symbol on any sheet, and a note with its model number (a block name with digits in it) all count, and one note does for all of a kind. `notes_for` asks for more (`view`, `each`) or less (`set`, `none`).
+
+What to know:
+
+- **It looks at the sheets as they plot**: only what a viewport shows counts, at its scale, turned as it is and without its frozen layers, and layers that don't plot are left out. A mistake in the model that several sheets show is one finding that names them all.
+- **What is equipment**: blocks with an `ID` attribute and those of `equipment_blocks`. Name others in `equipment` (`SPEAKER*`), and leave some out with `skip_blocks`. The report lists the blocks that were not taken for equipment. Marks are the blocks of `title_symbol`, `elevation_symbol` and `section_symbol`, and any with the attributes NUMBER and SHEET, or what `number_tags` and `sheet_tags` say.
+- **Findings that are all right** go in `ignore`, by the names in them: `SP-01 | PENDANT*`, or one name alone.
+- **A drawing without sheets**, such as one from `drawing_sheet`, is checked as one sheet; its marks to other sheets are listed in `not_checked`.
+- **Limits**: lines through a text (walls, leaders, dimension lines) and equipment over equipment are not looked at. Things inside one block, or one external reference, are not held against each other. Leaders drawn as loose lines are no notes. The width of a text is taken as in Arial, near enough for other fonts. Text that a viewport cuts off is not reported.
+
+#### Two issues of a set compared, with revision clouds (`compare_issues`)
+
+`compare_issues` holds the new issue of a drawing set against the one before, lists what changed on each sheet and draws clouds round it.
+
+1. Keep the DXF file of every issue you send out. That file is `before_file` of the next one: `--file compare.before_file=set_a.dxf`. Two files compare as well (`file` and `before_file`), and two drawings of one graph (`drawing` and `before`). For DWG files save DXF copies from the CAD program first.
+2. Wire the finished sheets into `drawing`, set `revision` (`B`, in a triangle beside each cloud), and export its `drawing` as `--out set_b.dxf` or `.pdf`. Output `table` for `--out changes.csv`.
+3. For the revision tables write their rows in `revision_row`, a line each: `A | 2026-02-02 | First issue`, then `B | 2026-03-09 | <CHANGES>`. `<CHANGES>` becomes what changed on that sheet. Wire `revision_rows` into the `rows` of **one** `drawing_table` (a branch per sheet makes a table for each), that into `drawing_on_sheets.put`, `sheet_names` into its `sheets` and the clouded `drawing` into its `drawing`. In `title_block_side` leave `revisions` out of `sections` and give the table the room of `legend_height_mm`, as in `examples/drawing_revision_clouds.json`.
+
+What counts as a change:
+
+- **What is seen on paper.** Each view is compared at its own scale. The order of a file, lines cut in two or drawn twice, and a drawing that lies elsewhere in the model are no changes. What lies closer together than `tolerance_mm` on paper (0.1, which is 5 mm at 1:50) is at the same place, and a gap in a line shorter than about 0.5 mm on paper isn't seen.
+- **Blocks** are found again by their number (`id_tags`), or else as the nearest of the same name: moved, turned, added, removed, drawn differently, or with other attributes. An exploded block has gone, and its lines have come. One cloud goes round the old and the new place when they are close, else two.
+- **Texts and notes** by their words. A label that only stands elsewhere is told, without a cloud. **Dimensions** by what they say and measure.
+- **Another colour or line type of a layer** is a note, without clouds. Line weights are not compared.
+- **The title block** changes with every issue, so its words are listed and get no clouds. It is known by the layer `TITLE-BLOCK`; for an office's own template give `title_area`, two corners in mm on the paper, or clouds go round every new date.
+- **Sheets** are matched by what is on them, so `A-103` can be told as `was A-102`. New sheets, and sheets with nothing left of what they showed, get no clouds. Where a match is wrong, say it in `renumbered`: `A-103=A-102`, or `A-104=` for a new one.
+- **Clouds of the issue before** are left out: what is on `layer`, and outlines of arcs that look like clouds.
+
+A referenced plan (`drawing_xref`) is compared only when both issues hold its lines; a DXF file has no more than its path. With `file`, `drawing` is the new issue as `import_dxf` reads it: print it with its clouds, but go on working in the file itself.
+
+**Read `notes`.** It says what was left out of the comparison.
+
 #### Signal diagrams (`signal_diagram`)
 
 Boxes with named ports, and a line for every cable, from two lists of texts with `|` between cells. It says what is connected to what, not where cables run in a building.
@@ -547,7 +589,7 @@ Boxes with named ports, and a line for every cable, from two lists of texts with
 - **More text than the plot from CAD shows?** Try `annotative: false`. AutoCAD shows annotative texts, dimensions and blocks only in views of the scales they were made for; Montana shows them all. `report` counts them.
 - `layers` and `skip_layers` pick layers (`*FURNITURE*`), which also makes big files quicker.
 - Thai stored in Thai SHX fonts (`thai*.shx`, as keys of a Thai keyboard) or as Western letters is read as Thai.
-- Dimensions and tables come in as the lines and text they show, multileaders as notes with leaders. 3D solids, regions and pictures are left out and counted; paper sheets come with `dxf_sheet`. True colours take the nearest of the 255 indices, white stays white on paper, and a colour gradient is one colour between its two.
+- Dimensions and tables come in as the lines and text they show, multileaders as notes that are written as multileaders again. Backgrounds of texts are kept. 3D solids, regions and pictures are left out and counted; paper sheets come with `dxf_sheet`. True colours take the nearest of the 255 indices, white stays white on paper, and a colour gradient is one colour between its two.
 - Texts and attributes of the model and of blocks keep the file's style, font, bold words, width and column, also through `dxf_block`; attributes stand as the file has them, mirrored ones too.
 - Dashes have the file's own pattern. On a sheet from `dxf_sheet` they are as long as in the CAD program (pattern x the line's own scale x the sheet's `LTSCALE`); on Montana's own sheets they are sized for the paper.
 - Clipped blocks and references (`XCLIP`) come in clipped. An outline that bends inwards is only kept in the DXF: pictures show the whole block.
@@ -597,7 +639,25 @@ With only `points`, `texts`, `offset_mm` and `text_height_mm` notes are as befor
 - Texts left of their points end below each other; `align` `left` makes them begin so. `width_mm` wraps long lines.
 - `ends`: `arrow`, `dot` for a point on a surface, or `none`. `leader_color` 1 gives red leaders with the text in the colour of layer `NOTES`.
 - Make notes for the scale they will be shown at, before the view goes into `drawing_model`.
-- In DXF each note is an `MTEXT` with its leaders tied to it.
+- In DXF each note is an `MTEXT` with its leaders tied to it. `drawing_multileaders` makes the two one object.
+
+#### Multileaders and backgrounds behind texts (`drawing_multileaders`, `text_backgrounds`)
+
+Two nodes for drawings that someone goes on with in CAD. Put them after everything that writes texts, before the drawing goes into `drawing_model` or `drawing_layout`, or after `drawing_layout` for the sheets too:
+
+```json
+{ "id": "joined", "op": "drawing_multileaders", "inputs": {} },
+{ "id": "clear", "op": "text_backgrounds", "inputs": { "layers": ["NOTES", "DIMENSIONS"], "margin": 0.5 } }
+```
+
+- **`drawing_multileaders`** writes the notes on `layers` as `MULTILEADER`: text and leaders are one object that moves, stretches and is edited as a whole. Notes with several leaders keep them all. PDF, SVG and PNG look the same with and without it.
+- **`text_backgrounds`** puts a background behind the texts, notes and dimensions on `layers`, `margin` letter heights wider than the words. `color` 0 is the paper's (in CAD that of the drawing area, dark on a dark screen and white on paper), or give a colour index. The background belongs to the text and moves with it.
+- **What a background hides:** walls, hatches, equipment, imported plans. Notes, dimensions and marks without a background are drawn over it. Texts that all have one can hide each other: **read `hidden`**, which names each case, and move one of the two.
+- **Older programs:** a drawing with either is written in AutoCAD 2010 format. Programs from before 2010 can't open that. LibreCAD and LibreOffice open it but leave multileaders out, and LibreCAD shows texts without their background. For those, put the same node last with `on: false`; without either node the file is in AutoCAD 2000 format as always.
+- `import_dxf` and `dxf_sheet` keep both. `on: false` takes them out of an imported drawing.
+- Name the layers of notes and labels rather than `*`: that takes in the texts of a frame, title block or table too, and their backgrounds cut its lines. Texts in blocks never get one.
+- Montana's multileaders hold text, never a block.
+- `examples/drawing_wall_detail.json` has both.
 
 #### An office's own template (`dxf_sheet`, `drawing_layers`)
 
@@ -617,7 +677,7 @@ Wires: `tpl.drawing` to `page.sheet`, `tpl.paper` to `page.paper`, the model to 
 - **Pictures** are named in the DXF by the path the file has for them. To see them in Montana too, wire `drawing_image` nodes with the picture files to `pictures`; they are found by file name.
 - The new DXF keeps the file's plot style table, plotter, `LTSCALE` and the place of the sheet on the paper, so it plots with the same pens.
 - **The template's layers win:** a layer of the same name in the model looks as the template has it.
-- Not carried: dimensions as such (they come in as lines and text; for new ones wire `drawing` to `style_from` of the dimension nodes), true colours (nearest index), backgrounds of texts, and the transparency of lines and fills. Transparent pictures are faded instead.
+- Not carried: dimensions as such (they come in as lines and text; for new ones wire `drawing` to `style_from` of the dimension nodes), true colours (nearest index), and the transparency of lines and fills. Transparent pictures are faded instead.
 
 **`drawing_layers`** puts a drawing on the office's layers. `like` is a drawing whose layers to follow, such as `drawing` of an `import_dxf` of any file from that office: layers of the same name take its colour, line type and line weight.
 
@@ -855,12 +915,15 @@ See `examples/` for complete working graphs:
 - `examples/drawing_bearing_block.json` — A bearing block on one sheet: plan, hatched section through the bore, side view with hidden lines and isometric (`drawing_view` + `drawing_section` + `drawing_sheet` → `.dxf` / `.svg`)
 - `examples/drawing_house.json` — A small house on A3: floor plan cut 1200 above the floor with grid lines, dimensions and room names, section with heights, front elevation, general notes and a title block; walls and slabs on layers of their own
 - `examples/drawing_gusset_plate.json` — A bolted plate for the workshop: hole pitches, `4x Ø22`, `5x R10`, an aligned size and an angle as real CAD dimensions, notes on arrows and a title block (→ `.dxf` / `.svg`)
+- `examples/drawing_wall_detail.json` — A basement wall on its footing at 1:20 on A4, with notes as multileaders and backgrounds that keep the hatching out of the words (`drawing_notes` + `drawing_multileaders` + `text_backgrounds` → `.dxf` in AutoCAD 2010 format, `.pdf`)
 - `examples/drawing_layouts.json` — Two A3 sheets of a made-up hall from one model: a plan at 1:200, details at 1:60, 1:50 and 1:40, and a 1:1000 key plan with layers frozen (`drawing_model` + `drawing_layout` → `.dxf` with layout tabs)
 - `examples/drawing_equipment_blocks.json` — A made-up loudspeaker and projector, modelled in 3D, as blocks for their sides, put on the plan and the front elevation of a small hall by the same points, with IDs, elevation and section marks, view titles, and equipment lists on right-angled leaders in columns left and right of the plan.
 - `examples/drawing_sheet_template.json` — An A3 shop drawing of a made-up audio-visual contractor: a plan at 1:50 and as a 1:200 key plan, in a template with logo, notes, legends, revisions and a watermark (`title_block_side` + `drawing_legend` + `drawing_image` + `drawing_layout` → `.dxf` / `.svg`); run with `--file logo.file=examples/files/heron_reed_logo.png --file mark.file=examples/files/heron_reed_logo.png`
 - `examples/drawing_device_coverage.json` — A made-up seminar room with an inside corner and a column on three plans: ceiling loudspeakers spaced and fitted by `device_layout`, what two cameras see and don't, and the 4, 6 and 8 picture height bands in front of a screen (`device_coverage`).
 - `examples/drawing_signal_diagram.json` — How the devices of a made-up lecture hall are connected, on an A3 sheet with a legend of its cables: cameras, microphones, a rack, displays and loudspeakers from a list of devices and a list of cables (`signal_diagram` + `drawing_legend` + `drawing_layout` → `.dxf` / `.pdf`)
 - `examples/drawing_equipment_list.json` — Two A3 sheets of a made-up training suite, each with a plan, an elevation and a key plan, whose legends and equipment list are counted from the drawing (`equipment_list` + `drawing_legend` + `drawing_on_sheets` → `.dxf` / `.pdf`, `.csv`)
+- `examples/drawing_check.json` — Two A3 sheets of a made-up gallery with six planted mistakes, looked over with `drawing_check` (→ `.csv` for the list, `.pdf` / `.png` with the findings boxed)
+- `examples/drawing_revision_clouds.json` — The second issue of three A3 sheets of a made-up reading room held against the first: a desk moved, a shelf removed, a wider door, a room renamed, and a new sheet that gives another its number (`compare_issues` + `drawing_table` + `drawing_on_sheets` → `.dxf` / `.pdf`, `.csv`); run with `--file compare.before_file=examples/files/reading_room_a.dxf`
 - `examples/drawing_referenced_plan.json` — Loudspeakers over a made-up architect's plan that stays in its own DWG (`import_dxf` + `drawing_xref` + `equipment_blocks` + `drawing_layout` → `.dxf`); run with `--file plan.file=examples/files/hall_plan.dxf`
 - `examples/drawing_shop_drawing.json` — From a 3D model to a shop drawing: a made-up hall with speakers as solids, cut and looked at, on the paper, layers and dimension style of an office's own DXF template (`drawing_section` + `equipment_blocks` + `dxf_sheet` + `drawing_layers` + `drawing_layout` → `.dxf` / `.svg`); run with `--file template.file=examples/files/heron_template.dxf --file office.file=examples/files/heron_template.dxf`
 - `examples/drawing_office_style.json` — The front wall of a made-up lecture hall in an office's dimension style, with exact text heights and fonts (`import_dxf` → `drawing_dimensions` + `title_symbol` + `drawing_notes` + `title_block_side` → `.dxf` / `.svg`); run with `--file office.file=examples/files/heron_office.dxf`

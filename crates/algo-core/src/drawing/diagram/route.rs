@@ -7,7 +7,8 @@
 //! (negotiated congestion, as circuit boards are routed). Costs are whole numbers and ties go by
 //! the order of things, so the same lists give the same ways everywhere.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 /// What one step, a bend and a crossing cost.
 const STEP: u32 = 2;
@@ -54,7 +55,7 @@ pub(super) struct Found {
 #[derive(Debug, Clone, Copy, Default)]
 struct Cell {
     wall: bool,
-    runs: [u8; 2],
+    runs: [u16; 2],
     dear: [u16; 2],
     /// What running level and upright costs here more than elsewhere.
     beside: [u8; 2],
@@ -73,7 +74,7 @@ pub(super) struct Grid {
     /// Points looked at.
     looked: u64,
     /// Points to look at in a search, kept so that their room is used again.
-    open: Vec<Vec<(u32, u16, u16, u8)>>,
+    open: BinaryHeap<(Reverse<u32>, u32, u32, u16, u16, u8)>,
 }
 
 /// Right, down, left, up.
@@ -82,7 +83,7 @@ const WAYS: [At; 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 impl Grid {
     pub fn new(width: i32, height: i32) -> Self {
         let n = (width * height) as usize;
-        Self { width, height, cells: vec![Cell::default(); n], cost: vec![(0, 0); 4 * n], before: vec![0; 4 * n], search: 0, looked: 0, open: Vec::new() }
+        Self { width, height, cells: vec![Cell::default(); n], cost: vec![(0, 0); 4 * n], before: vec![0; 4 * n], search: 0, looked: 0, open: BinaryHeap::new() }
     }
 
     fn index(&self, (x, y): At) -> Option<usize> {
@@ -165,7 +166,11 @@ impl Grid {
         self.improve(trips, &mut ways);
         // One that was driven far off its way gets what it wants, if the others can make room for it
         // at less than that costs.
+        self.looked = 0;
         for i in 0..ways.len() {
+            if self.looked > PATIENCE {
+                break;
+            }
             let Some(way) = &ways[i] else { continue };
             if self.cost_of(way) <= alone[i] + FAR {
                 continue;
@@ -195,7 +200,7 @@ impl Grid {
             }
             for c in &mut self.cells {
                 for r in 0..2 {
-                    c.dear[r] = c.dear[r].saturating_add(FOUGHT * u16::from(c.runs[r].saturating_sub(1)));
+                    c.dear[r] = c.dear[r].saturating_add(FOUGHT.saturating_mul(c.runs[r].saturating_sub(1)));
                 }
             }
             fighting.retain(|i| first != Some(*i) || round > ROUNDS / 2);
@@ -286,7 +291,8 @@ impl Grid {
 
     /// What a way costs without the cables it crosses.
     fn cost_of(&self, way: &[At]) -> u32 {
-        let bends = way.windows(3).filter(|w| (w[0].0 == w[1].0) != (w[1].0 == w[2].0)).count();
+        let start_bend = usize::from(way.len() >= 2 && way[0].1 != way[1].1);
+        let bends = start_bend + way.windows(3).filter(|w| (w[0].0 == w[1].0) != (w[1].0 == w[2].0)).count();
         let beside: u32 = way.windows(2).map(|w| u32::from(self.cells[self.index(w[1]).expect("on the grid")].beside[usize::from(w[0].1 != w[1].1)])).sum();
         STEP * way.len() as u32 + BEND * bends as u32 + beside
     }
@@ -332,23 +338,16 @@ impl Grid {
             };
             STEP * (dx.unsigned_abs() + dy.unsigned_abs()) + BEND * bends
         };
-        // Points to look at, by what a way through them costs at least. That never gets less from a
-        // point to the next. Of several alike the last one found comes first: it is the farthest on.
+        // Points to look at, by what a way through them costs at least. Of several alike the last
+        // one found comes first: it is the farthest on.
         let mut open = std::mem::take(&mut self.open);
-        open.iter_mut().for_each(Vec::clear);
+        open.clear();
         let base = left(a.0, a.1, out);
         self.cost[4 * start + out] = (search, 0);
-        let mut k = 0;
-        if open.is_empty() {
-            open.push(Vec::new());
-        }
-        open[0].push((0, a.0 as u16, a.1 as u16, out as u8));
+        let mut seq = 0u32;
+        open.push((Reverse(0), seq, 0, a.0 as u16, a.1 as u16, out as u8));
         let mut found = None;
-        while k < open.len() {
-            let Some((cost, x, y, way)) = open[k].pop() else {
-                k += 1;
-                continue;
-            };
+        while let Some((_, _, cost, x, y, way)) = open.pop() {
             let (x, y, way) = (i32::from(x), i32::from(y), usize::from(way));
             let i = (y * self.width + x) as usize;
             if self.cost[4 * i + way] != (search, cost) {
@@ -362,37 +361,38 @@ impl Grid {
             // Room in a cell for a cable that runs level or upright.
             let room = |c: &Cell, run: usize| match (c.runs[run], shared) {
                 (0, _) => Some(u32::from(c.dear[run])),
-                (n, Some(s)) => Some(s * u32::from(n) + u32::from(c.dear[run])),
+                (n, Some(s)) => Some(s.saturating_mul(u32::from(n)).saturating_add(u32::from(c.dear[run]))),
                 (_, None) => None,
             };
             for (next, step) in WAYS.iter().enumerate() {
                 if (next + 2) % 4 == way {
                     continue;
                 }
-                let mut total = cost + STEP;
+                let mut total = cost.saturating_add(STEP);
                 if next != way {
                     // A bend takes the room both ways.
                     let Some(dear) = room(&self.cells[i], next % 2) else { continue };
-                    total += BEND + dear;
+                    total = total.saturating_add(BEND).saturating_add(dear);
                 }
                 let q = (x + step.0, y + step.1);
                 let Some(j) = self.index(q) else { continue };
                 let there = &self.cells[j];
                 // The ends themselves lie on the pieces kept for this very cable.
-                if there.wall && j != goal {
+                if there.wall && (j != goal || next != into) {
                     continue;
                 }
                 let Some(dear) = room(there, next % 2) else { continue };
-                total += dear + u32::from(there.beside[next % 2]) + CROSS * u32::from(there.runs[1 - next % 2]);
+                total = total
+                    .saturating_add(dear)
+                    .saturating_add(u32::from(there.beside[next % 2]))
+                    .saturating_add(CROSS.saturating_mul(u32::from(there.runs[1 - next % 2])));
                 let slot = &mut self.cost[4 * j + next];
                 if slot.0 != search || total < slot.1 {
                     *slot = (search, total);
                     self.before[4 * j + next] = way as u8;
-                    let at = (total + left(q.0, q.1, next)).saturating_sub(base) as usize;
-                    if at >= open.len() {
-                        open.resize_with(at + 1, Vec::new);
-                    }
-                    open[at.max(k)].push((total, q.0 as u16, q.1 as u16, next as u8));
+                    let at = total.saturating_add(left(q.0, q.1, next)).saturating_sub(base);
+                    seq = seq.wrapping_add(1);
+                    open.push((Reverse(at), seq, total, q.0 as u16, q.1 as u16, next as u8));
                 }
             }
         }

@@ -42,13 +42,8 @@ impl<W: Write> Dxf<'_, W> {
     }
 
     pub(super) fn clip_class(&mut self) -> Result<()> {
-        self.put(0, "CLASS")?;
-        self.put(1, "SPATIAL_FILTER")?;
-        self.put(2, "AcDbSpatialFilter")?;
-        self.put(3, "ObjectDBX Classes")?;
-        self.put(90, 0)?;
-        self.put(280, 0)?;
-        self.put(281, 0)
+        let count = self.tables.clips.0.borrow().len();
+        self.class("SPATIAL_FILTER", "AcDbSpatialFilter", "ObjectDBX Classes", 0, (count, 0))
     }
 
     pub(super) fn clip_objects(&mut self) -> Result<()> {
