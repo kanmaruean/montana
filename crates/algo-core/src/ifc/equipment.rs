@@ -21,7 +21,7 @@ use crate::import::weld_exact;
 /// copies that were moved about still come out the same.
 const POINT_STEPS: f64 = 1e4;
 /// The set of properties that were given none.
-const OWN_SET: &str = "Montana_Equipment";
+pub(crate) const OWN_SET: &str = "Montana_Equipment";
 
 /// Faces of one colour, or with a colour each, as the file has them.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -176,6 +176,13 @@ impl Shapes {
         }
         Ok(out)
     }
+
+    /// How many pieces have each shape.
+    fn uses(&self) -> Vec<usize> {
+        let mut uses = vec![0; self.sets.len()];
+        self.of.iter().for_each(|&s| uses[s] += 1);
+        uses
+    }
 }
 
 /// Pieces that share a type.
@@ -195,6 +202,37 @@ enum Of<'a> {
     Shape(usize),
 }
 
+/// The name of the type of a piece: its product, or its kind and size, with a number where
+/// another shape has the same.
+fn type_name(e: &Equipment, names: &mut BTreeMap<String, usize>) -> String {
+    e.product.clone().unwrap_or_else(|| {
+        let [w, d, h] = e.shape.size_mm().map(|v| rounded(v, 1.0) + 0.0);
+        let name = format!("{} {w} x {d} x {h} mm", e.kind.title());
+        let n = names.entry(name.clone()).or_insert(0);
+        *n += 1;
+        if *n == 1 { name } else { format!("{name} ({n})") }
+    })
+}
+
+/// The pieces that share a type in the file, by their places in the list, with its name. Single
+/// pieces without a product have none there, and are named the same way here.
+pub(crate) fn equipment_types(equipment: &[Equipment]) -> Result<Vec<(String, Vec<usize>)>> {
+    let shapes = Shapes::of(equipment)?;
+    let uses = shapes.uses();
+    let mut names = BTreeMap::new();
+    let mut types: BTreeMap<(&EquipmentKind, Of), (String, Vec<usize>)> = BTreeMap::new();
+    // Those in the file first, as their names count without the others.
+    for in_file in [true, false] {
+        for (i, (e, &shape)) in equipment.iter().zip(&shapes.of).enumerate() {
+            if (e.product.is_some() || uses[shape] > 1) == in_file {
+                let of = e.product.as_deref().map_or(Of::Shape(shape), Of::Product);
+                types.entry((&e.kind, of)).or_insert_with(|| (type_name(e, &mut names), Vec::new())).1.push(i);
+            }
+        }
+    }
+    Ok(types.into_values().collect())
+}
+
 impl File {
     pub(super) fn equipment(
         &mut self,
@@ -208,8 +246,7 @@ impl File {
             return Ok(());
         }
         let shapes = Shapes::of(&b.equipment)?;
-        let mut uses = vec![0usize; shapes.sets.len()];
-        shapes.of.iter().for_each(|&s| uses[s] += 1);
+        let uses = shapes.uses();
         let mut types: BTreeMap<(&EquipmentKind, Of), Alike> = BTreeMap::new();
         let mut names: BTreeMap<String, usize> = BTreeMap::new();
         for (e, &shape) in b.equipment.iter().zip(&shapes.of) {
@@ -218,16 +255,7 @@ impl File {
                 None if uses[shape] > 1 => Of::Shape(shape),
                 None => continue,
             };
-            let new = || {
-                let name = e.product.clone().unwrap_or_else(|| {
-                    let [w, d, h] = e.shape.size_mm().map(|v| rounded(v, 1.0) + 0.0);
-                    let name = format!("{} {w} x {d} x {h} mm", e.kind.title());
-                    let n = names.entry(name.clone()).or_insert(0);
-                    *n += 1;
-                    if *n == 1 { name } else { format!("{name} ({n})") }
-                });
-                Alike { kind: &e.kind, name, shape, one_shape: true, parts: Vec::new() }
-            };
+            let new = || Alike { kind: &e.kind, name: type_name(e, &mut names), shape, one_shape: true, parts: Vec::new() };
             let t = types.entry((&e.kind, of)).or_insert_with(new);
             t.one_shape &= t.shape == shape;
         }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 
-use super::{Building, MemberKind, SlabKind, slab, wall};
+use super::{Building, MemberKind, slab, wall};
 use crate::error::Result;
 use crate::geometry::Mesh;
 
@@ -125,16 +125,10 @@ impl Building {
             }
         }
         for (body, s) in self.slab_bodies()?.iter().zip(&self.slabs) {
-            let title = match s.kind {
-                SlabKind::Floor => "Floor",
-                SlabKind::Roof => "Roof",
-                SlabKind::Base => "Base slab",
-                SlabKind::Landing => "Landing",
-            };
             let (points, faces) = slab::placed_mesh(body, self.unit_m)?;
             let colors = vec![s.material.kind.color(); faces.len()];
             out.push(BuildingPart {
-                name: called(&s.name, title),
+                name: called(&s.name, s.kind.title()),
                 kind: s.kind.as_str(),
                 mesh: Mesh::new(points, faces)?.with_face_colors(colors)?,
                 line: None,
@@ -175,8 +169,8 @@ impl Building {
 mod tests {
     use super::*;
     use crate::building::{
-        BuildingMember, Material, MaterialKind, Slab, SlabFace, StairShape, Wall, WallSide,
-        stair_for_tests,
+        BuildingMember, Material, MaterialKind, Slab, SlabFace, SlabKind, StairShape, Wall,
+        WallSide, stair_for_tests,
     };
 
     fn material(kind: MaterialKind) -> Material {

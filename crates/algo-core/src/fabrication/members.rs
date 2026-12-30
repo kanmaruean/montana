@@ -59,7 +59,7 @@ pub fn member_parts(buildings: &[&Building], end_trims_mm: &[f64]) -> Result<Mem
     }
     let members: Vec<_> = buildings.iter().flat_map(|b| b.members.iter().map(|m| (m, 1000.0 * b.unit_m))).collect();
     if members.is_empty() {
-        return Err(bad("the building has no columns, beams or braces to list; walls and slabs are not listed"));
+        return Err(bad("the building has no columns, beams or braces to list; `building_schedules` lists walls and slabs"));
     }
     if end_trims_mm.len() != 1 && end_trims_mm.len() != members.len() {
         return Err(bad(format!(

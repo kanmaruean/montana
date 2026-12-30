@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 
 use super::walls_slabs::{label, logical};
-use super::{File, Id, Level, Materials, Shared, mm, refs, rounded, text};
+use super::{File, Id, Level, Materials, Shared, mm, refs, text};
 use crate::building::{DoorLeaves, Filling, FillingBody, FillingKind, FillingPart, MaterialKind, WindowPanes};
 
 /// A door or window whose opening is in the file.
@@ -39,25 +39,24 @@ struct Words {
     mark: &'static str,
     /// What the leaves or panes are in a material constituent set.
     panels: &'static str,
-    /// How a door swings or a window is divided, for IFC and for people.
+    /// How a door swings or a window is divided.
     layout: &'static str,
-    says: &'static str,
 }
 
 impl Words {
     fn of(kind: FillingKind) -> Self {
-        let (layout, says) = match kind {
-            FillingKind::Door { leaves: DoorLeaves::HingedLeft, .. } => ("SINGLE_SWING_LEFT", " hinged left"),
-            FillingKind::Door { leaves: DoorLeaves::HingedRight, .. } => ("SINGLE_SWING_RIGHT", " hinged right"),
-            FillingKind::Door { leaves: DoorLeaves::Double, .. } => ("DOUBLE_DOOR_SINGLE_SWING", " with 2 leaves"),
+        let layout = match kind {
+            FillingKind::Door { leaves: DoorLeaves::HingedLeft, .. } => "SINGLE_SWING_LEFT",
+            FillingKind::Door { leaves: DoorLeaves::HingedRight, .. } => "SINGLE_SWING_RIGHT",
+            FillingKind::Door { leaves: DoorLeaves::Double, .. } => "DOUBLE_DOOR_SINGLE_SWING",
             // Panes beside each other are the vertical ones in IFC: it means the bar between them.
-            FillingKind::Window { panes: WindowPanes::One } => ("SINGLE_PANEL", ""),
-            FillingKind::Window { panes: WindowPanes::Two } => ("DOUBLE_PANEL_VERTICAL", " with 2 panes"),
-            FillingKind::Window { panes: WindowPanes::Three } => ("TRIPLE_PANEL_VERTICAL", " with 3 panes"),
+            FillingKind::Window { panes: WindowPanes::One } => "SINGLE_PANEL",
+            FillingKind::Window { panes: WindowPanes::Two } => "DOUBLE_PANEL_VERTICAL",
+            FillingKind::Window { panes: WindowPanes::Three } => "TRIPLE_PANEL_VERTICAL",
         };
         match kind {
-            FillingKind::Door { .. } => Self { entity: "DOOR", title: "Door", mark: "D", panels: "Framing", layout, says },
-            FillingKind::Window { .. } => Self { entity: "WINDOW", title: "Window", mark: "WN", panels: "Glazing", layout, says },
+            FillingKind::Door { .. } => Self { entity: "DOOR", title: "Door", mark: "D", panels: "Framing", layout },
+            FillingKind::Window { .. } => Self { entity: "WINDOW", title: "Window", mark: "WN", panels: "Glazing", layout },
         }
     }
 }
@@ -103,8 +102,7 @@ impl File {
             *n += 1;
             let (name, tag) = label(f.name, words.title, words.mark, *n);
             let [width, height] = f.body.size;
-            let designation =
-                format!("{}{} {} x {} mm", words.title, words.says, rounded(width * 1e3, 1e3), rounded(height * 1e3, 1e3));
+            let designation = f.filling.designation(f.body.size);
             let id = self.guid("filling", &f.key);
             let element = self.add(
                 &format!("IFC{}", words.entity),

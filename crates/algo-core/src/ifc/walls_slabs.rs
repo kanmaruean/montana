@@ -305,17 +305,17 @@ impl File {
             let shape = self.slab_shape(shared, body, style);
             let n = counts.entry(slab.kind).or_insert(0);
             *n += 1;
-            let (predefined, title, mark) = match slab.kind {
-                SlabKind::Floor => ("FLOOR", "Floor", "F"),
-                SlabKind::Roof => ("ROOF", "Roof", "R"),
-                SlabKind::Base => ("BASESLAB", "Base slab", "BS"),
-                SlabKind::Landing => ("LANDING", "Landing", "L"),
+            let (predefined, mark) = match slab.kind {
+                SlabKind::Floor => ("FLOOR", "F"),
+                SlabKind::Roof => ("ROOF", "R"),
+                SlabKind::Base => ("BASESLAB", "BS"),
+                SlabKind::Landing => ("LANDING", "L"),
             };
             let key = seen.key(&slab.key);
             let plate = Plate {
                 class: "Slab",
                 predefined,
-                label: label(&slab.name, title, mark, *n),
+                label: label(&slab.name, slab.kind.title(), mark, *n),
                 key: &key,
                 place,
                 shape,

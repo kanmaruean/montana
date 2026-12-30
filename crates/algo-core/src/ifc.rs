@@ -31,6 +31,8 @@ use crate::building::{Building, Material, MaterialKind, MemberKind, Storey};
 use crate::error::{CoreError, Result};
 use crate::section::SectionShape;
 
+pub(crate) use equipment::{OWN_SET, equipment_types};
+
 /// Longest text an IFC label or identifier holds.
 const MAX_LABEL: usize = 255;
 

@@ -192,6 +192,25 @@ impl Filling {
         matches!(self.kind, FillingKind::Door { .. })
     }
 
+    /// What people call one of this width and height, in metres: `Door hinged left 900 x 2100 mm`.
+    pub fn designation(&self, size: [f64; 2]) -> String {
+        let words = match self.kind {
+            FillingKind::Door { leaves: DoorLeaves::HingedLeft, .. } => "Door hinged left",
+            FillingKind::Door { leaves: DoorLeaves::HingedRight, .. } => "Door hinged right",
+            FillingKind::Door { leaves: DoorLeaves::Double, .. } => "Door with 2 leaves",
+            FillingKind::Window { panes: WindowPanes::One } => "Window",
+            FillingKind::Window { panes: WindowPanes::Two } => "Window with 2 panes",
+            FillingKind::Window { panes: WindowPanes::Three } => "Window with 3 panes",
+        };
+        let [width, height] = size.map(|v| (v * 1e3 * 1e3).round() / 1e3);
+        format!("{words} {width} x {height} mm")
+    }
+
+    /// The name of the type it shares with others that are alike.
+    pub fn type_name(&self, size: [f64; 2]) -> String {
+        format!("{} - {}", self.designation(size), self.frame.title())
+    }
+
     /// What the leaves or panes are made of.
     pub fn panel_material(&self) -> MaterialKind {
         if self.is_door() { self.frame } else { MaterialKind::Glass }

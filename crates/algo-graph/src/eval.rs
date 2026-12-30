@@ -423,13 +423,18 @@ impl EvalOutput {
     }
 
     /// The tables among the outputs, for a CSV file: every text of more than one line, such as
-    /// `parts_list.table`. Several follow each other with an empty line between.
+    /// `parts_list.table`. Several follow each other with an empty line between; those with
+    /// headings only are left out.
     pub fn collect_table(&self) -> std::result::Result<String, String> {
         let texts = self.outputs.iter().flat_map(|(_, tree)| tree.iter_items()).filter_map(|v| v.as_text().ok());
         let tables: Vec<String> =
             texts.map(str::trim_end).filter(|t| t.contains('\n')).map(|t| format!("{t}\n")).collect();
         if tables.is_empty() {
-            return Err("the graph outputs no table; output the `table` of a parts_list or cutting_sheets node, of an equipment_list or of a clash_check".into());
+            // A list of nothing is a line of headings.
+            if self.outputs.iter().flat_map(|(_, tree)| tree.iter_items()).any(|v| v.as_text().is_ok_and(|t| t.ends_with('\n'))) {
+                return Err("the tables the graph outputs are empty: they have headings and no lines".into());
+            }
+            return Err("the graph outputs no table; output the `table` of a parts_list or cutting_sheets node, of an equipment_list or of a clash_check, or a table of building_schedules".into());
         }
         Ok(tables.join("\n"))
     }

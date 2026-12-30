@@ -278,9 +278,17 @@ impl Equipment {
         Mesh::new(self.points(unit_m).collect(), mesh.faces().to_vec())?.with_face_colors(colors)
     }
 
+    /// The lowest and the highest corner of the box around it where it stands, along the world's
+    /// axes and in a building's units.
+    pub fn reach(&self, unit_m: f64) -> (DVec3, DVec3) {
+        let far = DVec3::splat(f64::INFINITY);
+        self.points(unit_m).fold((far, -far), |(low, high), p| (low.min(p), high.max(p)))
+    }
+
     /// The heights it reaches from and to, in a building's units.
     pub fn heights(&self, unit_m: f64) -> [f64; 2] {
-        self.points(unit_m).fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], p| [low.min(p.z), high.max(p.z)])
+        let (low, high) = self.reach(unit_m);
+        [low.z, high.z]
     }
 }
 
