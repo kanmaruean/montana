@@ -60,6 +60,69 @@ struct Cell {
     beside: [u8; 2],
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Queued {
+    key: u32,
+    cost: u32,
+    x: u16,
+    y: u16,
+    way: u8,
+}
+
+/// Monotone priority queue for whole-number keys: 33 buckets by the highest bit in which a key
+/// differs from the last one popped. Equal keys come out last-in, first-out, and the number of
+/// buckets never grows with the keys.
+#[derive(Debug, Clone)]
+struct Open {
+    buckets: [Vec<Queued>; 33],
+    last: u32,
+    len: usize,
+}
+
+impl Default for Open {
+    fn default() -> Self {
+        Self { buckets: std::array::from_fn(|_| Vec::new()), last: 0, len: 0 }
+    }
+}
+
+impl Open {
+    fn clear(&mut self) {
+        self.buckets.iter_mut().for_each(Vec::clear);
+        self.last = 0;
+        self.len = 0;
+    }
+
+    fn bucket(key: u32, last: u32) -> usize {
+        (32 - (key ^ last).leading_zeros()) as usize
+    }
+
+    fn push(&mut self, key: u32, cost: u32, x: u16, y: u16, way: u8) {
+        let key = key.max(self.last);
+        self.buckets[Self::bucket(key, self.last)].push(Queued { key, cost, x, y, way });
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<(u32, u16, u16, u8)> {
+        if self.len == 0 {
+            return None;
+        }
+        if self.buckets[0].is_empty() {
+            let b = (1..33).find(|&b| !self.buckets[b].is_empty()).expect("non-empty open queue");
+            let next = self.buckets[b].iter().map(|e| e.key).min().expect("non-empty bucket");
+            self.last = next;
+            let mut moved = std::mem::take(&mut self.buckets[b]);
+            for item in moved.drain(..) {
+                let dest = Self::bucket(item.key, self.last);
+                self.buckets[dest].push(item);
+            }
+            self.buckets[b] = moved;
+        }
+        self.len -= 1;
+        let q = self.buckets[0].pop().expect("bucket 0 filled");
+        Some((q.cost, q.x, q.y, q.way))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Grid {
     width: i32,
@@ -73,7 +136,7 @@ pub(super) struct Grid {
     /// Points looked at.
     looked: u64,
     /// Points to look at in a search, kept so that their room is used again.
-    open: Vec<Vec<(u32, u16, u16, u8)>>,
+    open: Open,
 }
 
 /// Right, down, left, up.
@@ -82,7 +145,7 @@ const WAYS: [At; 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 impl Grid {
     pub fn new(width: i32, height: i32) -> Self {
         let n = (width * height) as usize;
-        Self { width, height, cells: vec![Cell::default(); n], cost: vec![(0, 0); 4 * n], before: vec![0; 4 * n], search: 0, looked: 0, open: Vec::new() }
+        Self { width, height, cells: vec![Cell::default(); n], cost: vec![(0, 0); 4 * n], before: vec![0; 4 * n], search: 0, looked: 0, open: Open::default() }
     }
 
     fn index(&self, (x, y): At) -> Option<usize> {
@@ -340,20 +403,12 @@ impl Grid {
         // Points to look at, by what a way through them costs at least. Of several alike the last
         // one found comes first: it is the farthest on.
         let mut open = std::mem::take(&mut self.open);
-        open.iter_mut().for_each(Vec::clear);
-        let mut k = 0;
-        if open.is_empty() {
-            open.push(Vec::new());
-        }
+        open.clear();
         let base = left(a.0, a.1, out);
         self.cost[4 * start + out] = (search, 0);
-        open[0].push((0, a.0 as u16, a.1 as u16, out as u8));
+        open.push(0, 0, a.0 as u16, a.1 as u16, out as u8);
         let mut found = None;
-        while k < open.len() {
-            let Some((cost, x, y, way)) = open[k].pop() else {
-                k += 1;
-                continue;
-            };
+        while let Some((cost, x, y, way)) = open.pop() {
             let (x, y, way) = (i32::from(x), i32::from(y), usize::from(way));
             let i = (y * self.width + x) as usize;
             if self.cost[4 * i + way] != (search, cost) {
@@ -396,11 +451,8 @@ impl Grid {
                 if slot.0 != search || total < slot.1 {
                     *slot = (search, total);
                     self.before[4 * j + next] = way as u8;
-                    let at = total.saturating_add(left(q.0, q.1, next)).saturating_sub(base) as usize;
-                    if at >= open.len() {
-                        open.resize_with(at + 1, Vec::new);
-                    }
-                    open[at.max(k)].push((total, q.0 as u16, q.1 as u16, next as u8));
+                    let at = total.saturating_add(left(q.0, q.1, next)).saturating_sub(base);
+                    open.push(at, total, q.0 as u16, q.1 as u16, next as u8);
                 }
             }
         }
@@ -418,5 +470,73 @@ impl Grid {
         }
         found.reverse();
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    use super::*;
+    use crate::random::Rng;
+
+    #[test]
+    fn open_matches_heap_lifo_order_up_to_u32_max() {
+        let mut rng = Rng::new(7);
+        let mut open = Open::default();
+        let mut heap: BinaryHeap<(Reverse<u32>, u32, u32, u16, u16, u8)> = BinaryHeap::new();
+        let mut seq = 0u32;
+        let mut base = 0u32;
+        for step in 0..4_000 {
+            if step % 3 == 0 && open.len > 0 {
+                let got = open.pop();
+                let want = heap.pop().map(|(_, _, cost, x, y, way)| (cost, x, y, way));
+                assert_eq!(got, want, "step {step}");
+                if let Some((cost, _, _, _)) = got {
+                    base = base.max(cost);
+                }
+            }
+            let delta = match rng.next_u64() % 6 {
+                0 => 0,
+                1 => (rng.next_u64() % 5) as u32,
+                2 => (rng.next_u64() % 1_000) as u32,
+                3 => (rng.next_u64() % 1_000_000) as u32,
+                4 => u32::MAX,
+                _ => (rng.next_u64() % 64) as u32,
+            };
+            let key = base.saturating_add(delta);
+            let x = (step % 500) as u16;
+            let y = (step / 500) as u16;
+            let way = (step % 4) as u8;
+            open.push(key, key, x, y, way);
+            seq += 1;
+            heap.push((Reverse(key), seq, key, x, y, way));
+        }
+        while let Some((_, _, cost, x, y, way)) = heap.pop() {
+            assert_eq!(open.pop(), Some((cost, x, y, way)));
+        }
+        assert_eq!(open.pop(), None);
+    }
+
+    #[test]
+    fn high_congestion_keeps_open_memory_bounded() {
+        let mut g = Grid::new(40, 80);
+        g.wall((10, 0), (30, 38));
+        g.wall((10, 41), (30, 79));
+        // Round-40 shared cost (250) with heavy congestion produces keys > 300M (and even u32::MAX).
+        for x in 10..=30 {
+            for y in 39..=40 {
+                let i = (y * g.width + x) as usize;
+                g.cells[i].runs = [u16::MAX, u16::MAX];
+                g.cells[i].dear = [u16::MAX, u16::MAX];
+            }
+        }
+        let trip = Trip { from: (5, 40), out: true, to: (35, 40), into: true };
+        let way = g.way(&trip, Some(250)).expect("corridor is passable");
+        assert_eq!(way.first(), Some(&trip.from));
+        assert_eq!(way.last(), Some(&trip.to));
+        let cap: usize = g.open.buckets.iter().map(Vec::capacity).sum();
+        assert!(cap < 4 * (g.width * g.height) as usize, "unexpectedly large open queue: {cap}");
     }
 }
