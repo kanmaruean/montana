@@ -368,3 +368,43 @@ fn drawings_without_sheets_are_checked_alone() {
     assert_eq!(check(&plan, &CheckSpec::default()).findings.len(), 1);
     assert_eq!(lines(&check_drawing(&[&plan, &wall], &CheckSpec::default()).unwrap()), [""; 0]);
 }
+
+#[test]
+fn bare_legend_symbols_and_large_texts_and_model_views_behave_cleanly() {
+    // A bare legend symbol (as made by `equipment_list` with attributes suppressed) still counts.
+    let mut d = unnoted();
+    let mut legend = Drawing { plot_scale: 1.0, ..Drawing::default() };
+    let on = layer(&mut legend, "TABLE");
+    let cam = Arc::new(device("CAMERA-TOP"));
+    let own = (0..cam.attributes.len()).map(|n| (n, None)).collect();
+    legend.push(on, Shape::Insert(Insert { scale: DVec2::splat(0.02), own, ..Insert::new(cam, DVec2::new(300.0, 100.0)) }));
+    d.put_on_sheet(1, &legend).unwrap();
+    assert_eq!(problems(&check(&d, &CheckSpec::default())), [(Problem::NoNote, "SENSOR", "")]);
+
+    // Model-space `NoView` lists only views belonging to the target sheet.
+    let mut m = model();
+    title(&mut m, (0.0, 0.0), "1", "A-101");
+    title(&mut m, (0.0, -2000.0), "2", "A-201");
+    mark(&mut m, (6000.0, 0.0), "9", "A-101");
+    let c = check(&m, &CheckSpec::default());
+    assert_eq!(c.findings.len(), 1, "{:?}", lines(&c));
+    assert!(c.findings[0].words.ends_with("A-101 doesn't have; it has 1"), "{}", c.findings[0].words);
+
+    // Huge 1:1 text and zero-height text don't hang, overflow or false-positive.
+    let mut big = Drawing { plot_scale: 1.0, ..Drawing::default() };
+    let l = layer(&mut big, LAYER);
+    big.push(l, Shape::Text { at: DVec2::ZERO, height: 50_000.0, text: "SITE PLAN".into(), angle: 0.0, align: Align::Left, valign: VAlign::Base });
+    big.push(l, Shape::Text { at: DVec2::new(100.0, 100.0), height: 0.0, text: "ZERO".into(), angle: 0.0, align: Align::Left, valign: VAlign::Base });
+    assert!(check(&big, &CheckSpec::default()).findings.is_empty());
+
+    // A text-only mark uses its text position rather than (0, 0).
+    let mut tm = model();
+    let attrs = [AttributeDef::new("NUMBER", DVec2::ZERO, 2.5), AttributeDef::new("SHEET", DVec2::new(0.0, -150.0), 2.5)];
+    let blk = Block::new("TEXT-MARK", DVec2::ZERO, model(), attrs.to_vec());
+    let l = layer(&mut tm, "SYMBOLS");
+    tm.push(l, Shape::Insert(Insert { values: vec![("NUMBER".into(), "4".into()), ("SHEET".into(), "Z-9".into())], ..Insert::new(Arc::new(blk), DVec2::new(2000.0, 1000.0)) }));
+    sheet_of(&mut tm, "A-1", (0.0, 0.0), 50.0, &[]);
+    let c = check(&tm, &CheckSpec::default());
+    assert_eq!(c.findings.len(), 1);
+    assert!(c.findings[0].at[0].middle().x > 100.0, "{:?}", c.findings[0].at[0]);
+}

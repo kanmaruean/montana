@@ -152,7 +152,7 @@ impl DrawingCheck {
     pub fn line(&self, f: &Finding) -> String {
         let Some(first) = f.at.first() else { return f.words.clone() };
         let at = first.middle().round();
-        let mut line = format!("at {}, {} mm: {}", at.x, at.y, f.words);
+        let mut line = format!("at {}, {} mm: {}", tidy(at.x), tidy(at.y), f.words);
         if !self.sheets[first.sheet].is_empty() {
             line = format!("{} {line}", self.sheets[first.sheet]);
         }
@@ -200,7 +200,7 @@ pub fn check_drawing(drawings: &[&Drawing], spec: &CheckSpec) -> Result<DrawingC
         }
     };
     set.check()?;
-    let mut look = Look { spec, sheets: Vec::new(), findings: Vec::new(), not_checked: Vec::new(), twice: 0, others: BTreeMap::new(), linked_marks: 0 };
+    let mut look = Look { spec, sheets: Vec::new(), findings: Vec::new(), not_checked: Vec::new(), twice: 0, others: BTreeMap::new(), matched: vec![false; spec.equipment.len()], linked_marks: 0 };
     look.see(&set);
     look.overlaps();
     look.pointers(&set);
@@ -300,6 +300,7 @@ struct Thing {
     /// The shapes of the sheet that are its lines, and the corners around them.
     lines: Vec<usize>,
     corners: Option<[DVec2; 2]>,
+    text_corners: Option<[DVec2; 2]>,
     /// The middle of its block shows.
     middle_seen: bool,
 }
@@ -325,6 +326,8 @@ struct Look<'s> {
     twice: usize,
     /// Blocks not taken for equipment, and how many there are.
     others: BTreeMap<String, BTreeSet<usize>>,
+    /// Which patterns in `spec.equipment` matched at least one block.
+    matched: Vec<bool>,
     /// Marks in references.
     linked_marks: usize,
 }
@@ -424,7 +427,9 @@ impl CheckSpec {
         if let Some(mark) = self.mark(insert, &said) {
             return mark;
         }
-        let known = id.is_some() || block.side.as_ref().is_some_and(|s| !s.view.is_empty());
+        let has_id = id.is_some()
+            || block.attributes.iter().any(|a| self.id_tags.iter().any(|t| a.tag.eq_ignore_ascii_case(t.trim())));
+        let known = has_id || block.side.as_ref().is_some_and(|s| !s.view.is_empty());
         if self.equipment.is_empty() && known && !insert.on_paper && !linked { equipment() } else { Is::Other }
     }
 
@@ -432,6 +437,9 @@ impl CheckSpec {
     /// Montana's own, its sheet, and little else.
     fn mark(&self, insert: &Insert, said: &[(&str, String, bool)]) -> Option<Is> {
         const OWN: [&str; 3] = ["ELEVATION-MARK*", "SECTION-MARK*", "VIEW-TITLE*"];
+        if matches_name("*TITLE*BLOCK*", &insert.block.name) {
+            return None;
+        }
         let mut pointers: BTreeMap<usize, Target> = BTreeMap::new();
         let (mut title, mut more, mut sheeted) = (None, 0, false);
         for (tag, value, _) in said {
@@ -449,7 +457,7 @@ impl CheckSpec {
         }
         let numbered = said.iter().any(|s| nth_of(s.0, &self.number_tags).is_some());
         let own = insert.on_paper || OWN.iter().any(|n| matches_name(n, &insert.block.name));
-        if !numbered || !(sheeted || own) || more > 2 {
+        if !numbered || !(sheeted || own) || more > 1 {
             return None;
         }
         let mut pointers: Vec<Target> = pointers.into_values().collect();
@@ -611,6 +619,7 @@ impl Look<'_> {
             tips: Vec::new(),
             lines: Vec::new(),
             corners: None,
+            text_corners: None,
             middle_seen: true,
         };
         if let Some(b) = block {
@@ -618,6 +627,14 @@ impl Look<'_> {
             let is = traced.blocks[b].2.clone();
             let middle = placed.to_drawing.transform_point2(placed.insert.block.middle());
             thing.middle_seen = holds(view.map_or(middle, |v| v.1.transform_point2(middle)));
+            if matches!(is, Is::Equipment(..)) {
+                let eq = equipment_name(&placed.insert.block);
+                for (p, hit) in self.spec.equipment.iter().zip(&mut self.matched) {
+                    if matches_name(p, &placed.insert.block.name) || matches_name(p, eq) {
+                        *hit = true;
+                    }
+                }
+            }
             if is == Is::Other && through.is_some() && !thing.linked && !placed.insert.on_paper {
                 self.others.entry(placed.insert.block.name.clone()).or_default().insert(entity);
             }
@@ -639,7 +656,8 @@ impl Look<'_> {
 fn numbers_in(paper: &Traced) -> Vec<String> {
     let says = |tag: &str| {
         let tag = tag.to_uppercase();
-        ["SHEET", "DRAWING", "DWG", "NUMBER"].iter().any(|w| tag.contains(w)) && !tag.contains("TITLE")
+        ["SHEET", "DRAWING", "DWG", "NUMBER"].iter().any(|w| tag.contains(w))
+            && !["TITLE", "SIZE", "DATE", "SCALE", "REV", "PROJECT", "TOTAL"].iter().any(|w| tag.contains(w))
     };
     let blocks = paper.origins.placed.iter().zip(&paper.blocks).filter(|(_, b)| b.2 == Is::Other);
     blocks.flat_map(|(p, _)| p.insert.said()).filter(|s| says(s.0) && is_word(&s.1)).map(|s| s.1).collect()
@@ -651,6 +669,9 @@ impl Sheet {
         let Shape::Text { at, height, text, angle, align, valign } = shape else { return };
         let size = height * scale;
         let across = size * letters.stretch_of(text);
+        if !(size > 0.0 && across > 0.0) {
+            return;
+        }
         let turn = DVec2::from_angle(*angle);
         for (start, line) in lay_lines(text, *align, *valign) {
             let said = line.trim();
@@ -661,6 +682,9 @@ impl Sheet {
             let from = DVec2::new(left * across, start.y * size);
             let half = 0.5 * DVec2::new(line_width(said) * across, size);
             let place = Box2 { middle: *at + turn.rotate(from + half), half, along: turn };
+            let [lo, hi] = place.corners();
+            let c = self.things[thing].text_corners.get_or_insert([lo, hi]);
+            *c = [c[0].min(lo), c[1].max(hi)];
             let whole = &mut self.things[thing].text;
             if !whole.is_empty() {
                 whole.push(' ');
@@ -882,7 +906,7 @@ impl Look<'_> {
                 if !t.middle_seen {
                     continue;
                 }
-                let at = || vec![s.found_at(n, t.corners.unwrap_or_default(), t.view)];
+                let at = || vec![s.found_at(n, t.corners.or(t.text_corners).unwrap_or_default(), t.view)];
                 for p in pointers {
                     let name = p.name();
                     if p.is_here() {
@@ -897,6 +921,10 @@ impl Look<'_> {
                             continue;
                         }
                         let there = numbers(&here);
+                        if !p.sheet.is_empty() && there.is_empty() && !s.name.is_empty() {
+                            unsure.entry(format!("sheet {} has no view titles with numbers", s.name)).or_default().insert(name);
+                            continue;
+                        }
                         let only = if there.is_empty() { String::new() } else { format!("; those on this sheet are {there}") };
                         let words = format!("the mark {name} points to a view that isn't there{only}");
                         found.push(Finding { problem: Problem::NoView, what: name, with: s.name.clone(), words, at: at() });
@@ -911,7 +939,10 @@ impl Look<'_> {
                         if title.is_none() && named.is_empty() {
                             unsure.entry("the drawing has no sheets (`drawing_layout`) to look for them".into()).or_default().insert(name);
                         } else if title.is_none() && is_word(&p.number) && !named.iter().any(|t| p.number_is(&t.number)) {
-                            let words = format!("the mark {name} points to a view that {} doesn't have; it has {}", p.sheet, numbers(&|_| true));
+                            let mut have: Vec<&str> = named.iter().map(|t| t.number.as_str()).collect();
+                            have.sort_by(|a, b| natural(a, b));
+                            have.dedup();
+                            let words = format!("the mark {name} points to a view that {} doesn't have; it has {}", p.sheet, have.join(", "));
                             found.push(Finding { problem: Problem::NoView, what: name, with: p.sheet.clone(), words, at: at() });
                         }
                         continue;
@@ -1040,7 +1071,7 @@ impl Look<'_> {
             f.at.sort_by_key(|a| a.sheet);
         }
         // Down the sheet, line by line, as it is read.
-        let order = |f: &Finding| (f.at[0].sheet, f.problem, -(f.at[0].middle().y / 10.0).round() as i64, f.at[0].middle().x.round() as i64);
+        let order = |f: &Finding| (f.at[0].sheet, f.problem, (-f.at[0].middle().y / 10.0).round() as i64, f.at[0].middle().x.round() as i64);
         findings.sort_by_key(order);
 
         let count = |is: &dyn Fn(&Thing) -> bool| self.sheets.iter().flat_map(|s| &s.things).filter(|t| is(t)).count();
@@ -1075,8 +1106,10 @@ impl Look<'_> {
             let line = format!("blocks not taken for equipment, as they have no ID and were not made by `equipment_blocks`: {}; name those that are equipment in `equipment`", list.join(", "));
             if devices == 0 { self.not_checked.push(line) } else { report.push(line) }
         }
-        for p in self.spec.equipment.iter().filter(|_| devices == 0) {
-            self.not_checked.push(format!("no block on the sheets is called {p}"));
+        for (p, hit) in self.spec.equipment.iter().zip(&self.matched) {
+            if !hit {
+                self.not_checked.push(format!("no block on the sheets is called {p}"));
+            }
         }
         for (i, n) in ignore.iter().zip(&left_out) {
             report.push(format!("`{}` left out {}", i.text, plural(*n, "finding", "findings")));

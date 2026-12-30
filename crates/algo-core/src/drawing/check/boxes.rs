@@ -96,29 +96,51 @@ impl Box2 {
 pub(super) struct Grid {
     corners: Vec<[DVec2; 2]>,
     cells: HashMap<(i64, i64), Vec<usize>>,
+    /// Boxes covering too many cells to list in every one.
+    big: Vec<usize>,
 }
 
 /// The side of a square in millimetres.
 const CELL: f64 = 10.0;
+/// More squares than this and a box is checked directly instead of stored in every cell.
+const BIG_CELLS: u64 = 64;
 
 fn cells([lo, hi]: [DVec2; 2]) -> (std::ops::RangeInclusive<i64>, std::ops::RangeInclusive<i64>) {
     let at = |x: f64| (x / CELL).floor() as i64;
     (at(lo.x)..=at(hi.x), at(lo.y)..=at(hi.y))
 }
 
+fn cell_count(across: &std::ops::RangeInclusive<i64>, up: &std::ops::RangeInclusive<i64>) -> u64 {
+    if across.is_empty() || up.is_empty() {
+        return 0;
+    }
+    let w = across.end().abs_diff(*across.start()).saturating_add(1);
+    let h = up.end().abs_diff(*up.start()).saturating_add(1);
+    w.saturating_mul(h)
+}
+
 impl Grid {
     pub(super) fn new(corners: impl Iterator<Item = [DVec2; 2]>) -> Self {
         let corners: Vec<_> = corners.collect();
         let mut by_cell: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        let mut big = Vec::new();
         for (n, c) in corners.iter().enumerate() {
             let (across, up) = cells(*c);
+            let many = cell_count(&across, &up);
+            if many == 0 {
+                continue;
+            }
+            if many > BIG_CELLS {
+                big.push(n);
+                continue;
+            }
             for x in across {
                 for y in up.clone() {
                     by_cell.entry((x, y)).or_default().push(n);
                 }
             }
         }
-        Self { corners, cells: by_cell }
+        Self { corners, cells: by_cell, big }
     }
 
     /// The boxes whose corners reach into these, in order.
@@ -128,11 +150,14 @@ impl Grid {
             lo.cmple(around[1]).all() && hi.cmpge(around[0]).all()
         };
         let (across, up) = cells(around);
-        let many = (across.end() - across.start() + 1).saturating_mul(up.end() - up.start() + 1);
-        if many as usize > self.corners.len() {
+        let many = cell_count(&across, &up);
+        if many == 0 {
+            return Vec::new();
+        }
+        if many > self.corners.len() as u64 {
             return (0..self.corners.len()).filter(meets).collect();
         }
-        let mut out: Vec<usize> = Vec::new();
+        let mut out: Vec<usize> = self.big.iter().copied().filter(meets).collect();
         for x in across {
             for y in up.clone() {
                 out.extend(self.cells.get(&(x, y)).into_iter().flatten().filter(|n| meets(n)));
