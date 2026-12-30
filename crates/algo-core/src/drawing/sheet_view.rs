@@ -19,10 +19,31 @@ const GAP: f64 = 20.0;
 const FINE: f64 = 0.01;
 
 /// The model as every viewport that hides the same layers sees it, and the corners of its shapes.
-struct Seen<'a> {
+pub(super) struct Seen<'a> {
     frozen: &'a [String],
     model: Cow<'a, Drawing>,
     corners: Vec<Option<(DVec2, DVec2)>>,
+}
+
+impl<'a> Seen<'a> {
+    pub(super) fn new(frozen: &'a [String], model: Cow<'a, Drawing>) -> Self {
+        let usual = model.resolved_scale();
+        let bounds = |e: &Entity| e.shape.bounds_in(e.scale.unwrap_or(usual), model.letters_of(e));
+        let corners = model.entities.iter().map(bounds).collect();
+        Self { frozen, model, corners }
+    }
+}
+
+/// Where a shape on a sheet comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum From {
+    /// The sheet itself: its edge, those of its viewports, and pictures under them.
+    Paper,
+    /// What is drawn on the paper, by its place in the flat drawing of that.
+    Sheet(usize),
+    /// The model seen through a viewport, by the numbers of the viewport and of the shape in the
+    /// flat model.
+    View(usize, usize),
 }
 
 impl Drawing {
@@ -32,13 +53,13 @@ impl Drawing {
             bad(format!("there is no sheet {}: the drawing has {}", index + 1, self.layouts.len()))
         })?;
         self.check()?;
-        Ok(self.view_of(layout, &mut Vec::new()))
+        Ok(self.view_of(layout, &mut Vec::new()).0)
     }
 
     /// Every sheet as it plots, one after the other: together they take less work than each alone.
     pub(super) fn sheet_views(&self) -> impl Iterator<Item = Drawing> + '_ {
         let mut seen = Vec::new();
-        self.layouts.iter().map(move |l| self.view_of(l, &mut seen))
+        self.layouts.iter().map(move |l| self.view_of(l, &mut seen).0)
     }
 
     /// What there is to look at: the sheets side by side, or the drawing itself without any.
@@ -59,7 +80,13 @@ impl Drawing {
         Cow::Owned(out)
     }
 
-    fn view_of<'a>(&'a self, layout: &'a Layout, seen: &mut Vec<Seen<'a>>) -> Drawing {
+    /// How far curves of the model that turn into chords may be off, for sheets.
+    pub(super) fn fine(&self) -> f64 {
+        FINE * self.layouts.iter().flat_map(|l| &l.viewports).map(|v| v.scale).fold(f64::INFINITY, f64::min)
+    }
+
+    /// A sheet as it plots, and where each of its shapes comes from.
+    pub(super) fn view_of<'a>(&'a self, layout: &'a Layout, seen: &mut Vec<Seen<'a>>) -> (Drawing, Vec<From>) {
         let paper = layout.paper.size;
         let mut out = Drawing { plot_scale: 1.0, page: Some((DVec2::ZERO, paper)), ..Drawing::default() };
         let edge = out.layer(Layer::new(PAPER_EDGE, 8, Linetype::Continuous, 0));
@@ -84,17 +111,13 @@ impl Drawing {
             let layer = out.layer(layer(e.layer));
             out.entities.push(Entity { layer, ..e.clone() });
         }
-        for v in &layout.viewports {
+        let mut from = vec![From::Paper; out.entities.len()];
+        for (n, v) in layout.viewports.iter().enumerate() {
             let known = seen.iter().position(|s| s.frozen == v.frozen).unwrap_or_else(|| {
-                let finest = self.layouts.iter().flat_map(|l| &l.viewports).map(|v| v.scale).fold(f64::INFINITY, f64::min);
-                let model = self.flat_without(&|l| v.hides(l), Some(FINE * finest));
-                let usual = model.resolved_scale();
-                let bounds = |e: &Entity| e.shape.bounds_in(e.scale.unwrap_or(usual), model.letters_of(e));
-                let corners = model.entities.iter().map(bounds).collect();
-                seen.push(Seen { frozen: &v.frozen, model, corners });
+                seen.push(Seen::new(&v.frozen, self.flat_without(&|l| v.hides(l), Some(self.fine()))));
                 seen.len() - 1
             });
-            out.look_through(v, &seen[known], layout.plotting.as_deref());
+            out.look_through(v, &seen[known], layout.plotting.as_deref(), |shapes, k| from.resize(shapes, From::View(n, k)));
         }
         for v in layout.viewports.iter().filter(|v| v.border) {
             let edge = v.edge_layer(|n| sheet.layers.iter().chain(&self.layers).find(|l| l.name.eq_ignore_ascii_case(n)));
@@ -102,6 +125,7 @@ impl Drawing {
             let (lo, hi) = v.corners();
             out.push(edge, rectangle(lo, hi));
         }
+        from.resize(out.entities.len(), From::Paper);
         let map: Vec<usize> = (0..sheet.layers.len()).map(|i| out.layer(layer(i))).collect();
         let rest = rest.into_iter().map(|e| {
             // Lines of blocks keep their width, whatever scale those are put on the paper at.
@@ -111,11 +135,15 @@ impl Drawing {
         });
         let rest: Vec<Entity> = rest.collect();
         out.entities.extend(rest);
-        out
+        let on_top = sheet.entities.iter().enumerate().filter(|(_, e)| !e.is_behind()).map(|(k, _)| From::Sheet(k));
+        from.extend(on_top);
+        debug_assert_eq!(from.len(), out.entities.len());
+        (out, from)
     }
 
     /// Add what is seen through a viewport, dashes as long as the sheet's `plotting` makes them.
-    fn look_through(&mut self, v: &Viewport, seen: &Seen, plotting: Option<&Plotting>) {
+    /// `added` hears how many shapes there are after each of the model's, by its number.
+    fn look_through(&mut self, v: &Viewport, seen: &Seen, plotting: Option<&Plotting>, mut added: impl FnMut(usize, usize)) {
         let model = &*seen.model;
         let usual = model.resolved_scale();
         let to_paper = v.transform();
@@ -128,7 +156,7 @@ impl Drawing {
         let from = places.into_iter().fold(DVec2::splat(f64::INFINITY), DVec2::min);
         let to = places.into_iter().fold(DVec2::splat(f64::NEG_INFINITY), DVec2::max);
         let mut layers = vec![None; model.layers.len()];
-        for (e, bounds) in model.entities.iter().zip(&seen.corners) {
+        for (n, (e, bounds)) in model.entities.iter().zip(&seen.corners).enumerate() {
             let Some((lo, hi)) = *bounds else { continue };
             if lo.x > to.x || lo.y > to.y || hi.x < from.x || hi.y < from.y {
                 continue;
@@ -168,6 +196,7 @@ impl Drawing {
                     window.cut_in(&placed, paper / v.scale, letters).into_iter().for_each(&mut add);
                 }
             }
+            added(self.entities.len(), n);
         }
     }
 }
