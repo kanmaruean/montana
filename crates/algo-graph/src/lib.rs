@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod blocks;
 pub mod building;
+pub mod building_equipment;
 pub mod clash;
 pub mod climate;
 pub mod coverage;

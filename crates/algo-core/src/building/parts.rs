@@ -1,5 +1,5 @@
-//! A building taken apart: a closed mesh for each member, wall, slab, stair, door and window, with
-//! the name an IFC file gives it.
+//! A building taken apart: a closed mesh for each member, wall, slab, stair, door and window, and
+//! the mesh of each piece of equipment, with the name an IFC file gives it.
 
 use std::collections::BTreeMap;
 
@@ -9,16 +9,16 @@ use super::{Building, MemberKind, SlabKind, slab, wall};
 use crate::error::Result;
 use crate::geometry::Mesh;
 
-/// One member, wall, slab, stair, door or window of a [`Building`].
+/// One member, wall, slab, stair, door, window or piece of equipment of a [`Building`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildingPart {
     /// Its own name, or its kind and number (`Beam 3`) as in an IFC file.
     pub name: String,
-    /// `column`, `beam`, `brace`, `wall`, `door`, `window`, `floor`, `roof`, `base`, `landing` or
-    /// `stair`.
+    /// `column`, `beam`, `brace`, `wall`, `door`, `window`, `floor`, `roof`, `base`, `landing`,
+    /// `stair`, or the word for a kind of equipment (`duct`).
     pub kind: &'static str,
     /// In the building's units, coloured by material. A door or window is a frame and its panels,
-    /// and a stair its flights and landing, each closed.
+    /// and a stair its flights and landing, each closed; equipment is as it was given.
     pub mesh: Mesh,
     /// The line a member or wall is drawn on, and how far its body reaches from it at most.
     pub line: Option<([DVec3; 2], f64)>,
@@ -53,7 +53,7 @@ impl BuildingPart {
 
 impl Building {
     /// Every part with a body of its own: members, then walls, doors and windows, then slabs, then
-    /// stairs. Rooms are the space between them, and no parts.
+    /// stairs, then equipment. Rooms are the space between them, and no parts.
     pub fn parts(&self) -> Result<Vec<BuildingPart>> {
         self.check()?;
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -154,6 +154,15 @@ impl Building {
                 name: called(&s.name, "Stair"),
                 kind: "stair",
                 mesh: Mesh::merge(&pieces.iter().collect::<Vec<_>>())?,
+                line: None,
+                in_wall: None,
+            });
+        }
+        for (e, (name, _)) in self.equipment.iter().zip(self.equipment_names()) {
+            out.push(BuildingPart {
+                name,
+                kind: e.kind.label(),
+                mesh: e.placed_mesh(self.unit_m)?,
                 line: None,
                 in_wall: None,
             });

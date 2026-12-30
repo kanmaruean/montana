@@ -302,9 +302,9 @@ impl NodeOp for BuildingJoinNode {
         NodeMeta {
             op: "building_join".into(),
             category: "structure".into(),
-            description: "Put frames, walls, slabs, stairs and rooms together as one building, with its storeys and names, for `.ifc` export. An export joins a graph's building outputs by itself, so use this to name the project, building and storeys of a building without a frame, to give levels to all parts at once, or to see the walls of several nodes joined.".into(),
+            description: "Put frames, walls, slabs, stairs, rooms and equipment together as one building, with its storeys and names, for `.ifc` export. An export joins a graph's building outputs by itself, so use this to name the project, building and storeys of a building without a frame, to give levels to all parts at once, or to see the walls of several nodes joined.".into(),
             inputs: vec![
-                port("parts", ValueType::Building, ParamAccess::List, None, "Buildings from `building_frame`, `building_walls`, `building_slabs`, `building_stairs`, `building_rooms` or this node (use `merge_lists` to join several wires)"),
+                port("parts", ValueType::Building, ParamAccess::List, None, "Buildings from `building_frame`, `building_walls`, `building_slabs`, `building_stairs`, `building_rooms`, `building_equipment` or this node (use `merge_lists` to join several wires)"),
                 optional_port("storey_levels", ValueType::Number, ParamAccess::List, "Floor levels as heights in the model units of the first part, in any order. They replace the levels given in the parts. Left out, the parts' own levels count, and without any they are the tops of level slabs at least 2 m apart, then the lowest point and every height of level beams at least 2 m from those"),
                 optional_port("storey_names", ValueType::Text, ParamAccess::List, "A name per level, in the order of `storey_levels`; without them Level 0, Level 1, ... from the bottom"),
                 port("project_name", ValueType::Text, ParamAccess::Item, Some(json!("")), "Project name in the file; empty uses the parts' name, or the graph's"),
@@ -313,7 +313,7 @@ impl NodeOp for BuildingJoinNode {
             outputs: vec![
                 out_port("building", ValueType::Building, "All parts, for `.ifc` export"),
                 out_port("mesh", ValueType::Mesh, "All parts but the rooms as a mesh, in the model units of the first one"),
-                out_port("mass_kg", ValueType::Number, "Total mass in kg, doors and windows left out; where a column stands in a wall or a beam in a slab, both count"),
+                out_port("mass_kg", ValueType::Number, "Total mass in kg, doors, windows and equipment left out; where a column stands in a wall or a beam in a slab, both count"),
             ],
         }
     }

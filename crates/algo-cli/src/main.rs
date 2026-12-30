@@ -64,7 +64,7 @@ enum Commands {
         #[arg(long = "file", value_name = "NODE.PORT=FILE")]
         file: Vec<String>,
         /// Output geometry path (.obj, .stl, .glb, or .step/.stp for geometry; .dxf, .svg or .pdf for drawings and curves;
-        /// .ifc for buildings from `building_frame`, `building_walls`, `building_slabs`, `building_stairs` and `building_rooms`; .csv for the tables of
+        /// .ifc for buildings from `building_frame`, `building_walls`, `building_slabs`, `building_stairs`, `building_rooms` and `building_equipment`; .csv for the tables of
         /// `parts_list`, `cutting_sheets`, `equipment_list` and `clash_check`).
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -676,17 +676,22 @@ fn main() -> ExitCode {
                             none if none.is_empty() => none,
                             some => format!(" ({some})"),
                         };
-                        println!(
-                            "    building: {}{fillings}{}",
-                            count(&parts),
-                            b.mass_kg.map(|kg| format!("; {kg:.0} kg")).unwrap_or_default()
-                        );
+                        let parts = count(&parts);
+                        if !parts.is_empty() {
+                            println!(
+                                "    building: {parts}{fillings}{}",
+                                b.mass_kg.map(|kg| format!("; {kg:.0} kg")).unwrap_or_default()
+                            );
+                        }
                         if !b.sections.is_empty() {
                             println!("    sections: {}", list(b.sections.iter().map(|(s, n)| format!("{n} x {s}")).collect()));
                         }
+                        if !b.equipment.is_empty() {
+                            println!("    equipment: {}", list(b.equipment.iter().map(|(k, n)| format!("{n} {k}")).collect()));
+                        }
                         println!(
                             "    storeys: {}",
-                            list(b.storeys.iter().map(|s| format!("{} at {:.3} m ({})", s.name, s.elevation_m, s.members + s.walls + s.slabs + s.stairs + s.rooms)).collect())
+                            list(b.storeys.iter().map(|s| format!("{} at {:.3} m ({})", s.name, s.elevation_m, s.members + s.walls + s.slabs + s.stairs + s.rooms + s.equipment)).collect())
                         );
                     }
                     if let Some([lo, hi]) = out_sum.number_range {

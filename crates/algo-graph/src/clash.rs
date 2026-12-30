@@ -31,7 +31,7 @@ const NOT_TOLD: [u8; 3] = [146, 104, 196];
 const OVERLAP: [[u8; 3]; 3] = [[220, 62, 54], [238, 186, 180], [140, 0, 70]];
 const TOO_CLOSE: [[u8; 3]; 3] = [[240, 160, 36], [246, 222, 176], [168, 92, 0]];
 
-const GEOMETRY: &str = "exact solids, meshes and buildings, in one list (use `merge_lists` to join wires). A building is taken apart into its members, walls, slabs, stairs, doors and windows; its rooms are space and left out";
+const GEOMETRY: &str = "exact solids, meshes and buildings, in one list (use `merge_lists` to join wires). A building is taken apart into its members, walls, slabs, stairs, doors, windows and equipment; its rooms are space and left out";
 
 /// Everything wired to a port as one list; empty when nothing is. One node makes one check, so
 /// parts in different branches are held against each other too.
@@ -312,18 +312,23 @@ impl Taken {
                 .flat_map(|&(i, b)| std::iter::repeat_n(i, count(b)))
                 .collect()
         };
-        let (members, walls, slabs, stairs) = (
+        let (members, walls, slabs, stairs, equipment) = (
             from(|b| b.members.len()),
             from(|b| b.walls.len()),
             from(|b| b.slabs.len()),
             from(|b| b.stairs.len()),
+            from(|b| b.equipment.len()),
         );
         self.rooms += whole.rooms.len();
         let (mut member, mut wall, mut slab) = (members.iter(), walls.iter(), slabs.iter());
         let mut stair = stairs.iter();
         let mut item_of: Vec<usize> = Vec::new();
-        for (place, p) in whole.parts()?.into_iter().enumerate() {
+        let parts = whole.parts()?;
+        // Equipment comes last.
+        let built = parts.len() - equipment.len();
+        for (place, p) in parts.into_iter().enumerate() {
             let i = match (p.in_wall, p.kind) {
+                _ if place >= built => equipment[place - built],
                 (Some(w), _) => item_of[w],
                 (_, "wall") => *wall.next().expect("a wall of one of them"),
                 (_, "column" | "beam" | "brace") => {

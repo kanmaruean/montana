@@ -114,6 +114,11 @@ impl Plane {
         self.normal
     }
 
+    /// The same axes at another origin, which has to be finite.
+    pub(crate) fn moved_to(self, origin: DVec3) -> Self {
+        Self { origin, ..self }
+    }
+
     /// The axes as columns: takes directions in the plane's own coordinates to world directions.
     fn axes(&self) -> DMat3 {
         DMat3::from_cols(self.x_axis, self.y_axis(), self.normal)

@@ -7,7 +7,8 @@
 //! `IfcSlab` with a material layer, and their openings `IfcOpeningElement`s that the reading
 //! program cuts out of them (`walls_slabs.rs`). What stands in an opening is an `IfcDoor` or
 //! `IfcWindow` that fills it (`fillings.rs`). Stairs are `IfcStair`s made of flights and landings,
-//! and rooms `IfcSpace`s (`stairs_rooms.rs`). The member's object axes are local z
+//! and rooms `IfcSpace`s (`stairs_rooms.rs`), and equipment has meshes that copies share
+//! (`equipment.rs`). The member's object axes are local z
 //! along the member, local x across the section's width and local y up its depth, as IFC expects of
 //! profiles swept along a member.
 //!
@@ -15,6 +16,7 @@
 //! are (project and building name, and each member's `key`), so the same building always gives the
 //! same bytes, and an edited one keeps the ids of the members that are still there.
 
+mod equipment;
 mod fillings;
 mod stairs_rooms;
 mod walls_slabs;
@@ -53,7 +55,11 @@ pub fn write_ifc<W: Write>(building: &Building, project: &str, writer: &mut W) -
     let holes = b.walls.iter().flat_map(|w| w.openings.iter().map(|o| &o.name));
     let holes = holes.chain(b.slabs.iter().flat_map(|s| s.openings.iter().map(|o| &o.name))).flatten();
     let rooms = b.rooms.iter().flat_map(|r| [&r.name, &r.number]).flatten();
-    for text in labels.chain(parts).chain(holes.chain(rooms).map(String::as_str)) {
+    let equipment = b.equipment.iter().flat_map(|e| {
+        let own = [&e.name, &e.product, &e.material, &e.kind.stands_for].into_iter().flatten();
+        own.chain(e.properties.iter().flat_map(|[set, name, _]| [set, name]))
+    });
+    for text in labels.chain(parts).chain(holes.chain(rooms).chain(equipment).map(String::as_str)) {
         if text.chars().count() > MAX_LABEL {
             let start: String = text.chars().take(40).collect();
             return Err(CoreError::InvalidParameter(format!("names in an IFC file hold at most {MAX_LABEL} characters: '{start}...'")));
@@ -351,6 +357,7 @@ impl File {
         self.plate_types(&slab_types);
         self.fillings(&filled, &shared, &mut materials, &mut storeys);
         self.rooms(b, &shared, &storeys, &on_storey.rooms)?;
+        self.equipment(b, &shared, &materials, &mut storeys, &on_storey.equipment)?;
         for (i, level) in storeys.iter().enumerate() {
             if !level.parts.is_empty() {
                 let id = self.guid("storey members", &i.to_string());
@@ -399,12 +406,17 @@ impl File {
         if let Some(fy) = yield_stress {
             set(self, "Pset_MaterialSteel", &[("YieldStress", "IFCPRESSUREMEASURE", fy)]);
         }
-        let [r, g, b] = kind.color().map(|c| real(rounded(f64::from(c) / 255.0, 1e4)));
-        let color = self.add("IFCCOLOURRGB", format_args!("$,{r},{g},{b}"));
-        let clear = real(if kind == MaterialKind::Glass { GLASS_TRANSPARENCY } else { 0.0 });
-        let shading = self.add("IFCSURFACESTYLERENDERING", format_args!("#{color},{clear},$,$,$,$,$,$,.NOTDEFINED."));
-        let style = self.add("IFCSURFACESTYLE", format_args!("{},.BOTH.,(#{shading})", text(name)));
+        let style = self.style(name, kind.color(), if kind == MaterialKind::Glass { GLASS_TRANSPARENCY } else { 0.0 });
         (id, style)
+    }
+
+    /// How a surface looks: its colour, and how far it is seen through, from 0 to 1.
+    fn style(&mut self, name: &str, color: [u8; 3], transparency: f64) -> Id {
+        let [r, g, b] = color.map(|c| real(rounded(f64::from(c) / 255.0, 1e4)));
+        let color = self.add("IFCCOLOURRGB", format_args!("$,{r},{g},{b}"));
+        let clear = real(transparency);
+        let shading = self.add("IFCSURFACESTYLERENDERING", format_args!("#{color},{clear},$,$,$,$,$,$,.NOTDEFINED."));
+        self.add("IFCSURFACESTYLE", format_args!("{},.BOTH.,(#{shading})", text(name)))
     }
 
     /// The section as a profile with its own sizes: width along the profile's x, depth along y.
