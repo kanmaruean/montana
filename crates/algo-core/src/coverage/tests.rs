@@ -156,6 +156,30 @@ fn walls_stop_what_a_device_covers() {
     close(c.covered_percent.unwrap(), 100.0 - shadow, 1e-9);
 }
 
+/// A wall hides what is behind it whichever way it runs, also when its corners are out of range.
+#[test]
+fn devices_on_walls_cover_nothing_behind_them() {
+    // Halfway along a wall, in a corner, on a column's side and on its corner, reaching 5.
+    let places = [((50.0, 0.0), 0.5), ((0.0, 0.0), 0.25), ((40.0, 15.0), 0.5), ((30.0, 15.0), 0.75)];
+    for deg in [0.0, 0.2, 0.39, 9.7, 33.25, 89.8, 180.3] {
+        let turn = DVec2::from_angle(f64::to_radians(deg));
+        let turned = |points: [(f64, f64); 4]| flat(&points.map(|p| turn.rotate(p.into()).into()), true);
+        let area = turned([(0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (0.0, 40.0)]);
+        let column = turned([(30.0, 15.0), (50.0, 15.0), (50.0, 25.0), (30.0, 25.0)]);
+        let room = Room::new(Some(&area), &[&column]).unwrap();
+        for (at, share) in places {
+            let p = turn.rotate(at.into());
+            let c = coverage(&room, &[Device { max_distance: Some(5.0), ..down(p.x, p.y, 0.0, 360.0) }], 0.0).unwrap();
+            for p in c.outlines[0].iter().flat_map(|o| o.points()).map(|p| p.truncate() - room.middle) {
+                assert!(room.holds(p) || room.clearance(p) < 1e-9, "{deg} degrees, {at:?}: {} behind a wall", room.clearance(p));
+            }
+            let whole = share * 25.0 * PI;
+            close(c.areas[0], whole, whole * 4e-4);
+            close(c.covered_percent.unwrap(), 100.0 * c.areas[0] / (4000.0 - 200.0), 1e-9);
+        }
+    }
+}
+
 #[test]
 fn devices_that_cannot_be_are_refused_or_noted() {
     let area = rectangle(10.0, 10.0);
