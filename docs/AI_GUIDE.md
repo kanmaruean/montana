@@ -112,6 +112,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 | Equipment as CAD blocks with IDs on plans and elevations, shop drawing notes and symbols | `equipment_blocks` or `dxf_block`, `insert_blocks`; `drawing_notes` with `column`; `title_symbol`, `elevation_symbol` | `.dxf`, `.svg`, `.pdf` |
 | A drawing sheet with a title block down its right side, logos, legend, revisions, watermark | `title_block_side` with `drawing_image`, `drawing_legend`, `drawing_table`, then `drawing_layout` for the viewports | `.dxf`, `.svg`, `.pdf` |
 | Equipment lists and legends counted from the sheets | `insert_blocks` on plans and elevations, `drawing_layout`, then `equipment_list` into `drawing_legend` and `drawing_on_sheets` | `.csv` (the list), `.dxf`, `.pdf`, `.svg` (the sheets) |
+| How devices are connected: audio, video, network and control diagrams from lists of devices and cables | `signal_diagram`, `drawing_legend` for its cables, then `drawing_layout` | `.dxf`, `.svg`, `.pdf` |
 | Loudspeakers, lights or sensors spaced over a room; camera views, viewing distances and gaps on the plan | `device_layout`, `device_coverage`, then `drawing_curves` and `insert_blocks` | `.dxf`, `.svg`, `.pdf` |
 | Shop drawings on an office's own template, over an architect's plan | `dxf_sheet` for the template, `import_dxf` with `drawing_xref` for the plan, `drawing_layers`, then `drawing_layout` | `.dxf`, `.svg`, `.pdf` |
 | Sunlight, shading and energy studies | `weather_data` or `weather_clear_sky`, `solar_radiation`, `sun_hours`, `sun_path`, `energy_balance` | `.glb` (legend colours), `.png` via `render` |
@@ -131,7 +132,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 
 **Far from the origin** (site or survey coordinates): `.glb` writes positions relative to the model's center and keeps the offset in the node's translation, so detail survives. `.stl` stores plain 32-bit coordinates, so it stops with an error when the rounding there would distort the model; use `.glb`, `.obj` or `.step` instead, or move the model nearer the origin. The `montana preview` window also draws such a model relative to its own center, with the grid on world coordinates around it.
 
-## 5. Operator Quick Reference (201 Operators)
+## 5. Operator Quick Reference (202 Operators)
 
 - **List**: `series`, `range`, `list_item`, `merge_lists`, `list_length`, `reverse_list`, `sort_list`, `shift_list`, `sublist`, `split_list`, `cull_index`, `cull_pattern`, `cull_nth`, `repeat_list`, `partition_list`, `cross_reference`, `unique_list`, `shuffle_list`
 - **Tree**: `flatten`, `graft`, `flip_tree`, `simplify_tree`, `trim_tree`
@@ -155,7 +156,7 @@ These rules work like Grasshopper's data trees, if you know them. Every wire car
 - **Fabrication**: `parts_list` (members with lengths and weights as CSV), `cutting_sheets` (panels laid flat, labelled and packed on sheets)
 - **Physics**: `form_find`
 - **Script**: `script`, `script_list`
-- **Drawing**: `drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet` (2D drawings for DXF, SVG and PDF), `drawing_dimensions`, `drawing_radius_dimensions`, `drawing_angle_dimensions`, `drawing_notes`, `title_block` (sizes, notes and the title block), `drawing_model`, `drawing_layout` (sheets with viewports), `title_block_side`, `drawing_table`, `drawing_legend`, `drawing_image` (sheet templates, tables, logos and watermarks), `equipment_blocks`, `drawing_block`, `dxf_block`, `insert_blocks` (CAD blocks with attributes), `equipment_list` (devices counted for a CSV and legends), `drawing_on_sheets` (legends and tables on finished sheets), `title_symbol`, `elevation_symbol`, `section_symbol`, `drawing_layers` (an office's layers), `drawing_font` (one font for all texts that have none of their own), `import_dxf`, `drawing_xref` (plans from DXF files, references to DWG files), `dxf_sheet` (a sheet of an office's own template), `section_curves`, `contour_curves` (cuts as curves in space)
+- **Drawing**: `drawing_view`, `drawing_section`, `drawing_curves`, `drawing_sheet` (2D drawings for DXF, SVG and PDF), `drawing_dimensions`, `drawing_radius_dimensions`, `drawing_angle_dimensions`, `drawing_notes`, `title_block` (sizes, notes and the title block), `drawing_model`, `drawing_layout` (sheets with viewports), `title_block_side`, `drawing_table`, `drawing_legend`, `drawing_image` (sheet templates, tables, logos and watermarks), `equipment_blocks`, `drawing_block`, `dxf_block`, `insert_blocks` (CAD blocks with attributes), `equipment_list` (devices counted for a CSV and legends), `drawing_on_sheets` (legends and tables on finished sheets), `signal_diagram` (devices, ports and cables from lists), `title_symbol`, `elevation_symbol`, `section_symbol`, `drawing_layers` (an office's layers), `drawing_font` (one font for all texts that have none of their own), `import_dxf`, `drawing_xref` (plans from DXF files, references to DWG files), `dxf_sheet` (a sheet of an office's own template), `section_curves`, `contour_curves` (cuts as curves in space)
 - **Coverage**: `device_layout` (devices spaced over a room from mounting height and angle), `device_coverage` (what loudspeakers, lights, sensors, cameras and screens cover, and the gaps)
 - **Import**: `import_step` (STEP → exact B-Rep solids), `import_mesh` (OBJ, STL → meshes), `import_ifc` (IFC → coloured meshes with names, types, materials and properties), `import_revit` (Revit families → coloured meshes)
 - **Climate**: `weather_clear_sky`, `weather_data`, `sun_position`, `sun_path`, `solar_radiation`, `sun_hours`
@@ -516,6 +517,27 @@ How devices are counted:
 
 **Read `notes`.** It lists devices in the model that no sheet shows, views that show more than was counted, IDs given twice, variants of dynamic blocks (counted together), and references left out.
 
+#### Signal diagrams (`signal_diagram`)
+
+Boxes with named ports, and a line for every cable, from two lists of texts with `|` between cells. It says what is connected to what, not where cables run in a building.
+
+```json
+{
+  "devices": ["CAM-1..2 | Camera | HALL | | SDI, LAN", "SW-1 | Video switcher | RACK | SDI 1..4 | OUT 1..2", "DIS-1 | Display | FRONT | HDMI"],
+  "cables": ["CAM-1..2/SDI | SW-1/SDI 1..2 | video | V-01..02", "SW-1/OUT 1 | DIS-1/HDMI | video | V-03", "SW-1/OUT 2 | > LOBBY RACK, SHEET 4 | video | V-04"],
+  "kinds": ["video | 5 | continuous | 0.35 | SDI*, HDMI*, OUT*"]
+}
+```
+
+- **Devices**: `ID | name | group | ports on the left | ports on the right`. Put inputs left and outputs right. Devices of a group (a room, a rack) stand in one frame. `1..4` counts, with as many figures as the first number has (`01..12`); all ranges of a row run side by side, apart from those of ports. Two dots between figures always make a range, so write `0-10V`.
+- **Cables**: `from | to | kind | label`, each end `DEVICE/PORT`. Write the end that sends first: columns follow from it. A port name that is on both sides is taken on the right for `from` and on the left for `to`. A device without a port gets one without a name, which is enough for a simple block diagram. `> WORDS` is an end that isn't on the diagram.
+- **Mistakes** stop it, all named in one message: unknown devices and ports, a port used twice, IDs twice, a kind that `kinds` doesn't list or that doesn't go into the port. Correct the lists rather than setting `stop_at_mistakes` to false, which is for diagrams of lists still being made. **Read `notes`** too: labels used twice, devices without a cable, words in place of lines.
+- **Look**: each kind has a layer (`SIGNAL-VIDEO`) with the colour, line type and thickness of `kinds`. Give kinds that must be told apart on a black and white print different line types. For a legend wire `drawing` into `drawing_legend.layers_of` with a `layer_descriptions` line per kind; `drawing_layers` puts everything on an office's layers.
+- **Order and stability**: columns come from the cables, the order in a column from the list. A device added at the end of the list keeps all others in their order and at their height, unless it joins a group with others below; columns can move sideways for the new cable. To keep a drawing that has been issued exactly as it is, put its `places` output into the `places` input, and only new devices are placed.
+- **By hand**: one line in `places` (`SW-1 | 120 | 45`, mm right of and below the diagram's corner) moves one device, and its cables follow. Compare `crossings` to see whether that or `order: "untangled"` made it better.
+- **Large diagrams**: 70 devices take about a second, 140 ten, 280 a minute. Past 50 or so set `longest_line_mm` (200 suits A1): longer cables become two short ends that name each other, and hundreds of devices take no time. Or make a diagram per room or per system, joined by `> WORDS` ends.
+- **On a sheet**: sizes are paper millimetres, ports 5 mm apart at the usual text height of 2 mm. Wire `drawing` into `drawing_layout.drawing` with one viewport at `scales: 1`, or 2 to show it at half size, or into `drawing_layout.sheet` with `top_left` for its corner on the paper. `width_mm` and `height_mm` say which paper it needs.
+
 #### Plans and blocks from DXF files (`import_dxf`, `drawing_xref`)
 
 **`import_dxf`** reads a DXF file (text or binary, release 12 to 2018) in mm: `drawing` (the model), `blocks` and `block_names` (wire `blocks` to `dxf_block`), `layers`, `base` (INSBASE), `report`. Give the file with `--file plan.file=plan.dxf` (up to 256 MB), the MCP `files` argument, or the Open file button.
@@ -837,6 +859,7 @@ See `examples/` for complete working graphs:
 - `examples/drawing_equipment_blocks.json` — A made-up loudspeaker and projector, modelled in 3D, as blocks for their sides, put on the plan and the front elevation of a small hall by the same points, with IDs, elevation and section marks, view titles, and equipment lists on right-angled leaders in columns left and right of the plan.
 - `examples/drawing_sheet_template.json` — An A3 shop drawing of a made-up audio-visual contractor: a plan at 1:50 and as a 1:200 key plan, in a template with logo, notes, legends, revisions and a watermark (`title_block_side` + `drawing_legend` + `drawing_image` + `drawing_layout` → `.dxf` / `.svg`); run with `--file logo.file=examples/files/heron_reed_logo.png --file mark.file=examples/files/heron_reed_logo.png`
 - `examples/drawing_device_coverage.json` — A made-up seminar room with an inside corner and a column on three plans: ceiling loudspeakers spaced and fitted by `device_layout`, what two cameras see and don't, and the 4, 6 and 8 picture height bands in front of a screen (`device_coverage`).
+- `examples/drawing_signal_diagram.json` — How the devices of a made-up lecture hall are connected, on an A3 sheet with a legend of its cables: cameras, microphones, a rack, displays and loudspeakers from a list of devices and a list of cables (`signal_diagram` + `drawing_legend` + `drawing_layout` → `.dxf` / `.pdf`)
 - `examples/drawing_equipment_list.json` — Two A3 sheets of a made-up training suite, each with a plan, an elevation and a key plan, whose legends and equipment list are counted from the drawing (`equipment_list` + `drawing_legend` + `drawing_on_sheets` → `.dxf` / `.pdf`, `.csv`)
 - `examples/drawing_referenced_plan.json` — Loudspeakers over a made-up architect's plan that stays in its own DWG (`import_dxf` + `drawing_xref` + `equipment_blocks` + `drawing_layout` → `.dxf`); run with `--file plan.file=examples/files/hall_plan.dxf`
 - `examples/drawing_shop_drawing.json` — From a 3D model to a shop drawing: a made-up hall with speakers as solids, cut and looked at, on the paper, layers and dimension style of an office's own DXF template (`drawing_section` + `equipment_blocks` + `dxf_sheet` + `drawing_layers` + `drawing_layout` → `.dxf` / `.svg`); run with `--file template.file=examples/files/heron_template.dxf --file office.file=examples/files/heron_template.dxf`

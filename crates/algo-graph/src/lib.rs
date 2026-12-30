@@ -6,6 +6,7 @@ pub mod clash;
 pub mod climate;
 pub mod coverage;
 pub mod curves;
+pub mod diagram;
 pub mod drawing;
 pub mod dxf;
 pub mod dxf_sheet;
