@@ -6,7 +6,7 @@
 
 An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP server written in pure Rust.
 
-> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 201-operator reference, and MCP workflow.
+> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 202-operator reference, and MCP workflow.
 
 ## Highlights
 
@@ -27,6 +27,7 @@ An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP ser
 - **Drawing Sets**: one model on many sheets, as real layouts with viewports, each with its own scale and frozen layers (`drawing_model`, `drawing_layout`). Equipment becomes named CAD blocks with attributes, one for each side of its 3D model or picked from a DXF library (`equipment_blocks`, `dxf_block`, `insert_blocks`), with title, elevation and section marks (`title_symbol`, `elevation_symbol`, `section_symbol`) and lists of notes on bent leaders. Sheet templates have a title block down the side, legends, revision tables, logos and watermarks (`title_block_side`, `drawing_legend`, `drawing_table`, `drawing_image`).
 - **Device Coverage**: loudspeakers, lights or sensors spaced over a room of any shape from their mounting height and coverage angle (`device_layout`), and what they, aimed cameras and screens cover on the plan (`device_coverage`): circles, camera views, viewing distances, the shadows of walls and columns, the gaps and the share that is covered.
 - **Equipment Lists**: the devices on a drawing set count themselves. `equipment_list` counts the blocks each sheet shows, a device once however many plans, elevations and viewports it is on, writes the list as **CSV** with a column per sheet, and fills in the legend of every sheet (`drawing_on_sheets`). Move or add a device and list and legends follow.
+- **Comparing Issues**: hold a drawing set against the issue before it, a DXF file or another drawing (`compare_issues`). It lists what changed on each sheet, draws revision clouds round it, and fills in the rows of the revision tables. Drawings that look the same have no clouds, however their files are ordered, and a sheet with another number is found again by what is on it.
 - **Your Office's Template**: read a sheet out of a DXF file of your own and put new drawings on it, with border, title block, logos, fonts, line weights and dimension styles as they are there (`dxf_sheet`, `drawing_layers`, `style_from`). An architect's plan can stay in its own DWG and be referenced, whole or clipped (`import_dxf`, `drawing_xref`).
 - **File Import**: bring in parts you already have. `import_step` reads STEP files (AP203/AP214/AP242) as exact B-Rep solids: planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact, units are converted to millimetres and assembly parts are placed where the file puts them, so an imported part can be cut, joined, latticed and exported to STEP again. `import_mesh` reads OBJ (objects and groups, polygons triangulated) and binary or ASCII STL. `import_ifc` reads the IFC files product makers and building programs export (IFC2x3, IFC4, IFC4x3): every object as a coloured mesh in mm with its name, type, materials, size and properties, ready for `orient` and `drawing_view`. `import_revit` reads Revit families (`.rfa`, Revit 2015 to 2027) without Revit, as coloured meshes with the type and its parameters. Pass a file with `--file NODE.file=part.step`, the MCP tools' `files` argument, or the Open file button in `montana preview`.
 - **Loops**: a `loop_start` / `loop_end` pair repeats the nodes between them, carrying up to four data slots from pass to pass, with a pass count, an early `stop` condition, optional history of every pass, and nesting. The graph stays a validated DAG.
@@ -119,7 +120,7 @@ The app is a program of its own, `montana-app`. AI tools reach its windows throu
 ## Quick Start
 
 ```bash
-# Discover all 201 operators as JSON
+# Discover all 202 operators as JSON
 montana catalog --json
 
 # Validate a parametric graph (supports '-' for stdin)
@@ -160,6 +161,10 @@ montana render examples/drawing_layouts.json --sheet AV-01 --out out/av-01.png -
 # Two sheets with legends counted from them, and the equipment list for a spreadsheet
 montana eval examples/drawing_equipment_list.json --out out/equipment.pdf
 montana eval examples/drawing_equipment_list.json --out out/equipment.csv
+
+# The second issue of a set held against the first: clouds and revision tables, and the list of changes
+montana eval examples/drawing_revision_clouds.json --file compare.before_file=examples/files/reading_room_a.dxf --out out/revision_b.pdf
+montana eval examples/drawing_revision_clouds.json --file compare.before_file=examples/files/reading_room_a.dxf --out out/changes.csv
 
 # A steel frame as real columns, beams and braces for BIM programs
 montana eval examples/braced_frame_ifc.json --out out/frame.ifc
@@ -235,7 +240,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
 ## Workspace Layout
 
 - `crates/algo-core`: Pure geometry (`Polyline`, `Mesh`, `Brep`, `BBox`, `MeshStats`), `DataTree<T>`, BSP-tree CSG, MultiPipe SDF Surface Nets, OBJ/STL/GLB/STEP exporters, 2D drawings (sheets with viewports, blocks, title blocks) with DXF/SVG/PDF writers, buildings (frames, walls, slabs, stairs, rooms, equipment) with an IFC writer and schedules, parts lists and nested cutting sheets, OBJ/STL/STEP/IFC/Revit family/DXF readers, and headless PNG renderer.
-- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 201 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), building schedules (`schedules.rs`), the clash check (`clash.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
+- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 202 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), building schedules (`schedules.rs`), the clash check (`clash.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
 - `crates/algo-cli`: Command-line interface (`montana`) and stdio MCP server, and the preview server as a library.
 - `crates/algo-app`: Desktop app (`montana-app`) around the preview, with its icon and the packaging for each system.
 - `docs/AI_GUIDE.md`: Complete parametric design manual for AI agents.
@@ -259,6 +264,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
   - `drawing_equipment_blocks.json` — A loudspeaker and a projector modelled in 3D as CAD blocks on a plan and an elevation, with symbols and notes in columns (→ `.dxf`)
   - `drawing_device_coverage.json` — Ceiling loudspeakers, camera views and viewing distances on three plans of one room (→ `.dxf` / `.pdf`)
   - `drawing_equipment_list.json` — Two A3 sheets whose legends and equipment list are counted from the drawing (→ `.dxf` / `.pdf`, and `.csv` for the list)
+  - `drawing_revision_clouds.json` — The second issue of three A3 sheets, with clouds round what changed and filled revision tables (→ `.dxf` / `.pdf`, and `.csv` for the list; needs `--file`, see its description)
   - `drawing_sheet_template.json` — An A3 shop drawing with a side title block, logo, watermark, legends and revisions (→ `.dxf` / `.svg` / `.pdf`; needs `--file`, see its description)
   - `drawing_referenced_plan.json` — Loudspeakers over an architect's plan that stays in its own DWG (→ `.dxf`)
   - `drawing_shop_drawing.json` — From a 3D model to a shop drawing on an office's own DXF template (→ `.dxf` / `.svg`; needs `--file`, see its description)

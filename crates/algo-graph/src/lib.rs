@@ -4,6 +4,7 @@ pub mod building;
 pub mod building_equipment;
 pub mod clash;
 pub mod climate;
+pub mod compare_issues;
 pub mod coverage;
 pub mod curves;
 pub mod drawing;

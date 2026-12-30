@@ -8,7 +8,8 @@ use glam::{DAffine3, DVec2, DVec3};
 use super::build::{Build, File, Place};
 use super::clear::Clear;
 use super::exact::PictureFile;
-use super::pairs::{self, Item, Pair, items};
+use super::pairs::{self, Item, Pair, Sections, items};
+use super::set::Run;
 use super::tables::Tables;
 use super::{DxfOptions, Letters, UNITS, cannot, opened};
 use crate::drawing::sheet::{PAPER_EDGE, rectangle};
@@ -44,7 +45,11 @@ pub struct DxfSheet {
     pub version: String,
     /// What was left out or came in as something else, and what else is worth knowing.
     pub notes: Vec<String>,
+    /// Which entities of `drawing` were one thing in the file.
+    pub(super) runs: Vec<Run>,
 }
+
+pub(super) const NO_SHEETS: &str = "it has no paper sheets (layouts), only a model, which `import_dxf` reads";
 
 /// Coordinates and sizes past this are garbage, such as programs that convert files leave behind.
 const FARTHEST: f64 = 1e7;
@@ -148,9 +153,12 @@ fn paper(size: DVec2) -> Paper {
 
 /// Read one sheet of a DXF file, to be put on paper again as it is.
 pub fn read_dxf_sheet(bytes: &[u8], options: &SheetOptions) -> Result<DxfSheet> {
-    let sections = pairs::read(bytes)?;
-    let (letters, tables, version) = opened(&sections);
-    let file = File::of(&sections, &letters, &tables);
+    sheet_of(&pairs::read(bytes)?, options)
+}
+
+pub(super) fn sheet_of(sections: &Sections, options: &SheetOptions) -> Result<DxfSheet> {
+    let (letters, tables, version) = opened(sections);
+    let file = File::of(sections, &letters, &tables);
     let objects = items(&sections.objects);
     let mut tabs: Vec<Tab> = objects.iter().filter(|o| o.kind == "LAYOUT").filter_map(|o| Tab::of(o, &letters, &tables)).collect();
     tabs.retain(|t| !t.space.starts_with("*MODEL") && !t.space.starts_with("$MODEL"));
@@ -167,7 +175,7 @@ pub fn read_dxf_sheet(bytes: &[u8], options: &SheetOptions) -> Result<DxfSheet> 
     let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
     let wanted = options.sheet.trim();
     if tabs.is_empty() {
-        return Err(cannot("it has no paper sheets (layouts), only a model, which `import_dxf` reads"));
+        return Err(cannot(NO_SHEETS));
     }
     let tab = if wanted.is_empty() { tabs.first() } else { tabs.iter().find(|t| t.name.trim().eq_ignore_ascii_case(wanted)) };
     let Some(tab) = tab else {
@@ -254,6 +262,7 @@ pub fn read_dxf_sheet(bytes: &[u8], options: &SheetOptions) -> Result<DxfSheet> 
                 let of_block = target.drawing.entities.split_off(before);
                 target.drawing.entities.extend(clear.block_on_sheet(of_block));
             }
+            build.runs.extend(Run::of(i.kind, &target.drawing, before));
             continue;
         }
         target.drawing.entities.truncate(before);
@@ -287,7 +296,7 @@ pub fn read_dxf_sheet(bytes: &[u8], options: &SheetOptions) -> Result<DxfSheet> 
     drawing.page = Some((DVec2::ZERO, paper.size));
     drawing.dim_styles = build.dim_styles();
     notes.extend(build.notes.lines());
-    Ok(DxfSheet { name: tab.name.clone(), names, paper, drawing, viewports, version, notes })
+    Ok(DxfSheet { name: tab.name.clone(), names, paper, drawing, viewports, version, notes, runs: build.runs })
 }
 
 /// The windows of a sheet through which the model is seen, without the one that is the sheet itself.

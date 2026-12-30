@@ -411,6 +411,12 @@ impl Drawing {
         if plain {
             return Cow::Borrowed(self);
         }
+        Cow::Owned(self.taken_apart(hidden, tol).0)
+    }
+
+    /// The same, never borrowed, and where the shapes of each entity end in it: those of the first
+    /// begin at 0, those of any other where the one before ends.
+    pub(super) fn taken_apart(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Vec<usize>) {
         let scale = self.resolved_scale();
         let mut layers = HashMap::new();
         for (i, l) in self.layers.iter().enumerate() {
@@ -430,11 +436,10 @@ impl Drawing {
             known: HashMap::new(),
             tol: tol.unwrap_or_else(|| 1e-4 * self.bounds_at(scale, |_| true).map_or(1.0, |(lo, hi)| (hi - lo).length())),
         };
+        let mut ends = Vec::with_capacity(self.entities.len());
         for e in &self.entities {
-            if flat.gone[e.layer] {
-                continue;
-            }
             match &e.shape {
+                _ if flat.gone[e.layer] => {}
                 Shape::Insert(i) => {
                     let scale = e.scale.unwrap_or(scale);
                     let put = Put { host: e, link: None, outer: DAffine2::IDENTITY, scale, pens: scale, depth: 0 };
@@ -455,7 +460,8 @@ impl Drawing {
                 }
                 _ => flat.out.entities.push(e.clone()),
             }
+            ends.push(flat.out.entities.len());
         }
-        Cow::Owned(flat.out)
+        (flat.out, ends)
     }
 }

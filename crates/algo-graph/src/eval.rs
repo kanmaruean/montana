@@ -434,7 +434,7 @@ impl EvalOutput {
             if self.outputs.iter().flat_map(|(_, tree)| tree.iter_items()).any(|v| v.as_text().is_ok_and(|t| t.ends_with('\n'))) {
                 return Err("the tables the graph outputs are empty: they have headings and no lines".into());
             }
-            return Err("the graph outputs no table; output the `table` of a parts_list or cutting_sheets node, of an equipment_list or of a clash_check, or a table of building_schedules".into());
+            return Err("the graph outputs no table; output the `table` of a parts_list or cutting_sheets node, of an equipment_list, a compare_issues or a clash_check, or a table of building_schedules".into());
         }
         Ok(tables.join("\n"))
     }
