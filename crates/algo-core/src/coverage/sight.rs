@@ -193,14 +193,19 @@ impl Beam {
         (hi.0 > lo.0 && seen(e, first.min(self.far))).then_some((lo.1, hi.1))
     }
 
-    /// The directions in which something can change, in order through one turn.
-    fn turns(&self, walls: &[(DVec2, DVec2)]) -> Vec<f64> {
+    /// The directions in which something can change, in order through one turn. The walls the
+    /// device is `mounted` on hide everything from their own direction on.
+    fn turns(&self, walls: &[(DVec2, DVec2)], mounted: &[(DVec2, DVec2)]) -> Vec<f64> {
         let mut out: Vec<f64> = (0..(TAU / STEP).round() as usize).map(|i| i as f64 * STEP).collect();
         let mut add = |p: DVec2| {
             if p.is_finite() && p != DVec2::ZERO {
                 out.push(p.to_angle().rem_euclid(TAU));
             }
         };
+        for &(a, b) in mounted {
+            add(b - a);
+            add(a - b);
+        }
         let sides: Vec<(DVec2, f64)> = self.planes.iter().map(|g| (g.truncate(), g.z * self.drop)).collect();
         let circles = [self.near, self.far].into_iter().filter(|r| *r > 0.0 && r.is_finite());
         for (i, &(g, k)) in sides.iter().enumerate() {
@@ -281,7 +286,7 @@ impl Beam {
             mounted.is_empty() || room.holds(self.foot + e * (0.5 * clear.min(room.size)))
         };
         let mut strips: Vec<Strip> = Vec::new();
-        for w in self.turns(&walls).windows(2) {
+        for w in self.turns(&walls, &mounted).windows(2) {
             self.strips(&walls, &seen, (w[0], w[1]), 0, &mut strips);
         }
         let bound = |s: &Strip| [s.from, s.to].map(|a| [s.ends.0, s.ends.1].map(|e| self.bounded(e, &walls, a, s)));
