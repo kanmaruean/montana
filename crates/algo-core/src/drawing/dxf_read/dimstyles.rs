@@ -10,6 +10,7 @@ use crate::drawing::color::nearest_index;
 use crate::drawing::CadStyle;
 
 /// The record of a dimension style.
+#[derive(Clone)]
 pub(super) struct Record<'a> {
     pub name: String,
     pub pairs: Vec<Pair<'a>>,

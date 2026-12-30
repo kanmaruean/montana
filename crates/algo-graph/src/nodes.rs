@@ -203,6 +203,7 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::equipment_list::EquipmentListNode);
     reg.register(crate::equipment_list::DrawingOnSheetsNode);
     reg.register(crate::drawing_check::DrawingCheckNode);
+    reg.register(crate::compare_issues::CompareIssuesNode);
     reg.register(crate::template::TitleBlockSideNode);
     reg.register(crate::fonts::DrawingFontNode);
     reg.register(crate::finish::BrepEdgesNode);

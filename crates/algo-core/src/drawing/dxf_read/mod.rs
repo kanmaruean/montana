@@ -21,6 +21,7 @@ mod notes;
 mod outlines;
 mod pairs;
 mod preview;
+mod set;
 mod sheets;
 mod tables;
 mod texts;
@@ -35,6 +36,7 @@ use build::{Build, File};
 use letters::Letters;
 pub(super) use letters::{coded, key_for_thai, thai_from_keys, thai_in_western};
 use pairs::Pair;
+pub(super) use set::{DxfSet, Run, RunKind, read_dxf_set};
 pub use sheets::{DxfSheet, SheetOptions, read_dxf_sheet};
 use tables::Tables;
 
@@ -57,6 +59,8 @@ pub struct DxfImport {
     pub unit_known: bool,
     /// The point of the file that lands where it is referenced (`$INSBASE`), in millimetres.
     pub base: DVec2,
+    /// Which entities of `drawing` were one thing in the file.
+    pub(super) runs: Vec<Run>,
 }
 
 /// How to read a file.
@@ -141,20 +145,28 @@ pub fn read_dxf_with(bytes: &[u8], options: &DxfOptions) -> Result<DxfImport> {
     if !(options.scale.is_finite() && options.scale > 0.0) {
         return Err(CoreError::InvalidParameter(format!("scale must be a number above 0, got {}", options.scale)));
     }
-    let sections = pairs::read(bytes)?;
-    let (letters, tables, version) = opened(&sections);
+    model_of(&pairs::read(bytes)?, options)
+}
 
+/// Read the model of a file.
+fn model_of(sections: &pairs::Sections, options: &DxfOptions) -> Result<DxfImport> {
+    let (letters, tables, version) = opened(sections);
+    let file = File::of(sections, &letters, &tables);
+    model_from(&file, letters, tables, version, options)
+}
+
+fn model_from(file: &File, letters: Letters, tables: Tables, version: String, options: &DxfOptions) -> Result<DxfImport> {
     let given = tables.number("$INSUNITS").and_then(|n| UNITS.iter().find(|u| u.0 == n as i64));
     let asked = options.unit.and_then(|name| UNITS.iter().find(|u| u.1 == name));
     let &(_, unit, mm_per_unit) = asked.or(given).unwrap_or(&UNITS[0]);
     let base = tables.point("$INSBASE").map_or(DVec2::ZERO, DVec2::from_array) * mm_per_unit * options.scale;
 
-    let file = File::of(&sections, &letters, &tables);
-    let mut build = Build::new(&file, letters, tables, mm_per_unit * options.scale, options);
+    let mut build = Build::new(file, letters, tables, mm_per_unit * options.scale, options);
     let (mut drawing, blocks) = build.all();
     drawing.dim_styles = build.dim_styles();
     let base = if base.is_finite() { base } else { DVec2::ZERO };
-    Ok(DxfImport { drawing, blocks, notes: build.notes.lines(), version, unit, mm_per_unit, unit_known: given.is_some(), base })
+    let runs = std::mem::take(&mut build.runs);
+    Ok(DxfImport { drawing, blocks, notes: build.notes.lines(), version, unit, mm_per_unit, unit_known: given.is_some(), base, runs })
 }
 
 #[cfg(test)]
