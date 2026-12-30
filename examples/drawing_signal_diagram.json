@@ -1,0 +1,94 @@
+{
+  "version": "0.1",
+  "name": "drawing_signal_diagram",
+  "description": "How the devices of a made-up lecture hall are connected, on an A3 sheet: cameras, microphones and a computer, the rack with its switcher, audio processor, amplifier and network switch, and the displays and loudspeakers at the front. `signal_diagram` places the devices, finds a way for every cable and writes its label at both ends, all from the two lists `devices` and `cables`; `kinds` says how each kind of cable looks and which ports it goes into. `drawing_legend` explains the lines from the diagram's own layers. Add a row and the diagram follows; paste the `places` output into the `places` input to keep all devices where they are. Export with `--out sheet.dxf`, `.pdf` or `.svg`.",
+  "nodes": [
+    {
+      "id": "diagram",
+      "op": "signal_diagram",
+      "inputs": {
+        "devices": [
+          "CAM-1..2 | Camera | HALL | | SDI, LAN",
+          "MIC-1..2 | Table microphone | HALL | | AUDIO",
+          "PC-1 | Lectern computer | HALL | USB | HDMI, LAN",
+          "SW-1 | Video switcher | RACK | SDI 1..2, HDMI 1..2 | OUT 1..2, STREAM",
+          "DSP-1 | Audio processor | RACK | MIC 1..4 | OUT 1..2, USB, LAN",
+          "AMP-1 | Amplifier | RACK | IN 1..2 | SPK 1..2",
+          "NET-1 | Network switch | RACK | LAN 1..6 | UPLINK",
+          "DIS-1 | Display 98\" | FRONT | HDMI",
+          "PRJ-1 | Projector | FRONT | HDMI",
+          "SPK-1..2 | Loudspeaker | FRONT | LINE"
+        ],
+        "cables": [
+          "CAM-1..2/SDI | SW-1/SDI 1..2 | video | V-01..02",
+          "PC-1/HDMI | SW-1/HDMI 1 | video | V-03",
+          "SW-1/OUT 1 | DIS-1/HDMI | video | V-04",
+          "SW-1/OUT 2 | PRJ-1/HDMI | video | V-05",
+          "MIC-1..2/AUDIO | DSP-1/MIC 1..2 | audio | A-01..02",
+          "DSP-1/OUT 1..2 | AMP-1/IN 1..2 | audio | A-03..04",
+          "AMP-1/SPK 1..2 | SPK-1..2/LINE | speaker | S-01..02",
+          "CAM-1..2/LAN | NET-1/LAN 1..2 | network | N-01..02",
+          "PC-1/LAN | NET-1/LAN 3 | network | N-03",
+          "SW-1/STREAM | NET-1/LAN 4 | network | N-04",
+          "DSP-1/LAN | NET-1/LAN 5 | network | N-05",
+          "NET-1/UPLINK | > BUILDING NETWORK | network | N-06",
+          "DSP-1/USB | PC-1/USB | usb | U-01"
+        ],
+        "kinds": [
+          "video | 5 | | 0.35 | SDI*, HDMI*, OUT*",
+          "audio | 1 | | 0.25 | AUDIO, MIC*, IN*, OUT*",
+          "speaker | 30 | | 0.35 | SPK*, LINE",
+          "network | 94 | dashed | 0.25 | LAN*, STREAM, UPLINK",
+          "usb | 6 | hidden | 0.25 | USB"
+        ]
+      }
+    },
+    {
+      "id": "legend",
+      "op": "drawing_legend",
+      "inputs": {
+        "title": "CABLES",
+        "top_left": [28.0, 70.0, 0.0],
+        "width_mm": 70.0,
+        "symbol_width_mm": 16.0,
+        "layer_descriptions": [
+          "SIGNAL-VIDEO: Video, SDI or HDMI",
+          "SIGNAL-AUDIO: Audio, balanced line",
+          "SIGNAL-SPEAKER: Loudspeaker cable",
+          "SIGNAL-NETWORK: Network",
+          "SIGNAL-USB: USB"
+        ]
+      }
+    },
+    {
+      "id": "title",
+      "op": "title_block",
+      "inputs": {
+        "project": "Lecture hall",
+        "title": "Signal diagram",
+        "number": "S-101",
+        "revision": "A",
+        "date": "2026-12-30"
+      }
+    },
+    {
+      "id": "sheet",
+      "op": "drawing_layout",
+      "inputs": {
+        "name": "S-101",
+        "paper": "A3",
+        "corners": [[20.0, 80.0, 0.0]],
+        "widths_mm": 380.0,
+        "heights_mm": 200.0,
+        "scales": 1.0
+      }
+    }
+  ],
+  "wires": [
+    { "from": "diagram.drawing", "to": "sheet.drawing" },
+    { "from": "diagram.drawing", "to": "legend.layers_of" },
+    { "from": "legend.drawing", "to": "sheet.sheet" },
+    { "from": "title.title_block", "to": "sheet.title_block" }
+  ],
+  "outputs": ["sheet.drawing", "diagram.places", "diagram.crossings", "diagram.notes"]
+}

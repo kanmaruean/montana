@@ -23,7 +23,7 @@ use crate::registry::{NodeMeta, NodeOp, OutputPortSpec, ParamAccess, optional_po
 
 type Outputs = BTreeMap<String, DataTree<Value>>;
 
-const TOP_LEFT: &str = "Where its upper left corner goes on the paper, from the paper's lower left corner in mm. Stack things by wiring `bottom_left` of one to `top_left` of the next";
+pub(crate) const TOP_LEFT: &str = "Where its upper left corner goes on the paper, from the paper's lower left corner in mm. Stack things by wiring `bottom_left` of one to `top_left` of the next";
 
 pub(crate) const LETTERS: &str = "Width of the letters: 1 as the font has them, 0.85 for the narrow ones often used in tables";
 
@@ -187,7 +187,7 @@ fn csv(text: &str) -> Vec<Vec<String>> {
 }
 
 /// Rows of cells from their texts.
-fn split_rows(rows: &[String], separator: &str) -> Result<Vec<Vec<String>>, CoreError> {
+pub(crate) fn split_rows(rows: &[String], separator: &str) -> Result<Vec<Vec<String>>, CoreError> {
     if separator == "," {
         return Ok(rows.iter().filter(|r| !r.trim().is_empty()).flat_map(|r| csv(r)).collect());
     }

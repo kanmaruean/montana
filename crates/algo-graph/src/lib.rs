@@ -7,6 +7,7 @@ pub mod climate;
 pub mod compare_issues;
 pub mod coverage;
 pub mod curves;
+pub mod diagram;
 pub mod drawing;
 pub mod drawing_check;
 pub mod dxf;
