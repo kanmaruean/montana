@@ -410,7 +410,7 @@ fn features(page: &Page, only_words: bool) -> BTreeMap<String, usize> {
 fn common(a: &BTreeMap<String, usize>, b: &BTreeMap<String, usize>) -> Option<f64> {
     let all: usize = a.values().chain(b.values()).sum();
     let both: usize = a.iter().filter_map(|(k, n)| b.get(k).map(|m| n.min(m))).sum();
-    (all > 0).then(|| 2.0 * both as f64 / all as f64)
+    (all > 0).then_some(2.0 * both as f64 / all as f64)
 }
 
 /// Whether hardly anything a sheet shows, its title block apart, is on the other at any scale.
@@ -624,7 +624,7 @@ impl Comparer<'_> {
                         bare += b.points.len();
                         of += b.of;
                     }
-                    (of > 0).then(|| 1.0 - bare as f64 / of as f64)
+                    (of > 0).then_some(1.0 - bare as f64 / of as f64)
                 };
                 if view.things.is_empty() || was.things.is_empty() {
                     if over > 0.5 {
