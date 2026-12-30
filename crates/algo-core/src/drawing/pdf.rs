@@ -16,7 +16,7 @@ use std::io::Write;
 use glam::DVec2;
 
 use super::sheet::PAPER_EDGE;
-use super::{Align, Drawing, HATCH_SPACING, Ink, Letters, Path, Picture, Shape, THINNEST, VAlign, bulge_arc, color::paper_rgb, glyphs, hatch_lines};
+use super::{Align, Drawing, Ground, HATCH_SPACING, Ink, Letters, Path, Picture, Shape, THINNEST, VAlign, bulge_arc, color::paper_rgb, glyphs, hatch_lines};
 use crate::error::{CoreError, Result};
 use file::{File, number, words};
 use fonts::Fonts;
@@ -215,7 +215,7 @@ impl<'a> Page<'a> {
             }
             let scale = e.scale.unwrap_or(usual);
             let index = if let Ink::Index(c) = e.ink { c } else { layer.color };
-            let color = paper_rgb(index, plotted);
+            let color = e.ground.map_or_else(|| paper_rgb(index, plotted), Ground::rgb);
             let k = scale / usual;
             let thick = f64::from(e.pen.lineweight.unwrap_or(layer.lineweight).max(THINNEST)) / 100.0 * k;
             let pattern: Vec<f64> = e.pen.dashed(e.pen.linetype.unwrap_or(layer.linetype)).iter().map(|x| x * k).collect();

@@ -197,13 +197,13 @@ pub fn ifc_left_out(eval_output: &EvalOutput) -> Option<String> {
 
 /// What else to know about a file just written to `path`: what an IFC file leaves out, that a DXF
 /// has more than the `sheet` asked for, the pictures it only names, which are written next to it
-/// here, and those a PDF can't show.
+/// here, that it is in a newer format than usual, and the pictures a PDF can't show.
 pub fn after_export(eval_output: &EvalOutput, kind: ExportKind, path: &Path, sheet: Option<&str>) -> Option<String> {
     let notes = match kind {
-        ExportKind::Ifc => [ifc_left_out(eval_output), None],
-        ExportKind::Dxf => [sheet_note(kind, sheet), write_pictures(&pictures(eval_output), path)],
-        ExportKind::Pdf => [missing_pictures(eval_output, sheet), None],
-        _ => [None, None],
+        ExportKind::Ifc => [ifc_left_out(eval_output), None, None],
+        ExportKind::Dxf => [sheet_note(kind, sheet), newer_format(eval_output), write_pictures(&pictures(eval_output), path)],
+        ExportKind::Pdf => [missing_pictures(eval_output, sheet), None, None],
+        _ => [None, None, None],
     };
     notes.into_iter().flatten().reduce(|a, b| format!("{a}. {b}"))
 }
@@ -215,15 +215,39 @@ pub fn after_download(eval_output: &EvalOutput, kind: ExportKind) -> Option<Stri
         ExportKind::Pdf => missing_pictures(eval_output, None),
         ExportKind::Dxf => {
             let paths: Vec<String> = pictures(eval_output).iter().map(|p| p.path.clone()).collect();
-            (!paths.is_empty()).then(|| {
+            let named = (!paths.is_empty()).then(|| {
                 format!(
                     "the DXF only names its pictures; for a CAD program to show them, put them where it looks, seen from the DXF's folder: {}",
                     paths.join(", ")
                 )
-            })
+            });
+            [newer_format(eval_output), named].into_iter().flatten().reduce(|a, b| format!("{a}. {b}"))
         }
         _ => None,
     }
+}
+
+/// Why a DXF is not in AutoCAD 2000 format, which every CAD program reads.
+fn newer_format(eval_output: &EvalOutput) -> Option<String> {
+    let [grounds, notes] = eval_output.collect_drawing().ok()?.newer_texts();
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut why = Vec::new();
+    let mut undo = Vec::new();
+    if notes > 0 {
+        why.push(count(notes, "multileader"));
+        undo.push("`drawing_multileaders`");
+    }
+    if grounds > 0 {
+        why.push(count(grounds, "text background"));
+        undo.push("`text_backgrounds`");
+    }
+    (!why.is_empty()).then(|| {
+        format!(
+            "the DXF is in AutoCAD 2010 format for its {}, so programs from before 2010 can't open it; for those, put {} with `on` false last",
+            why.join(" and "),
+            undo.join(" and ")
+        )
+    })
 }
 
 fn pictures(eval_output: &EvalOutput) -> Vec<Arc<Image>> {

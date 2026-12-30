@@ -17,7 +17,10 @@ use crate::error::{CoreError, Result};
 
 /// An AutoCAD colour index on white paper, as [`paper_rgb`] has it.
 fn css_color(index: u8, plotted: bool) -> String {
-    let [r, g, b] = paper_rgb(index, plotted);
+    css(paper_rgb(index, plotted))
+}
+
+fn css([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
@@ -107,9 +110,10 @@ pub fn write_svg<W: Write>(drawing: &Drawing, w: &mut W) -> Result<()> {
             writeln!(w, r#"<g data-layer="{}">{image}</g>"#, escape(&flat.layers[e.layer].name))?;
         }
     }
-    // One group per layer; on sheets one per run of a layer, so that what covers something still does.
+    // One group per layer; on sheets, and with backgrounds behind texts, one per run of a layer, so that
+    // what covers something still does.
     let mut groups: Vec<(usize, Vec<&Entity>)> = Vec::new();
-    if plotted {
+    if plotted || flat.entities.iter().any(|e| e.ground.is_some()) {
         for e in &flat.entities {
             match groups.last_mut() {
                 Some((layer, run)) if *layer == e.layer => run.push(e),
@@ -212,6 +216,7 @@ pub fn write_svg<W: Write>(drawing: &Drawing, w: &mut W) -> Result<()> {
                     }
                     Shape::Fill(f) if f.is_solid() => {
                         let d: String = f.loops.iter().map(&path).collect();
+                        let color = e.ground.map_or(color.clone(), |g| css(g.rgb()));
                         writeln!(w, r#"<path d="{d}" fill="{color}" fill-rule="evenodd" stroke="none"/>"#)?;
                     }
                     Shape::Fill(f) => {

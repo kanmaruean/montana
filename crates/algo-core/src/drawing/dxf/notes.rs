@@ -22,6 +22,9 @@ pub(super) const DOT_ACROSS: f64 = 0.25;
 
 impl<W: Write> Dxf<'_, W> {
     pub(super) fn note(&mut self, layer: &str, note: &Note, scale: f64) -> Result<()> {
+        if note.is_multileader() {
+            return self.multileader(layer, note, scale);
+        }
         let laid = note.laid_out(scale, self.letters);
         let leaders: Vec<&Vec<DVec2>> = laid.leaders.iter().filter(|l| l.len() > 1).collect();
         let styled = note.given.as_ref().and_then(|g| g.text.as_ref());
@@ -40,7 +43,7 @@ impl<W: Write> Dxf<'_, W> {
         if note.ink != Ink::ByLayer {
             self.ink = note.ink;
         }
-        let style = self.tables.style_name(&Shape::Note(Box::new(note.clone())), scale, self.letters);
+        let style = self.tables.style_name(&Shape::Note(Box::new(note.clone())), scale, self.letters, None);
         for (points, h) in leaders.into_iter().zip(handles) {
             self.part("LEADER", h, self.owner, layer, &["AcDbLeader"])?;
             self.put(3, &style)?;
@@ -70,7 +73,7 @@ impl<W: Write> Dxf<'_, W> {
 
     /// The block of the dot, when a leader of the file ends in one.
     pub(super) fn dot_block(&self) -> Result<Option<Definition>> {
-        if !self.tables.styles.iter().any(|s| s.has_dot()) {
+        if !self.tables.styles.iter().any(|s| s.has_dot()) && !self.tables.multileaders.has_dot() {
             return Ok(None);
         }
         let mut body = Vec::new();

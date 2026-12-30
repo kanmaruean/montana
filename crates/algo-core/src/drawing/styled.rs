@@ -304,6 +304,24 @@ impl StyledText {
         Self { raw, ..self.clone() }
     }
 
+    /// A single line as a paragraph of one line, looking the same and in the same place.
+    pub(crate) fn make_paragraph(&mut self) {
+        let Form::Line { to, across, up, width, oblique, drawn } = self.form else { return };
+        let (at, angle, align, valign) = stand(self.at, to, [across, up, drawn], self.height, self.angle);
+        let mut raw = String::new();
+        if width != self.style.width {
+            raw += &format!("\\W{width};");
+        }
+        if oblique != self.style.oblique {
+            raw += &format!("\\Q{oblique};");
+        }
+        self.words().chars().for_each(|c| raw += &written(c, self.stored, true));
+        let column = [Align::Left, Align::Center, Align::Right].iter().position(|a| *a == align).unwrap_or(0) as i64;
+        let row = [VAlign::Top, VAlign::Middle, VAlign::Base].iter().position(|v| *v == valign).unwrap_or(0) as i64;
+        (self.at, self.angle, self.raw) = (at, angle, raw);
+        self.form = Form::Paragraph { width: 0.0, place: 3 * row + column + 1, spacing: (1, 1.0), tall: None };
+    }
+
     /// Moved, turned and made bigger by `m`.
     pub(crate) fn transformed(&self, m: &DAffine2) -> Self {
         let k = mean_scale(&m.matrix2);

@@ -26,6 +26,7 @@ mod fill;
 mod flat;
 mod font;
 mod glyphs;
+mod ground;
 mod image;
 mod layers;
 mod layouts;
@@ -82,7 +83,8 @@ pub use image::{Image, Picture, PictureLook};
 pub use layers::Relayer;
 pub use layouts::{Layout, PageSetup, Plotting, Viewport, matches_name};
 pub use model_space::{join_sheets, model_space};
-pub use notes::{LeaderEnd, LeaderMeets, Note, NotePlace, NotesSpec, note_text};
+pub use ground::Ground;
+pub use notes::{Joint, LeaderEnd, LeaderMeets, Note, NotePlace, NotesSpec, note_text};
 pub use pdf::write_pdf;
 pub use png::render_drawing_png;
 pub use reword::Said;
@@ -586,12 +588,15 @@ pub struct Entity {
     pub scale: Option<f64>,
     /// How its texts are written, where that is not the way of its layer.
     pub letters: Option<Letters>,
+    /// What lies behind its texts. In a drawing taken [apart](Drawing::flat) it is on the shape that is
+    /// the background, and not on what stands on it.
+    pub ground: Option<Ground>,
 }
 
 impl Entity {
     /// In its layer's colour, at the drawing's plot scale.
     pub fn new(layer: usize, shape: Shape) -> Self {
-        Self { layer, shape, ink: Ink::ByLayer, pen: Pen::default(), scale: None, letters: None }
+        Self { layer, shape, ink: Ink::ByLayer, pen: Pen::default(), scale: None, letters: None, ground: None }
     }
 }
 
@@ -762,6 +767,10 @@ impl Drawing {
         let usual = self.resolved_scale();
         let flat = self.flat();
         for e in &flat.entities {
+            if let (Some(_), Shape::Fill(f)) = (e.ground, &e.shape) {
+                f.loops.iter().for_each(|l| out.clear(l));
+                continue;
+            }
             let scale = e.scale.unwrap_or(usual);
             let letters = flat.letters_of(e);
             let parts = e.shape.drawn_in(scale, letters);
@@ -794,6 +803,67 @@ pub struct Display {
     pub lines: Vec<(Vec<DVec2>, bool)>,
     /// Texts and arrowheads, each as corners and the triangles between them.
     pub solids: Vec<Solid>,
+}
+
+impl Display {
+    /// Take out what the background of a text covers of what is there so far: the preview has one
+    /// colour for a drawing, and shows what lies behind it.
+    fn clear(&mut self, background: &Path) {
+        let mut corners: Vec<DVec2> = background.vertices.iter().map(|v| v.0).collect();
+        if corners.len() < 3 {
+            return;
+        }
+        // A mirrored block turns it round; keep counterclockwise winding.
+        let area: f64 = corners.iter().enumerate().map(|(k, &p)| p.perp_dot(corners[(k + 1) % corners.len()])).sum();
+        if area < 0.0 {
+            corners.reverse();
+        }
+        let ground::Extent { lo, hi } = ground::Extent::of(&corners);
+        let near = |points: &[DVec2]| {
+            let own = ground::Extent::of(points);
+            own.lo.cmple(hi).all() && own.hi.cmpge(lo).all()
+        };
+        let mut kept = Vec::with_capacity(self.lines.len());
+        for (points, closed) in std::mem::take(&mut self.lines) {
+            let ends = points.iter().copied().zip(points.iter().copied().skip(1).chain(points.first().copied().filter(|_| closed)));
+            if !near(&points) || !ends.clone().any(|(a, b)| ground::inside(&corners, a, b).is_some()) {
+                kept.push((points, closed));
+                continue;
+            }
+            let mut run: Vec<DVec2> = Vec::new();
+            for (a, b) in ends {
+                if run.is_empty() {
+                    run.push(a);
+                }
+                match ground::inside(&corners, a, b) {
+                    None => run.push(b),
+                    Some([from, to]) => {
+                        if from > 0.0 {
+                            run.push(a.lerp(b, from));
+                        }
+                        if run.len() > 1 {
+                            kept.push((std::mem::take(&mut run), false));
+                        }
+                        run.clear();
+                        if to < 1.0 {
+                            run.extend([a.lerp(b, to), b]);
+                        }
+                    }
+                }
+            }
+            if run.len() > 1 {
+                kept.push((run, false));
+            }
+        }
+        self.lines = kept;
+        let covered = |p: DVec2| (0..4).all(|k| (corners[(k + 1) % 4] - corners[k]).perp_dot(p - corners[k]) >= 0.0);
+        self.solids.retain_mut(|(points, triangles)| {
+            if near(points) {
+                triangles.retain(|t| !t.iter().all(|&i| covered(points[i as usize])));
+            }
+            !triangles.is_empty()
+        });
+    }
 }
 
 /// `1:50`, or `2:1` for an enlargement.

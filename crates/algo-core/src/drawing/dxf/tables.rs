@@ -9,10 +9,11 @@ use super::cad_styles::style_of;
 use super::clips::Clips;
 use super::fonts::Fonts;
 use super::images::Pictures;
+use super::multileaders::MultiLeaders;
 use super::own::{OwnLineTypes, OwnStyles};
 use super::{FIRST_FREE, dxf_text, tidy};
 use crate::drawing::layouts::edge_layer;
-use crate::drawing::{Block, Drawing, Layer, Letters, Linetype, Link, Pen, Plotting, Shape, Viewport, host_layer, layer_name};
+use crate::drawing::{Block, Drawing, Ground, Layer, Letters, Linetype, Link, Pen, Plotting, Shape, Viewport, host_layer, layer_name};
 
 /// A layer of the file.
 pub(super) struct FileLayer {
@@ -43,6 +44,11 @@ pub(super) struct Tables {
     pub pictures: Pictures,
     pub clips: Clips,
     pub fonts: Fonts,
+    pub multileaders: MultiLeaders,
+    /// Something on the drawing needs a newer format than AutoCAD 2000.
+    pub newer: bool,
+    /// The letters of multileaders, which name their text styles by handle.
+    noted: Vec<Letters>,
     /// Line types and text styles that came with files.
     pub lines: OwnLineTypes,
     pub own: OwnStyles,
@@ -107,7 +113,13 @@ impl Tables {
         }
         let shared = t.own.settle();
         t.fonts = Fonts::of(&t.layers, t.own.names());
+        for letters in std::mem::take(&mut t.noted) {
+            t.fonts.fix(letters);
+        }
         for letters in shared {
+            if t.newer {
+                t.fonts.fix(letters);
+            }
             t.fonts.style(letters);
         }
         t
@@ -133,7 +145,15 @@ impl Tables {
         drawing.layers.iter().for_each(|l| self.layer(None, l));
         let usual = drawing.resolved_scale();
         for e in &drawing.entities {
-            Style::add(&e.shape, e.scale.unwrap_or(usual), self.scale, drawing.letters_of(e), &mut self.styles);
+            let letters = drawing.letters_of(e);
+            Style::add(&e.shape, e.scale.unwrap_or(usual), self.scale, letters, e.ground, &mut self.styles);
+            self.newer |= e.ground.is_some();
+            if let Shape::Note(n) = &e.shape
+                && n.is_multileader()
+            {
+                self.newer = true;
+                self.noted.push(letters.for_text(&n.text));
+            }
             e.pen.linetype.into_iter().for_each(|l| self.lines.add(l));
             self.own.add(&e.shape);
             self.heads(&e.shape);
@@ -232,8 +252,8 @@ impl Tables {
     }
 
     /// The name of the dimension style an entity in `letters` is written with at a plot scale.
-    pub fn style_name(&self, shape: &Shape, scale: f64, letters: Letters) -> String {
-        Style::of(shape, scale, self.scale, letters).map(|s| self.name_of(&s)).unwrap_or_default()
+    pub fn style_name(&self, shape: &Shape, scale: f64, letters: Letters, ground: Option<Ground>) -> String {
+        Style::of(shape, scale, self.scale, letters, ground).map(|s| self.name_of(&s)).unwrap_or_default()
     }
 
     /// The name of a style, with a number where another file's has the same.

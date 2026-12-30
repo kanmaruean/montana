@@ -19,6 +19,7 @@ mod finish;
 #[cfg(test)]
 mod cad_style_tests;
 mod fonts;
+mod text_looks;
 pub mod frame;
 pub mod groups;
 pub mod import;

@@ -388,13 +388,22 @@ impl Drawing {
     /// The pictures that go below everything else in a DXF, and that. A picture that came with a
     /// file stays where it is, unless what is behind it shows through, which only this keeps so.
     pub(crate) fn pictures_apart(&self) -> (Vec<&Entity>, Vec<&Entity>) {
-        self.entities.iter().partition(|e| matches!(&e.shape, Shape::Image(p) if p.look.is_none_or(|l| l.see_through)))
+        self.in_order().into_iter().partition(|e| matches!(&e.shape, Shape::Image(p) if p.look.is_none_or(|l| l.see_through)))
     }
 
     /// The same where a picture can let show through what is behind it, as on screen and paper: all
     /// that came with a file stay where they are.
     pub(crate) fn pictures_behind(&self) -> (Vec<&Entity>, Vec<&Entity>) {
-        self.entities.iter().partition(|e| e.is_behind())
+        self.in_order().into_iter().partition(|e| e.is_behind())
+    }
+
+    /// [`Drawing::pictures_behind`], keeping each foreground entity's index in `self.entities`.
+    pub(crate) fn pictures_behind_indexed(&self) -> (Vec<&Entity>, Vec<(usize, &Entity)>) {
+        let (mut behind, mut front) = (Vec::new(), Vec::new());
+        for (k, e) in self.in_order_indexed() {
+            if e.is_behind() { behind.push(e) } else { front.push((k, e)) }
+        }
+        (behind, front)
     }
 
     /// The pictures on the drawing, its blocks and its sheets, each file once: a DXF of it holds

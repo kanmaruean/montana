@@ -92,19 +92,14 @@ impl<W: Write> Dxf<'_, W> {
         if self.tables.pictures.files.is_empty() {
             return Ok(());
         }
-        for (name, class, flags, entity) in [
-            ("IMAGE", "AcDbRasterImage", 2175, 1),
-            ("IMAGEDEF", "AcDbRasterImageDef", 0, 0),
-            ("IMAGEDEF_REACTOR", "AcDbRasterImageDefReactor", 1, 0),
-            ("RASTERVARIABLES", "AcDbRasterVariables", 0, 0),
+        let (files, placed) = (self.tables.pictures.files.len(), self.tables.pictures.placed.borrow().len());
+        for (name, class, flags, of) in [
+            ("IMAGE", "AcDbRasterImage", 2175, (placed, 1)),
+            ("IMAGEDEF", "AcDbRasterImageDef", 0, (files, 0)),
+            ("IMAGEDEF_REACTOR", "AcDbRasterImageDefReactor", 1, (placed, 0)),
+            ("RASTERVARIABLES", "AcDbRasterVariables", 0, (1, 0)),
         ] {
-            self.put(0, "CLASS")?;
-            self.put(1, name)?;
-            self.put(2, class)?;
-            self.put(3, "ISM")?;
-            self.put(90, flags)?;
-            self.put(280, 0)?;
-            self.put(281, entity)?;
+            self.class(name, class, "ISM", flags, of)?;
         }
         Ok(())
     }

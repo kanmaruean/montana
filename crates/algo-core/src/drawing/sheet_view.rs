@@ -104,7 +104,7 @@ impl Drawing {
                 out.layer(l.clone());
             });
         }
-        let (pictures, rest) = sheet.pictures_behind();
+        let (pictures, rest) = sheet.pictures_behind_indexed();
         // Pictures on the paper lie under the views, as a watermark does. Those of files lie over
         // them, as everything on the paper does when CAD programs plot it.
         for e in pictures {
@@ -127,7 +127,8 @@ impl Drawing {
         }
         from.resize(out.entities.len(), From::Paper);
         let map: Vec<usize> = (0..sheet.layers.len()).map(|i| out.layer(layer(i))).collect();
-        let rest = rest.into_iter().map(|e| {
+        let on_top: Vec<From> = rest.iter().map(|(k, _)| From::Sheet(*k)).collect();
+        let rest = rest.into_iter().map(|(_, e)| {
             // Lines of blocks keep their width, whatever scale those are put on the paper at.
             let sized = e.shape.on_paper() || matches!(e.shape, Shape::Hatch(_));
             let letters = sheet.letters_on(e, &out.layers[map[e.layer]]);
@@ -135,7 +136,6 @@ impl Drawing {
         });
         let rest: Vec<Entity> = rest.collect();
         out.entities.extend(rest);
-        let on_top = sheet.entities.iter().enumerate().filter(|(_, e)| !e.is_behind()).map(|(k, _)| From::Sheet(k));
         from.extend(on_top);
         debug_assert_eq!(from.len(), out.entities.len());
         (out, from)
@@ -189,7 +189,7 @@ impl Drawing {
                     }
                 }
                 let own = Some(letters).filter(|l| sized && *l != self.layers[layer].letters);
-                let mut add = |shape| self.entities.push(Entity { layer, shape, ink: e.ink, pen, scale, letters: own });
+                let mut add = |shape| self.entities.push(Entity { layer, shape, ink: e.ink, pen, scale, letters: own, ground: e.ground });
                 if whole {
                     add(placed);
                 } else {

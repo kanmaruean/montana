@@ -9,7 +9,7 @@ use super::annotations::{Style, words};
 use super::blocks::Definition;
 use super::{Dxf, STYLE_STANDARD, dxf_text};
 use crate::drawing::cad_style::VARIABLES;
-use crate::drawing::{CadStyle, Dimension, InUse, Shape};
+use crate::drawing::{CadStyle, Dimension, Ground, InUse, Shape};
 use crate::error::Result;
 
 /// The variables of a style that DXF 2000 knows: not those of extension lines of one length.
@@ -97,12 +97,13 @@ impl<W: Write> Dxf<'_, W> {
         let way = if angle == 0.0 { DVec2::X } else { DVec2::from_angle(angle) };
         self.at3(11, way.extend(0.0))?;
         self.put(73, 1)?;
-        self.num(44, 1.0)
+        self.num(44, 1.0)?;
+        self.background()
     }
 
-    /// What a dimension has another way than its style: the overall scale, and how much longer lengths
-    /// are than they are drawn.
-    pub(super) fn cad_overrides(&mut self, cad: InUse, kind: u8, times: f64, plot: f64) -> Result<()> {
+    /// What a dimension has another way than its style: the overall scale, how much longer lengths are
+    /// than they are drawn, and what is behind its text.
+    pub(super) fn cad_overrides(&mut self, cad: InUse, kind: u8, times: f64, plot: f64, ground: Option<Ground>) -> Result<()> {
         let style = cad.style.of_kind(kind);
         let scale = cad.scale.unwrap_or(plot);
         let mut own = Vec::new();
@@ -112,7 +113,7 @@ impl<W: Write> Dxf<'_, W> {
         if times != 1.0 {
             own.push((144, times * style.real(144)));
         }
-        if own.is_empty() {
+        if own.is_empty() && ground.is_none() {
             return Ok(());
         }
         self.put(1001, "ACAD")?;
@@ -121,6 +122,12 @@ impl<W: Write> Dxf<'_, W> {
         for (code, v) in own {
             self.put(1070, code)?;
             self.num(1040, v)?;
+        }
+        if let Some(g) = ground {
+            for (code, v) in [(69, 1 + g.color.is_some() as u8), (70, g.color.unwrap_or(0))] {
+                self.put(1070, code)?;
+                self.put(1070, v)?;
+            }
         }
         self.put(1002, "}")
     }

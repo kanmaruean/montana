@@ -10,8 +10,9 @@ use glam::{DAffine2, DMat2, DVec2, DVec3};
 
 use super::annotate::readable;
 use super::clip::Window;
+use super::ground::outline;
 use super::{
-    Dimension, Align, Block, Drawing, Entity, Fill, Ink, Insert, Layer, Letters, Path, PatternLine, Pen, Shape, VAlign, host_layer,
+    Dimension, Align, Block, Drawing, Entity, Fill, Ground, Ink, Insert, Layer, Letters, Path, PatternLine, Pen, Shape, VAlign, host_layer,
 };
 use crate::geometry::Polyline;
 
@@ -146,11 +147,33 @@ struct Piece<'a> {
     ink: Ink,
     pen: Pen,
     letters: Letters,
+    /// It is the background of the pieces after it.
+    ground: Option<Ground>,
+}
+
+/// The outlines of a background as a piece of the drawing.
+fn behind(ground: Ground, all: Vec<[DVec2; 4]>, ink: Ink, pen: Pen, letters: Letters) -> Vec<Piece<'static>> {
+    // In place, as what stands on it follows.
+    let ground = Some(Ground { in_place: true, ..ground });
+    let fill = |c| Cow::Owned(Shape::Fill(Fill::solid(vec![outline(c)])));
+    all.into_iter().map(|c| Piece { shape: fill(c), ink, pen, letters, ground }).collect()
 }
 
 impl Entity {
-    /// What it is drawn with at a plot scale. `letters` are those of the entity.
+    /// What it is drawn with at a plot scale, its background first. `letters` are those of the entity.
     fn pieces<'a>(&'a self, scale: f64, letters: Letters) -> Vec<Piece<'a>> {
+        // A background taken apart already.
+        if matches!(self.shape, Shape::Fill(_)) {
+            let shape = Cow::Borrowed(&self.shape);
+            return vec![Piece { shape, ink: self.ink, pen: self.pen, letters, ground: self.ground }];
+        }
+        let pieces = self.pieces_alone(scale, letters);
+        let Some(ground) = self.ground else { return pieces };
+        let under = self.grounds(scale, pieces.iter().map(|p| (&*p.shape, p.letters)));
+        behind(ground, under, self.ink, self.pen, letters).into_iter().chain(pieces).collect()
+    }
+
+    fn pieces_alone<'a>(&'a self, scale: f64, letters: Letters) -> Vec<Piece<'a>> {
         if let Shape::Dimension(d) = &self.shape
             && let Some(letters) = d.own_letters()
         {
@@ -167,14 +190,14 @@ impl Entity {
         };
         let piece = |shape: Cow<'a, Shape>| {
             let (ink, pen) = self.shape.look_of(&shape, self.ink, self.pen);
-            Piece { shape, ink, pen, letters }
+            Piece { shape, ink, pen, letters, ground: None }
         };
         let mut out: Vec<Piece<'a>> = parts.into_iter().map(piece).collect();
         if let Some(t) = formatted {
             out.retain(|p| !matches!(*p.shape, Shape::Text { .. }));
             out.extend(t.runs().into_iter().map(|r| {
                 let (ink, letters) = (r.ink.unwrap_or(self.ink), r.letters);
-                Piece { shape: Cow::Owned(r.shape(scale)), ink, pen: self.pen, letters }
+                Piece { shape: Cow::Owned(r.shape(scale)), ink, pen: self.pen, letters, ground: None }
             }));
         }
         out
@@ -189,7 +212,7 @@ impl Entity {
                 // `ByBlock` is what the dimension itself has.
                 let (ink, pen) = (if own == Ink::ByBlock { self.ink } else { own }, pen.in_block(self.pen, None));
                 let Shape::Insert(head) = part else {
-                    out.push(Piece { shape: Cow::Owned(part.clone()), ink, pen, letters });
+                    out.push(Piece { shape: Cow::Owned(part.clone()), ink, pen, letters, ground: None });
                     continue;
                 };
                 let m = head.transform(scale);
@@ -205,7 +228,7 @@ impl Entity {
                         };
                         let own = if on_host { p.pen } else { Pen { lineweight: p.pen.lineweight.or(Some(layer.lineweight)), ..p.pen } };
                         let shape = p.shape.transformed(&m, 1e-3 * mean_scale(&m.matrix2));
-                        out.push(Piece { shape: Cow::Owned(shape), ink, pen: own.in_block(pen, None), letters });
+                        out.push(Piece { shape: Cow::Owned(shape), ink, pen: own.in_block(pen, None), letters, ground: None });
                     }
                 }
             }
@@ -215,8 +238,8 @@ impl Entity {
 
     /// A formatted text as plain ones, sized with the drawing.
     fn taken_apart(&self, out: &mut Vec<Entity>) {
-        let part = |Piece { shape, ink, pen, letters }: Piece| {
-            Entity { ink, pen, scale: Some(1.0), letters: Some(letters), shape: shape.into_owned(), ..*self }
+        let part = |Piece { shape, ink, pen, letters, ground }: Piece| {
+            Entity { ink, pen, scale: Some(1.0), letters: Some(letters), shape: shape.into_owned(), ground, ..*self }
         };
         out.extend(self.pieces(1.0, Letters::default()).into_iter().map(part));
     }
@@ -375,7 +398,7 @@ impl<'d> Flattening<'_, 'd> {
             (layer, ink, Pen { lineweight: one_weight.or(pen.lineweight), ..pen })
         };
         let before = self.out.entities.len();
-        for e in &block.drawing.entities {
+        for e in block.drawing.in_order() {
             let Some(spot) = spots[e.layer] else { continue };
             let (layer, ink, pen) = look(e.ink, e.pen, spot);
             let paper = e.scale.unwrap_or(own);
@@ -387,12 +410,12 @@ impl<'d> Flattening<'_, 'd> {
             if self.out.layers[layer].off {
                 continue;
             }
-            for Piece { shape, ink, pen, letters } in e.pieces(paper, block.drawing.letters_of(e)) {
+            for Piece { shape, ink, pen, letters, ground } in e.pieces(paper, block.drawing.letters_of(e)) {
                 let (_, ink, pen) = look(ink, pen, spot);
                 let sized = matches!(*shape, Shape::Text { .. } | Shape::Hatch(_));
                 let scale = Some(if sized { paper * times } else { put.pens });
                 let letters = self.own_letters(&shape, letters, layer);
-                self.out.entities.push(Entity { layer, ink, pen, scale, letters, shape: shape.transformed(&m, self.tol) });
+                self.out.entities.push(Entity { layer, ink, pen, scale, letters, shape: shape.transformed(&m, self.tol), ground });
             }
         }
         for (def, value) in insert.shown() {
@@ -406,7 +429,7 @@ impl<'d> Flattening<'_, 'd> {
             }
             let shape = def.text(value, &m, true);
             let own_letters = self.own_letters(&shape, block.letters_of(def), layer);
-            let text = Entity { layer, shape, ink, pen, scale: Some(own * times), letters: own_letters };
+            let text = Entity { layer, shape, ink, pen, scale: Some(own * times), letters: own_letters, ground: None };
             if def.styled.is_some() { text.taken_apart(&mut self.out.entities) } else { self.out.entities.push(text) }
         }
         self.note_origin(from.0, here);
@@ -440,29 +463,36 @@ impl Drawing {
     pub(super) fn flat_without(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> Cow<'_, Drawing> {
         let plain = self.layers.iter().all(|l| !l.frozen && !l.off && !hidden(&l.name))
             && self.entities.iter().all(|e| match &e.shape {
+                _ if e.ground.is_some() => matches!(e.shape, Shape::Fill(_)),
                 Shape::Insert(_) => false,
                 Shape::Note(n) => n.ink == Ink::ByLayer && n.lineweight.is_none() && n.given.is_none(),
                 Shape::Styled(_) => false,
                 Shape::Dimension(d) => d.style().cad.is_none(),
                 _ => true,
             });
-        if plain { Cow::Borrowed(self) } else { Cow::Owned(self.taken_apart(hidden, tol, None).0) }
+        if plain { Cow::Borrowed(self) } else { Cow::Owned(self.taken_apart(hidden, tol, None, true).0) }
     }
 
     /// [`Drawing::flat_without`], and where each of its shapes comes from.
     pub(super) fn flat_with_origins(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Origins<'_>) {
-        let (flat, origins, _) = self.taken_apart(hidden, tol, Some(Origins::default()));
+        let (flat, origins, _) = self.taken_apart(hidden, tol, Some(Origins::default()), true);
         (flat, origins.unwrap_or_default())
     }
 
     /// The same, never borrowed, and where the shapes of each entity end in it: those of the first
     /// begin at 0, those of any other where the one before ends.
     pub(super) fn flat_with_ends(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Vec<usize>) {
-        let (flat, _, ends) = self.taken_apart(hidden, tol, None);
+        let (flat, _, ends) = self.taken_apart(hidden, tol, None, false);
         (flat, ends)
     }
 
-    fn taken_apart<'d>(&'d self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>, origins: Option<Origins<'d>>) -> (Drawing, Option<Origins<'d>>, Vec<usize>) {
+    fn taken_apart<'d>(
+        &'d self,
+        hidden: &dyn Fn(&str) -> bool,
+        tol: Option<f64>,
+        origins: Option<Origins<'d>>,
+        ordered: bool,
+    ) -> (Drawing, Option<Origins<'d>>, Vec<usize>) {
         let scale = self.resolved_scale();
         let mut layers = HashMap::new();
         for (i, l) in self.layers.iter().enumerate() {
@@ -484,7 +514,8 @@ impl Drawing {
             tol: tol.unwrap_or_else(|| 1e-4 * self.bounds_at(scale, |_| true).map_or(1.0, |(lo, hi)| (hi - lo).length())),
         };
         let mut ends = Vec::with_capacity(self.entities.len());
-        for (n, e) in self.entities.iter().enumerate() {
+        let order: Vec<(usize, &Entity)> = if ordered { self.in_order_indexed() } else { self.entities.iter().enumerate().collect() };
+        for (n, e) in order {
             match &e.shape {
                 _ if flat.gone[e.layer] => {}
                 Shape::Insert(i) => {
@@ -494,15 +525,15 @@ impl Drawing {
                 }
                 _ if self.layers[e.layer].off => {}
                 Shape::Note(n) if n.ink != Ink::ByLayer || n.lineweight.is_some() || n.given.is_some() => {
-                    for Piece { shape, ink, pen, letters } in e.pieces(e.scale.unwrap_or(scale), self.letters_of(e)) {
-                        flat.out.entities.push(Entity { ink, pen, letters: Some(letters), shape: shape.into_owned(), ..*e });
+                    for Piece { shape, ink, pen, letters, ground } in e.pieces(e.scale.unwrap_or(scale), self.letters_of(e)) {
+                        flat.out.entities.push(Entity { ink, pen, letters: Some(letters), shape: shape.into_owned(), ground, ..*e });
                     }
                 }
                 Shape::Styled(_) => e.taken_apart(&mut flat.out.entities),
-                Shape::Dimension(d) if d.style().cad.is_some() => {
-                    for Piece { shape, ink, pen, letters } in e.pieces(e.scale.unwrap_or(scale), self.letters_of(e)) {
+                _ if e.ground.is_some() || matches!(&e.shape, Shape::Dimension(d) if d.style().cad.is_some()) => {
+                    for Piece { shape, ink, pen, letters, ground } in e.pieces(e.scale.unwrap_or(scale), self.letters_of(e)) {
                         let letters = flat.own_letters(&shape, letters, e.layer);
-                        flat.out.entities.push(Entity { ink, pen, letters, shape: shape.into_owned(), ..*e });
+                        flat.out.entities.push(Entity { ink, pen, letters, shape: shape.into_owned(), ground, ..*e });
                     }
                 }
                 _ => flat.out.entities.push(e.clone()),

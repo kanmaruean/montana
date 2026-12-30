@@ -37,6 +37,16 @@ impl Fonts {
         Self { of_layers: kinds.len(), kinds: RefCell::new(kinds), taken, ..Self::default() }
     }
 
+    /// Give the style for `letters` a handle that is known before anything is written, as those of
+    /// layers have.
+    pub fn fix(&mut self, letters: Letters) {
+        let kinds = self.kinds.get_mut();
+        if letters != Letters::default() && !kinds[..self.of_layers].contains(&letters) {
+            kinds.insert(self.of_layers, letters);
+            self.of_layers += 1;
+        }
+    }
+
     /// Take handles for the styles of layers from `first` on; returns the next free one.
     pub fn number(&self, first: u32) -> u32 {
         self.first.set(first);
@@ -134,8 +144,12 @@ impl<W: Write> Dxf<'_, W> {
     pub(super) fn text_styles<'b>(&mut self, bodies: impl IntoIterator<Item = &'b [u8]>) -> Result<()> {
         let fonts = &self.tables.fonts;
         let kinds = fonts.kinds.borrow().clone();
-        // Thai is U+0E01 to U+0E5B, written as `\U+0E01`.
-        let written = |body: &[u8]| body.windows(6).any(|w| w.starts_with(b"\\U+0E") && w[5] < b'8');
+        // Thai is U+0E01 to U+0E5B, written as `\U+0E01`, or as UTF-8.
+        let newer = self.tables.newer;
+        let written = |body: &[u8]| match newer {
+            true => body.windows(2).any(|w| w == [0xE0, 0xB8] || w == [0xE0, 0xB9]),
+            false => body.windows(6).any(|w| w.starts_with(b"\\U+0E") && w[5] < b'8'),
+        };
         let chosen = kinds.iter().any(|k| k.font.is_some());
         let thai = fonts.thai.get() || !chosen && bodies.into_iter().any(written);
         self.table("STYLE", T_STYLE, 1 + kinds.len() + self.tables.own.len())?;
