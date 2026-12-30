@@ -248,14 +248,55 @@ fn notes_are_multileaders_that_come_back_as_they_were() {
             let room = before.entities.iter().find_map(|e| Room::of(&e.shape, 10.0, Letters::default()));
             let room = room.unwrap_or_else(|| Room::of(&d.entities[0].shape.drawn_in(10.0, Letters::default())[..].iter().find(|s| matches!(s, Shape::Text { .. })).unwrap().clone(), 10.0, Letters::default()).unwrap());
             assert!((lo.y - room.lo.y).abs() < 1.0 && (hi.y - room.hi.y).abs() < 1.0, "{lo} {hi} {room:?}");
-            // Written and read once more nothing changes, and it can be a text beside its leaders again.
-            assert_eq!(dxf(&read(&dxf(&back))), dxf(&back));
+            // Written and read once more nothing changes, landing and dogleg direction survive, and it can be a text beside its leaders again.
+            let second = dxf(&back);
+            assert_eq!(dxf(&read(&second)), second);
+            let second_items = items(&second);
+            let second_ml = second_items.iter().find(|i| i.0 == "MULTILEADER").unwrap();
+            let second_landing: f64 = second_ml.1.iter().find(|g| g.0 == 41).unwrap().1.parse().unwrap();
+            assert!(second_landing > 20.0, "{meets:?} {end:?} landing collapsed to {second_landing}");
+            assert_eq!(second_ml.1.iter().rfind(|g| g.0 == 291).unwrap().1, "1");
             let mut apart = back.clone();
             assert_eq!(apart.set_multileaders(&all(), false), 1);
             let file = dxf(&apart);
             assert!(file.contains("AC1015") && file.contains("LEADER") && !file.contains("MULTILEADER"));
         }
     }
+}
+
+#[test]
+fn in_place_backgrounds_stay_in_place_and_leftward_underline_keeps_dogleg() {
+    // Leftward underlined multileader preserves landing and -X dogleg direction across round-trip.
+    let mut d = Drawing { plot_scale: 10.0, ..Drawing::default() };
+    let mut spec = notes(&[[0.0, 0.0]], &["LEFT NOTE"], LeaderMeets::Underline, LeaderEnd::Arrow);
+    spec.place = NotePlace::Offset(vec![V(-20.0, 15.0)]);
+    d.add_notes(&spec).unwrap();
+    assert_eq!(d.set_multileaders(&["NOTES".into()], true), 1);
+    let back = read(&dxf(&d));
+    let second = dxf(&back);
+    let second_items = items(&second);
+    let ml = second_items.iter().find(|i| i.0 == "MULTILEADER").unwrap();
+    let landing: f64 = ml.1.iter().find(|g| g.0 == 41).unwrap().1.parse().unwrap();
+    assert!(landing > 15.0, "landing={landing}");
+    // Inside LEADER{, group 11 is the dogleg direction x-component (-1.0 for leftward).
+    let leader_start = ml.1.iter().position(|g| g.0 == 302 && g.1 == "LEADER{").unwrap();
+    let dogleg_x: f64 = ml.1[leader_start..].iter().find(|g| g.0 == 11).unwrap().1.parse().unwrap();
+    assert!(dogleg_x < -0.9, "expected leftward dogleg, got {dogleg_x}");
+
+    // Imported in_place background stays at level 0 when another entity gets a background.
+    let mut d = Drawing { plot_scale: 1.0, ..Drawing::default() };
+    let layer = d.layer(Layer::new("NOTES", 7, Linetype::Continuous, 25));
+    let mut imported = Entity::new(layer, Shape::Text { at: V(0.0, 0.0), height: 3.0, text: "IMPORTED".into(), angle: 0.0, align: Align::Left, valign: VAlign::Base });
+    imported.ground = Some(Ground { in_place: true, ..Ground::new(None, Ground::USUAL).unwrap() });
+    d.entities.push(imported);
+    d.push(layer, Shape::Line(V(0.0, 0.0), V(20.0, 0.0)));
+    let mut added = Entity::new(layer, Shape::Text { at: V(50.0, 0.0), height: 3.0, text: "NEW".into(), angle: 0.0, align: Align::Left, valign: VAlign::Base });
+    added.ground = Some(Ground::new(None, Ground::USUAL).unwrap());
+    d.entities.push(added);
+    let order = d.in_order();
+    assert!(matches!(order[0].shape, Shape::Text { ref text, .. } if text == "IMPORTED"));
+    assert!(matches!(order[1].shape, Shape::Line(..)));
+    assert!(matches!(order[2].shape, Shape::Text { ref text, .. } if text == "NEW"));
 }
 
 #[test]

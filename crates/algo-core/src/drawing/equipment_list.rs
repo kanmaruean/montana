@@ -14,7 +14,7 @@ use glam::{DAffine2, DVec2};
 
 use super::clip::Window;
 use super::equipment::EQUIPMENT_VIEWS;
-use super::{Block, Drawing, Entity, Ink, Insert, Layer, Layout, Shape, SeenFrom, StyledText, bad, host_layer, join_sheets, matches_name};
+use super::{Block, Drawing, Entity, Ink, Insert, Layer, Layout, Shape, SeenFrom, bad, host_layer, join_sheets, matches_name};
 use crate::error::Result;
 use crate::fabrication::csv;
 
@@ -213,13 +213,13 @@ fn view_rank(view: &str) -> Option<usize> {
 const HANDED: [&str; 2] = ["-LEFT", "-RIGHT"];
 
 /// Where a name ends in `end`, with something before it.
-fn ends_in(name: &str, end: &str) -> Option<usize> {
+pub(super) fn ends_in(name: &str, end: &str) -> Option<usize> {
     let at = name.len().checked_sub(end.len()).filter(|at| *at > 0 && !end.is_empty() && name.is_char_boundary(*at))?;
     name[at..].eq_ignore_ascii_case(end).then_some(at)
 }
 
 /// Texts in the order people count: `SP-2` before `SP-10`.
-fn natural(a: &str, b: &str) -> Ordering {
+pub(super) fn natural(a: &str, b: &str) -> Ordering {
     let digit = |c: &char| c.is_ascii_digit();
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -246,7 +246,7 @@ fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn plural(n: usize, one: &str, more: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, more: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { more })
 }
 
@@ -535,15 +535,7 @@ impl<'a> Count<'a> {
         if self.spec.blocks.is_empty() && insert.block.drawing.entities.iter().any(made_of) {
             self.closed.insert(insert.block.name.clone());
         }
-        let mut said: Vec<(&str, String, bool)> = Vec::new();
-        for (def, value) in insert.attributes() {
-            let words = |raw: &str| match &def.styled {
-                Some(t) => StyledText { raw: raw.into(), ..StyledText::clone(t) }.words(),
-                None => raw.to_string(),
-            };
-            let tidy = words(value).split_whitespace().collect::<Vec<_>>().join(" ");
-            said.push((&def.tag, tidy, value != def.default));
-        }
+        let said = insert.said();
         let of = |tag: &String| said.iter().find(|s| s.0.eq_ignore_ascii_case(tag.trim()));
         // `SP-?` waits for its number.
         let id = self.spec.id_tags.iter().find_map(of).filter(|s| !s.1.is_empty() && !s.1.contains('?'));

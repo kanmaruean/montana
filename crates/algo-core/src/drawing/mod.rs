@@ -14,8 +14,10 @@ mod annotate;
 mod blocks;
 mod cad_dims;
 mod cad_style;
+mod check;
 mod clip;
 mod color;
+mod compare;
 mod dxf;
 mod dxf_read;
 mod equipment;
@@ -66,7 +68,9 @@ pub use annotate::{
 pub use blocks::{AttributeDef, Block, Insert, Link, SeenFrom, clip_outline};
 pub(crate) use blocks::host_layer;
 pub use cad_style::{CadStyle, InUse};
+pub use check::{CheckSpec, DrawingCheck, Finding, FoundAt, NotesFor, Problem, check_drawing};
 pub use color::{Ink, Pen, index_rgb, nearest_index};
+pub use compare::{Issue, IssueChanges, IssueSpec, SheetChange, SheetChanges, SheetState, compare_issues};
 pub use dxf::write_dxf;
 pub use dxf_read::{DxfImport, DxfOptions, DxfSheet, SheetOptions, UNITS, read_dxf, read_dxf_sheet, read_dxf_with};
 pub use equipment::{BasePoint, EQUIPMENT_VIEWS, Equipment, Placing, Reuse, TagSide, Tags};
@@ -805,9 +809,13 @@ impl Display {
     /// Take out what the background of a text covers of what is there so far: the preview has one
     /// colour for a drawing, and shows what lies behind it.
     fn clear(&mut self, background: &Path) {
-        let Ok(mut corners) = <[DVec2; 4]>::try_from(background.vertices.iter().map(|v| v.0).collect::<Vec<_>>()) else { return };
-        // A mirrored block turns it round.
-        if (corners[1] - corners[0]).perp_dot(corners[2] - corners[1]) < 0.0 {
+        let mut corners: Vec<DVec2> = background.vertices.iter().map(|v| v.0).collect();
+        if corners.len() < 3 {
+            return;
+        }
+        // A mirrored block turns it round; keep counterclockwise winding.
+        let area: f64 = corners.iter().enumerate().map(|(k, &p)| p.perp_dot(corners[(k + 1) % corners.len()])).sum();
+        if area < 0.0 {
             corners.reverse();
         }
         let ground::Extent { lo, hi } = ground::Extent::of(&corners);

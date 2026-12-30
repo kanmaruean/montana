@@ -157,6 +157,9 @@ impl Entity {
     /// after dimensions, as a line that ends under another text would be missed. What came with a file
     /// is part of the drawing, texts too.
     fn level(&self) -> u8 {
+        if self.ground.is_some_and(|g| g.in_place) {
+            return 0;
+        }
         match (&self.shape, self.ground.is_some()) {
             (Shape::Note(_) | Shape::Leader { .. }, true) => 3,
             (Shape::Dimension(_), true) => 2,
@@ -189,10 +192,13 @@ pub(super) fn outline(corners: [DVec2; 4]) -> Path {
 
 /// The part of a line from `a` to `b` inside a convex outline that runs counterclockwise, as shares of
 /// its length.
-pub(super) fn inside(corners: &[DVec2; 4], a: DVec2, b: DVec2) -> Option<[f64; 2]> {
+pub(super) fn inside(corners: &[DVec2], a: DVec2, b: DVec2) -> Option<[f64; 2]> {
+    if corners.len() < 3 {
+        return None;
+    }
     let (mut from, mut to) = (0.0f64, 1.0f64);
     for (k, &p) in corners.iter().enumerate() {
-        let side = corners[(k + 1) % 4] - p;
+        let side = corners[(k + 1) % corners.len()] - p;
         // How far inside this edge each end lies.
         let (s, t) = (side.perp_dot(a - p), side.perp_dot(b - p));
         if s < 0.0 && t < 0.0 {
@@ -229,12 +235,16 @@ fn quoted(words: &str) -> String {
 impl Drawing {
     /// Its entities in the order they are drawn in: as they are, but for backgrounds, which go over
     /// what they hide and under what they must not.
-    pub(crate) fn in_order(&self) -> Vec<&Entity> {
-        let mut all: Vec<&Entity> = self.entities.iter().collect();
-        if all.iter().any(|e| e.ground.is_some_and(|g| !g.in_place)) {
-            all.sort_by_key(|e| e.level());
+    pub(crate) fn in_order_indexed(&self) -> Vec<(usize, &Entity)> {
+        let mut all: Vec<(usize, &Entity)> = self.entities.iter().enumerate().collect();
+        if all.iter().any(|(_, e)| e.ground.is_some_and(|g| !g.in_place)) {
+            all.sort_by_key(|(_, e)| e.level());
         }
         all
+    }
+
+    pub(crate) fn in_order(&self) -> Vec<&Entity> {
+        self.in_order_indexed().into_iter().map(|(_, e)| e).collect()
     }
 
     /// Change the entities on layers named like one of `layers`, on the drawing and its sheets.
@@ -272,6 +282,9 @@ impl Drawing {
     pub fn set_multileaders(&mut self, layers: &[String], on: bool) -> usize {
         self.change_on(layers, &mut |e| {
             if on && let Some(note) = e.shape.as_note() {
+                if !note.can_be_one() {
+                    return false;
+                }
                 e.shape = Shape::Note(Box::new(note));
             }
             let Shape::Note(n) = &mut e.shape else { return false };

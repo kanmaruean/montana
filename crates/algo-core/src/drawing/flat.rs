@@ -281,9 +281,28 @@ struct Put<'a> {
     depth: usize,
 }
 
+/// A block met while a drawing is taken apart, and where it stands.
+pub(super) struct Placed<'d> {
+    pub insert: &'d Insert,
+    /// From the block's coordinates to the drawing's.
+    pub to_drawing: DAffine2,
+    /// The block it stands in.
+    pub inside: Option<usize>,
+}
+
+/// Where the shapes of a flat drawing come from.
+#[derive(Default)]
+pub(super) struct Origins<'d> {
+    pub placed: Vec<Placed<'d>>,
+    /// For every shape, the entity of the drawing it is a part of, and the innermost block it is in.
+    pub of: Vec<(usize, Option<usize>)>,
+}
+
 /// A drawing being taken apart.
-struct Flattening<'a> {
+struct Flattening<'a, 'd> {
     out: Drawing,
+    /// Kept only for those who ask.
+    origins: Option<Origins<'d>>,
     /// Whether nothing on a layer of `out` is to be seen, blocks put on it included.
     gone: Vec<bool>,
     /// The layers to hide besides the frozen ones, by the names they have on the drawing.
@@ -296,7 +315,14 @@ struct Flattening<'a> {
     tol: f64,
 }
 
-impl Flattening<'_> {
+impl<'d> Flattening<'_, 'd> {
+    /// Say where the shapes added since the last call come from.
+    fn note_origin(&mut self, entity: usize, block: Option<usize>) {
+        if let Some(o) = &mut self.origins {
+            o.of.resize(self.out.entities.len(), (entity, block));
+        }
+    }
+
     fn layer(&mut self, layer: Layer) -> usize {
         *self.layers.entry(layer.name.to_ascii_uppercase()).or_insert_with(|| {
             self.gone.push(layer.frozen || (self.hidden)(&layer.name));
@@ -329,8 +355,9 @@ impl Flattening<'_> {
         spots
     }
 
-    /// Add what an insert shows.
-    fn explode(&mut self, insert: &Insert, put: &Put) {
+    /// Add what an insert shows. `from` is the entity of the drawing it is a part of, and the block it
+    /// stands in.
+    fn explode(&mut self, insert: &'d Insert, put: &Put, from: (usize, Option<usize>)) {
         let block = &*insert.block;
         let host = put.host;
         let link = if block.link.is_some() { Some(block) } else { put.link };
@@ -338,6 +365,11 @@ impl Flattening<'_> {
             return;
         }
         let m = put.outer * insert.transform(put.scale);
+        self.note_origin(from.0, from.1);
+        let here = self.origins.as_mut().map(|o| {
+            o.placed.push(Placed { insert, to_drawing: m, inside: from.1 });
+            o.placed.len() - 1
+        });
         let own = block.drawing.plot_scale;
         let times = mean_scale(&m.matrix2);
         let spots = self.spots(block, link);
@@ -372,7 +404,7 @@ impl Flattening<'_> {
             let paper = e.scale.unwrap_or(own);
             if let Shape::Insert(i) = &e.shape {
                 let host = Entity { ink, pen, ..Entity::new(layer, Shape::Line(DVec2::ZERO, DVec2::ZERO)) };
-                self.explode(i, &Put { host: &host, link, outer: m, scale: paper, pens: put.pens, depth: put.depth + 1 });
+                self.explode(i, &Put { host: &host, link, outer: m, scale: paper, pens: put.pens, depth: put.depth + 1 }, (from.0, here));
                 continue;
             }
             if self.out.layers[layer].off {
@@ -400,12 +432,18 @@ impl Flattening<'_> {
             let text = Entity { layer, shape, ink, pen, scale: Some(own * times), letters: own_letters, ground: None };
             if def.styled.is_some() { text.taken_apart(&mut self.out.entities) } else { self.out.entities.push(text) }
         }
+        self.note_origin(from.0, here);
         let corners = |c: &Vec<DVec2>| c.iter().map(|p| m.transform_point2(*p)).collect::<Vec<_>>();
         if let Some(window) = insert.clip.as_ref().and_then(|c| Window::outline(&corners(c))) {
-            for e in self.out.entities.split_off(before) {
+            let cut = self.out.entities.split_off(before);
+            let from: Vec<_> = self.origins.as_mut().map(|o| o.of.split_off(before)).unwrap_or_default();
+            for (n, e) in cut.into_iter().enumerate() {
                 let letters = self.out.letters_of(&e);
                 let seen = window.cut_in(&e.shape, e.scale.unwrap_or(1.0), letters);
                 self.out.entities.extend(seen.into_iter().map(|shape| Entity { shape, ..e }));
+                if let Some((entity, block)) = from.get(n) {
+                    self.note_origin(*entity, *block);
+                }
             }
         }
     }
@@ -432,9 +470,29 @@ impl Drawing {
                 Shape::Dimension(d) => d.style().cad.is_none(),
                 _ => true,
             });
-        if plain {
-            return Cow::Borrowed(self);
-        }
+        if plain { Cow::Borrowed(self) } else { Cow::Owned(self.taken_apart(hidden, tol, None, true).0) }
+    }
+
+    /// [`Drawing::flat_without`], and where each of its shapes comes from.
+    pub(super) fn flat_with_origins(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Origins<'_>) {
+        let (flat, origins, _) = self.taken_apart(hidden, tol, Some(Origins::default()), true);
+        (flat, origins.unwrap_or_default())
+    }
+
+    /// The same, never borrowed, and where the shapes of each entity end in it: those of the first
+    /// begin at 0, those of any other where the one before ends.
+    pub(super) fn flat_with_ends(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Vec<usize>) {
+        let (flat, _, ends) = self.taken_apart(hidden, tol, None, false);
+        (flat, ends)
+    }
+
+    fn taken_apart<'d>(
+        &'d self,
+        hidden: &dyn Fn(&str) -> bool,
+        tol: Option<f64>,
+        origins: Option<Origins<'d>>,
+        ordered: bool,
+    ) -> (Drawing, Option<Origins<'d>>, Vec<usize>) {
         let scale = self.resolved_scale();
         let mut layers = HashMap::new();
         for (i, l) in self.layers.iter().enumerate() {
@@ -448,21 +506,22 @@ impl Drawing {
                 page: self.page,
                 ..Drawing::default()
             },
+            origins,
             gone: self.layers.iter().map(|l| l.frozen || hidden(&l.name)).collect(),
             hidden,
             layers,
             known: HashMap::new(),
             tol: tol.unwrap_or_else(|| 1e-4 * self.bounds_at(scale, |_| true).map_or(1.0, |(lo, hi)| (hi - lo).length())),
         };
-        for e in self.in_order() {
-            if flat.gone[e.layer] {
-                continue;
-            }
+        let mut ends = Vec::with_capacity(self.entities.len());
+        let order: Vec<(usize, &Entity)> = if ordered { self.in_order_indexed() } else { self.entities.iter().enumerate().collect() };
+        for (n, e) in order {
             match &e.shape {
+                _ if flat.gone[e.layer] => {}
                 Shape::Insert(i) => {
                     let scale = e.scale.unwrap_or(scale);
                     let put = Put { host: e, link: None, outer: DAffine2::IDENTITY, scale, pens: scale, depth: 0 };
-                    flat.explode(i, &put);
+                    flat.explode(i, &put, (n, None));
                 }
                 _ if self.layers[e.layer].off => {}
                 Shape::Note(n) if n.ink != Ink::ByLayer || n.lineweight.is_some() || n.given.is_some() => {
@@ -479,7 +538,9 @@ impl Drawing {
                 }
                 _ => flat.out.entities.push(e.clone()),
             }
+            flat.note_origin(n, None);
+            ends.push(flat.out.entities.len());
         }
-        Cow::Owned(flat.out)
+        (flat.out, flat.origins, ends)
     }
 }

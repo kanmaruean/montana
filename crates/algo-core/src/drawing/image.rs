@@ -370,6 +370,13 @@ fn whole(size: [u32; 2], shown: [u32; 2], rgba: Vec<u8>) -> Result<Pixels> {
     Ok(Pixels { size, shown, rgba })
 }
 
+impl Entity {
+    /// Whether it is a picture that lies behind everything else.
+    pub(super) fn is_behind(&self) -> bool {
+        matches!(&self.shape, Shape::Image(p) if p.look.is_none())
+    }
+}
+
 impl Drawing {
     /// What is on the drawing in the order a DXF has it: pictures first, so that a watermark or a
     /// logo never covers lines and text, then the rest as it comes.
@@ -387,7 +394,16 @@ impl Drawing {
     /// The same where a picture can let show through what is behind it, as on screen and paper: all
     /// that came with a file stay where they are.
     pub(crate) fn pictures_behind(&self) -> (Vec<&Entity>, Vec<&Entity>) {
-        self.in_order().into_iter().partition(|e| matches!(&e.shape, Shape::Image(p) if p.look.is_none()))
+        self.in_order().into_iter().partition(|e| e.is_behind())
+    }
+
+    /// [`Drawing::pictures_behind`], keeping each foreground entity's index in `self.entities`.
+    pub(crate) fn pictures_behind_indexed(&self) -> (Vec<&Entity>, Vec<(usize, &Entity)>) {
+        let (mut behind, mut front) = (Vec::new(), Vec::new());
+        for (k, e) in self.in_order_indexed() {
+            if e.is_behind() { behind.push(e) } else { front.push((k, e)) }
+        }
+        (behind, front)
     }
 
     /// The pictures on the drawing, its blocks and its sheets, each file once: a DXF of it holds

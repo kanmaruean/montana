@@ -88,13 +88,20 @@ fn dxf_text(text: &str) -> String {
 
 /// Text with what [`dxf_text`] wrote as `\U+XXXX` in letters again. After `\\`, which is a backslash,
 /// nothing is a code.
-fn in_letters(text: &str) -> String {
+fn in_letters(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("\\U+") {
+        return std::borrow::Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('\\') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let letter = rest.strip_prefix("\\U+").and_then(|r| r.get(..4)).and_then(|h| u32::from_str_radix(h, 16).ok());
+        let letter = rest
+            .strip_prefix("\\U+")
+            .and_then(|r| r.get(..4))
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u32::from_str_radix(h, 16).ok());
         if let Some(c) = letter.and_then(char::from_u32).filter(|c| !c.is_ascii() && !c.is_control()) {
             out.push(c);
             rest = &rest[7..];
@@ -104,7 +111,7 @@ fn in_letters(text: &str) -> String {
         out.push_str(&rest[..n]);
         rest = &rest[n..];
     }
-    out + rest
+    std::borrow::Cow::Owned(out + rest)
 }
 
 /// Group code and value pairs.
@@ -145,7 +152,8 @@ impl<'a, W: Write> Dxf<'a, W> {
 
     fn put(&mut self, code: u16, value: impl Display) -> Result<()> {
         if self.tables.newer {
-            write!(self.w, "{code:>3}\r\n{}\r\n", in_letters(&value.to_string()))?;
+            let text = value.to_string();
+            write!(self.w, "{code:>3}\r\n{}\r\n", in_letters(&text))?;
             return Ok(());
         }
         write!(self.w, "{code:>3}\r\n{value}\r\n")?;

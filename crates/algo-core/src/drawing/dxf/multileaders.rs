@@ -82,9 +82,12 @@ const PAPER: i32 = 0xC800_0000_u32.cast_signed();
 
 /// Where the text of a multileader stands, and what it says.
 struct Text {
-    /// The upper end of the side its lines start from.
+    /// The upper end of the side its lines start from (or the exact attachment point when imported).
     at: DVec2,
+    /// Horizontal alignment (`1` left, `2` centre, `3` right).
     side: i64,
+    /// MTEXT attachment point (`1..=9`).
+    place: i64,
     way: DVec2,
     width: f64,
     spacing: (i64, f64),
@@ -98,10 +101,24 @@ struct Text {
 impl<W: Write> Dxf<'_, W> {
     pub(super) fn multileader(&mut self, layer: &str, note: &Note, scale: f64) -> Result<()> {
         let mut laid = note.laid_out(scale, self.letters);
-        let (Some(text), Some((end, landing, gap, level))) = (self.multileader_text(note, scale), joint(note, &laid, scale)) else {
+        let Some(text) = self.multileader_text(note, scale) else {
             return Ok(());
         };
-        // The first can run on under the text, which the attachment says here.
+        // Trim any underline tail on the first leader before computing the landing length.
+        let raw_end = note.given.as_ref().and_then(|g| g.joint).map_or(laid.end, |j| j.end);
+        if let Some(l) = laid.leaders.first_mut() {
+            if l.len() >= 3 && l[l.len() - 2].distance(raw_end) <= 1e-6 * text.height {
+                l.pop();
+            } else if let Some(p) = l.last_mut() {
+                *p = raw_end;
+            }
+            while l.len() > 2 && l[l.len() - 2].distance(raw_end) <= 1e-6 * text.height {
+                l.pop();
+            }
+        }
+        let Some((end, landing, gap, level)) = joint(note, &laid, scale) else {
+            return Ok(());
+        };
         if let Some(p) = laid.leaders.first_mut().and_then(|l| l.last_mut()) {
             *p = end;
         }
@@ -156,7 +173,7 @@ impl<W: Write> Dxf<'_, W> {
         self.num(43, text.width)?;
         self.num(44, 0.0)?;
         self.num(45, text.spacing.1)?;
-        for (code, v) in [(170, text.spacing.0), (90, raw(Ink::ByBlock).into()), (171, text.side), (172, 1)] {
+        for (code, v) in [(170, text.spacing.0), (90, raw(Ink::ByBlock).into()), (171, text.place), (172, 1)] {
             self.put(code, v)?;
         }
         let ground = self.ground;
@@ -174,8 +191,9 @@ impl<W: Write> Dxf<'_, W> {
             self.at3(code, p)?;
         }
         self.put(297, 0)?;
+        let mut line_index = 0usize;
         for (n, b) in branches.iter().enumerate() {
-            self.branch(n, b, landing)?;
+            self.branch(n, b, landing, note.leftward, &mut line_index)?;
         }
         self.put(272, 9)?;
         self.put(273, 9)?;
@@ -213,10 +231,16 @@ impl<W: Write> Dxf<'_, W> {
     }
 
     /// The leaders that end in one point, their level piece `landing` long.
-    fn branch(&mut self, number: usize, leaders: &[Vec<DVec2>], landing: f64) -> Result<()> {
+    fn branch(&mut self, number: usize, leaders: &[Vec<DVec2>], landing: f64, leftward: bool, line_index: &mut usize) -> Result<()> {
         let last = &leaders[0];
         let (before, end) = (last[last.len() - 2], last[last.len() - 1]);
-        let way = if landing > 0.0 { (end - before).normalize_or(DVec2::X) } else { DVec2::X * if end.x < before.x { -1.0 } else { 1.0 } };
+        let way = if landing > 0.0 {
+            (end - before).normalize_or(DVec2::X)
+        } else if (end.x - before.x).abs() <= 1e-9 {
+            DVec2::X * if leftward { -1.0 } else { 1.0 }
+        } else {
+            DVec2::X * if end.x < before.x { -1.0 } else { 1.0 }
+        };
         let bend = end - way * landing;
         self.put(302, "LEADER{")?;
         self.put(290, 1)?;
@@ -225,14 +249,15 @@ impl<W: Write> Dxf<'_, W> {
         self.at3(11, way.extend(0.0))?;
         self.put(90, number)?;
         self.num(40, landing)?;
-        for (n, l) in leaders.iter().enumerate() {
+        for l in leaders {
             self.put(304, "LEADER_LINE{")?;
             // The bend before the level piece is the branch's own.
             let own = l[..l.len() - 1].iter().enumerate().filter(|(k, p)| *k == 0 || p.distance(bend) > 1e-9 * landing.max(1.0));
             for (_, p) in own {
                 self.at3(10, p.extend(0.0))?;
             }
-            self.put(91, n)?;
+            self.put(91, *line_index)?;
+            *line_index += 1;
             self.put(92, raw(Ink::ByBlock))?;
             self.put(305, "}")?;
         }
@@ -245,10 +270,11 @@ impl<W: Write> Dxf<'_, W> {
         if let Some(t) = note.given.as_ref().and_then(|g| g.text.as_ref()) {
             let Form::Paragraph { width, place, spacing, .. } = t.form else { return None };
             let way = DVec2::from_angle(t.angle);
+            let place = if (1..=9).contains(&place) { place } else { 1 };
             let side = (place - 1).rem_euclid(3) + 1;
             let left = t.bounds().map_or(0.0, |(lo, _)| if side == 1 || t.angle != 0.0 { 0.0 } else { lo.x - t.at.x });
             let style = tables.text_style_handle(&t.style)?;
-            return Some(Text { at: t.at, side, way, width, spacing, left, raw: dxf_text(&t.raw), height: t.height, style });
+            return Some(Text { at: t.at, side, place, way, width, spacing, left, raw: dxf_text(&t.raw), height: t.height, style });
         }
         let laid = note.laid_out(scale, self.letters);
         let height = note.height * scale;
@@ -268,6 +294,7 @@ impl<W: Write> Dxf<'_, W> {
         Some(Text {
             at: laid.text_at + DVec2::Y * (down * size.y),
             side,
+            place: side,
             way: DVec2::X,
             width: 0.0,
             spacing: (1, 1.0),

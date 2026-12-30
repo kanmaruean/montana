@@ -12,6 +12,7 @@ use super::leaders::paragraph_ground;
 use super::letters::Letters;
 use super::notes::Notes;
 use super::pairs::{Item, Pair, Sections, handle, items};
+use super::set::Run;
 use super::tables::Tables;
 use super::texts::Written;
 use super::DxfOptions;
@@ -206,6 +207,8 @@ pub(super) struct Build<'a, 'f> {
     /// Blocks being made: one of them inside itself would never end.
     open: Vec<String>,
     work: usize,
+    /// What came in as several shapes and belongs together, of the model or of the sheet that is read.
+    pub runs: Vec<Run>,
 }
 
 /// The axes of the plane an entity is drawn in, from the direction square to it: DXF's "arbitrary
@@ -284,6 +287,7 @@ impl<'a, 'f> Build<'a, 'f> {
             done: HashMap::new(),
             open: Vec::new(),
             work: MAX_WORK,
+            runs: Vec::new(),
         }
     }
 
@@ -329,7 +333,9 @@ impl<'a, 'f> Build<'a, 'f> {
             }
         }
         for i in model_items {
+            let before = model.drawing.entities.len();
             self.entity(i, &place, &mut model);
+            self.runs.extend(Run::of(i.kind, &model.drawing, before));
         }
         let mut blocks = Vec::new();
         for key in file.order.iter().filter(|k| !k.starts_with('*')) {

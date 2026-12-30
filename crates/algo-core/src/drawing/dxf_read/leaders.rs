@@ -96,7 +96,7 @@ impl<'a, 'f> Build<'a, 'f> {
 
     /// Put leaders and their text on the drawing as one note; the leaders start at their arrows. False
     /// for leaders no note has: those that end in a block, and those of which only some have arrows.
-    fn note(&mut self, leaders: Vec<Vec<DVec2>>, own: Leaders, text: Option<(StyledText, Joint)>, look: Look, target: &mut Target) -> bool {
+    fn note(&mut self, leaders: Vec<Vec<DVec2>>, own: Leaders, text: Option<StyledText>, joint: Option<Joint>, look: Look, target: &mut Target) -> bool {
         let Leaders { head, arrow, ink, lineweight } = own;
         let long_enough = |l: &Vec<DVec2>| l[0].distance(l[1]) >= 2.0 * arrow * head.length() - 1e-9;
         let with = if arrow > 0.0 { leaders.iter().filter(|l| long_enough(l)).count() } else { 0 };
@@ -109,7 +109,6 @@ impl<'a, 'f> Build<'a, 'f> {
             Head::Block(_) => return false,
             Head::None => (LeaderEnd::Plain, arrow),
         };
-        let (text, joint) = text.unzip();
         let mut note = Note { ink: ink.unwrap_or(Ink::ByLayer), lineweight, multileader: joint.is_some(), ..Note::as_given(leaders, text, end, arrow) };
         note.given.iter_mut().for_each(|g| g.joint = joint);
         self.put(target, look, Shape::Note(Box::new(note)), Some(1.0));
@@ -140,7 +139,7 @@ impl<'a, 'f> Build<'a, 'f> {
         let arrow = sizes.arrow.unwrap_or(0.0) * scale;
         let (points, curved) = (i.points(10), i.whole(72) == Some(1));
         let (line, size) = on_drawing(&points, arrow, place);
-        if curved || line.len() < 2 || !self.note(vec![line], Leaders { head: &head, arrow: size, ink: None, lineweight: None }, None, look, target) {
+        if curved || line.len() < 2 || !self.note(vec![line], Leaders { head: &head, arrow: size, ink: None, lineweight: None }, None, None, look, target) {
             self.arrow_line(&points, curved, &head, arrow, place, look, target);
         }
     }
@@ -208,7 +207,7 @@ impl<'a, 'f> Build<'a, 'f> {
         let text = self.content_text(&content, &own, seen.as_ref(), &leaders, place);
         let on = |points: &Vec<DVec3>| on_drawing(points, arrow, place);
         let grown = |length: f64| on_drawing(&[], length, place).1;
-        let joint = leaders.first().and_then(|l| {
+        let joint = leaders.iter().find(|l| l.len() > 1).and_then(|l| {
             let [.., before, end] = l[..] else { return None };
             // How the text's left side meets a leader from there, or its right side.
             let level_with = content.whole(if end.x >= before.x { 174 } else { 175 }).filter(|n| (0..=8).contains(n)).unwrap_or(1);
@@ -216,7 +215,7 @@ impl<'a, 'f> Build<'a, 'f> {
             Some(Joint { end: *on(&vec![end]).0.first()?, landing: grown(level), gap: grown(gap), level: level_with })
         });
         let look = look.on(content_ground(&content).filter(|_| text.is_some()));
-        if let (Some(t), Some(first)) = (&text, leaders.first_mut())
+        if let (Some(t), Some(first)) = (&text, leaders.iter_mut().find(|l| l.len() > 1))
             && !curved
             && let Some(end) = under_text(t, first, &content, seen.as_ref(), place)
         {
@@ -230,7 +229,7 @@ impl<'a, 'f> Build<'a, 'f> {
         let is_whole = !curved && !lines.is_empty() && content.flags(296) == 0;
         let size = on(&Vec::new()).1;
         let with = Leaders { head: &head, arrow: size, ink: leader_ink.or(Some(look.ink)), lineweight: weight };
-        if is_whole && self.note(lines, with, text.clone().zip(joint), look.colored(ink), target) {
+        if is_whole && self.note(lines, with, text.clone(), joint, look.colored(ink), target) {
             return;
         }
         for points in &leaders {
