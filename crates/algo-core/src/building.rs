@@ -11,6 +11,7 @@ mod equipment;
 mod filling;
 mod parts;
 mod room;
+mod schedules;
 mod slab;
 mod stair;
 mod wall;
@@ -32,6 +33,7 @@ pub use equipment::{Equipment, EquipmentKind, EquipmentShape};
 pub use filling::{DoorLeaves, Filling, FillingBody, FillingKind, FillingPart, OpeningKind, OpensTo, WindowPanes};
 pub use parts::BuildingPart;
 pub use room::{Room, RoomBody};
+pub use schedules::{Schedule, Schedules};
 pub use slab::{ROOF_MIN_SLOPE_DEG, Slab, SlabBody, SlabFace, SlabKind, SlabOpening};
 #[cfg(test)]
 pub(crate) use stair::tests::stair as stair_for_tests;

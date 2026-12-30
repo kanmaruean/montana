@@ -41,6 +41,16 @@ impl SlabKind {
         }
     }
 
+    /// What to call one that has no name, in front of its number.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Floor => "Floor",
+            Self::Roof => "Roof",
+            Self::Base => "Base slab",
+            Self::Landing => "Landing",
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str().eq_ignore_ascii_case(name.trim()))
     }

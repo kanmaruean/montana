@@ -32,6 +32,7 @@ pub mod panel;
 pub mod planes;
 pub mod random;
 pub mod registry;
+pub mod schedules;
 pub mod schema;
 pub mod script;
 #[cfg(test)]
