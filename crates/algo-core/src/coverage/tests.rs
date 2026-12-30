@@ -324,6 +324,76 @@ fn reaches(d: &Device, walls: &[(DVec2, DVec2)], p: DVec2) -> bool {
     !walls.iter().any(|&(a, b)| side(o, p, a) != side(o, p, b) && side(a, b, o) != side(a, b, p))
 }
 
+/// Every corner of an aimed beam's outline lies in the beam and between its two distances, also
+/// where the beam's edge meets the circle of either, or only touches it.
+#[test]
+fn aimed_beams_keep_to_their_range() {
+    let open = Room::new(None, &[]).unwrap();
+    let aimed = |z: f64, turn_deg: f64, tilt_deg: f64, angle_deg: f64, range: (f64, f64)| {
+        let ((s, c), (y, x)) = (tilt_deg.to_radians().sin_cos(), turn_deg.to_radians().sin_cos());
+        let aim = DVec3::new(x * s, y * s, -c);
+        Device { aim, min_distance: range.0, max_distance: Some(range.1), ..down(0.0, 0.0, z, angle_deg) }
+    };
+    let check = |d: &Device| {
+        // A hair more all round, for rounding.
+        let wider = Device {
+            angle_deg: d.angle_deg + 1e-6,
+            vertical_angle_deg: d.vertical_angle_deg.map(|a| a + 1e-6),
+            min_distance: d.min_distance - 1e-6,
+            max_distance: d.max_distance.map(|m| m + 1e-6),
+            ..d.clone()
+        };
+        let c = coverage(&open, std::slice::from_ref(d), 0.0).unwrap();
+        for p in c.outlines[0].iter().flat_map(|o| o.points()) {
+            assert!(reaches(&wider, &[], p.truncate()), "{p} is {} away, out of the beam of {d:?}", p.distance(d.at));
+        }
+        c.areas[0]
+    };
+    let counted = |d: &Device| {
+        let (rays, steps, far) = (720, 250, d.max_distance.unwrap());
+        let within = (0..rays * steps).map(|i| {
+            let (turn, r) = (((i % rays) as f64 + 0.5) / rays as f64 * 2.0 * PI, ((i / rays) as f64 + 0.5) / steps as f64 * far);
+            if reaches(d, &[], DVec2::from_angle(turn) * r) { r } else { 0.0 }
+        });
+        within.sum::<f64>() * 2.0 * PI / rays as f64 * far / steps as f64
+    };
+    for turn in [0.0, 10.0, 30.0] {
+        // Level, where the edge runs off without end; then with an edge that comes straight down.
+        for (z, tilt, angle, range) in [(1.0, 90.0, 100.0, (0.0, 8.0)), (0.5, 90.0, 80.0, (0.0, 5.0)), (2.0, 80.0, 160.0, (0.0, 6.0))] {
+            let d = aimed(z, turn, tilt, angle, range);
+            let (area, count) = (check(&d), counted(&d));
+            close(area, count, 0.01 * count);
+        }
+        // Half a turn, a hair off level: half a disc.
+        for off in [0.0, 1e-13, 1e-9] {
+            let mut d = aimed(1.0, turn, 90.0, 180.0, (0.0, 4.0));
+            d.aim.z = off;
+            let c = coverage(&open, std::slice::from_ref(&d), 0.0).unwrap();
+            assert!(c.outlines[0].iter().flat_map(|o| o.points()).all(|p| p.distance(d.at) < 4.0 + 1e-9), "{d:?}");
+            close(c.areas[0], 7.5 * PI, 0.01);
+        }
+    }
+    let mut rng = Rng::seeded(13, "beams");
+    for case in 0..600 {
+        let mut between = |a: f64, b: f64| a + (b - a) * rng.next_f64();
+        let (z, turn) = (between(0.1, 4.0), between(-180.0, 180.0));
+        if case % 2 == 0 {
+            let mut d = aimed(z, turn, between(20.0, 110.0), between(5.0, 175.0), (between(0.0, 3.4), between(4.1, 12.0)));
+            (d.vertical_angle_deg, d.roll_deg) = (Some(between(5.0, 175.0)), between(-90.0, 90.0));
+            check(&d);
+        } else {
+            // The near or the far end of the beam just touches a circle, give or take a little.
+            let half = between(3.0, 40.0);
+            let tilt = between(half, 85.0 - half);
+            let end = |deg: f64| z / deg.to_radians().cos();
+            let (near, far) = (end(tilt - half), end(tilt + half));
+            let little = 1.0 + [0.0, 1e-13, -1e-13, 1e-8, -1e-8, 1e-3, -1e-3][case / 2 % 7];
+            let range = [(0.0, far * little), (near * little, 2.0 * far), (0.0, near * little.max(1.0 + 1e-13)), (far * little, 2.0 * far)][case / 14 % 4];
+            check(&aimed(z, turn, tilt, 2.0 * half, range));
+        }
+    }
+}
+
 /// Random rooms, obstacles and devices: outlines and gaps against the definition, point by point.
 #[test]
 fn outlines_match_the_definition_point_by_point() {

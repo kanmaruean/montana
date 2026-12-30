@@ -126,7 +126,13 @@ impl Beam {
             End::Side(k) => self.planes[k].z * self.drop / self.planes[k].truncate().dot(e),
             End::Rim(first, sign) => {
                 let (a, h, c) = self.rim(self.cone.expect("only cones have a rim"), e);
-                let q = -(h + sign * (h * h - a * c).max(0.0).sqrt());
+                let root = h * h - a * c;
+                if root < 0.0 {
+                    // The beam's edge is only touched, at the middle of both solutions, which are
+                    // nothing but rounding when it comes straight down under the device.
+                    return -h / a;
+                }
+                let q = -(h + sign * root.sqrt());
                 if first { q / a } else { c / q }
             }
             End::Wall(i) => {
@@ -242,6 +248,12 @@ impl Beam {
             }
             add(middle.perp());
             add(-middle.perp());
+            // Where the beam's edge meets the nearest and the farthest distance.
+            for r in circles.clone() {
+                for e in on_circle(square.map(|x| x * r * r), middle * r, c) {
+                    add(e);
+                }
+            }
         }
         for &(a, b) in walls {
             add(a);
@@ -370,7 +382,9 @@ impl Beam {
     fn bounded(&self, end: End, walls: &[(DVec2, DVec2)], angle: f64, strip: &Strip) -> f64 {
         let r = self.at(end, walls, angle);
         let middle = 0.5 * (strip.from + strip.to);
-        if r.is_finite() && r >= 0.0 { r } else { self.at(end, walls, angle + (middle - angle) * 1e-9).max(0.0) }
+        let r = if r.is_finite() && r >= 0.0 { r } else { self.at(end, walls, angle + (middle - angle) * 1e-9).max(0.0) };
+        // A line that nearly runs along the strip's side can meet it anywhere.
+        r.clamp(self.near, self.far)
     }
 
     /// The line on which the stretches of `strip` begin or end.
@@ -446,6 +460,42 @@ fn zeros([m0, m1, m2]: [f64; 3]) -> Vec<f64> {
     }
     let (middle, off) = (m1.atan2(half), (-mean / size).acos());
     [middle + off, middle - off].iter().flat_map(|a| [0.5 * a, 0.5 * a + PI]).collect()
+}
+
+/// Directions `e = (x, y)` in which `m0 x² + 2 m1 x y + m2 y² + 2 b·e + c` changes sign: four at most.
+fn on_circle([m0, m1, m2]: [f64; 3], b: DVec2, c: f64) -> Vec<DVec2> {
+    let mut out = Vec::new();
+    // Half a turn each: s (1 - t², 2 t) / (1 + t²) for t from -1 to 1 makes it a polynomial.
+    for s in [1.0, -1.0] {
+        let (x, y) = (2.0 * s * b.x, 4.0 * s * b.y);
+        let p = [m0 + c + x, 4.0 * m1 + y, 2.0 * (2.0 * m2 - m0 + c), y - 4.0 * m1, m0 + c - x];
+        out.extend(sign_changes(&p).into_iter().map(|t| DVec2::new(1.0 - t * t, 2.0 * t) * s));
+    }
+    out
+}
+
+/// Where the polynomial with these coefficients, lowest first, changes sign between -1 and 1:
+/// once at most between two places where its slope does.
+fn sign_changes(p: &[f64]) -> Vec<f64> {
+    if p.len() < 2 {
+        return Vec::new();
+    }
+    let slope: Vec<f64> = p.iter().enumerate().skip(1).map(|(i, k)| i as f64 * k).collect();
+    let above = |t: f64| p.iter().rev().fold(0.0, |sum, k| sum * t + k) > 0.0;
+    let mut stops = vec![-1.0];
+    stops.extend(sign_changes(&slope));
+    stops.push(1.0);
+    let crossed = stops.windows(2).filter(|w| above(w[0]) != above(w[1]));
+    crossed
+        .map(|w| {
+            let (mut a, mut b) = (w[0], w[1]);
+            for _ in 0..60 {
+                let mid = 0.5 * (a + b);
+                if above(mid) == above(w[0]) { a = mid } else { b = mid }
+            }
+            0.5 * (a + b)
+        })
+        .collect()
 }
 
 /// Solutions of `a t² + 2 h t + c = 0`.
