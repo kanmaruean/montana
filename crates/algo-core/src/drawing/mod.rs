@@ -14,6 +14,7 @@ mod annotate;
 mod blocks;
 mod cad_dims;
 mod cad_style;
+mod check;
 mod clip;
 mod color;
 mod dxf;
@@ -65,6 +66,7 @@ pub use annotate::{
 pub use blocks::{AttributeDef, Block, Insert, Link, SeenFrom, clip_outline};
 pub(crate) use blocks::host_layer;
 pub use cad_style::{CadStyle, InUse};
+pub use check::{CheckSpec, DrawingCheck, Finding, FoundAt, NotesFor, Problem, check_drawing};
 pub use color::{Ink, Pen, index_rgb, nearest_index};
 pub use dxf::write_dxf;
 pub use dxf_read::{DxfImport, DxfOptions, DxfSheet, SheetOptions, UNITS, read_dxf, read_dxf_sheet, read_dxf_with};
