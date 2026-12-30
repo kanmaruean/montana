@@ -27,6 +27,7 @@ An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP ser
 - **Drawing Sets**: one model on many sheets, as real layouts with viewports, each with its own scale and frozen layers (`drawing_model`, `drawing_layout`). Equipment becomes named CAD blocks with attributes, one for each side of its 3D model or picked from a DXF library (`equipment_blocks`, `dxf_block`, `insert_blocks`), with title, elevation and section marks (`title_symbol`, `elevation_symbol`, `section_symbol`) and lists of notes on bent leaders. Sheet templates have a title block down the side, legends, revision tables, logos and watermarks (`title_block_side`, `drawing_legend`, `drawing_table`, `drawing_image`).
 - **Device Coverage**: loudspeakers, lights or sensors spaced over a room of any shape from their mounting height and coverage angle (`device_layout`), and what they, aimed cameras and screens cover on the plan (`device_coverage`): circles, camera views, viewing distances, the shadows of walls and columns, the gaps and the share that is covered.
 - **Equipment Lists**: the devices on a drawing set count themselves. `equipment_list` counts the blocks each sheet shows, a device once however many plans, elevations and viewports it is on, writes the list as **CSV** with a column per sheet, and fills in the legend of every sheet (`drawing_on_sheets`). Move or add a device and list and legends follow.
+- **Drawing Check**: `drawing_check` looks a set over before it is issued: text that runs over equipment, over marks or over other text, elevation and section marks that point to a sheet or view that isn't there, and equipment that no note, ID or legend names. It looks at every sheet as it plots, through its viewports with their scales and hidden layers, and says on which sheet each finding is and where, as text, as **CSV** and as numbered red boxes on a copy of the sheets.
 - **Comparing Issues**: hold a drawing set against the issue before it, a DXF file or another drawing (`compare_issues`). It lists what changed on each sheet, draws revision clouds round it, and fills in the rows of the revision tables. Drawings that look the same have no clouds, however their files are ordered, and a sheet with another number is found again by what is on it.
 - **Your Office's Template**: read a sheet out of a DXF file of your own and put new drawings on it, with border, title block, logos, fonts, line weights and dimension styles as they are there (`dxf_sheet`, `drawing_layers`, `style_from`). An architect's plan can stay in its own DWG and be referenced, whole or clipped (`import_dxf`, `drawing_xref`).
 - **File Import**: bring in parts you already have. `import_step` reads STEP files (AP203/AP214/AP242) as exact B-Rep solids: planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact, units are converted to millimetres and assembly parts are placed where the file puts them, so an imported part can be cut, joined, latticed and exported to STEP again. `import_mesh` reads OBJ (objects and groups, polygons triangulated) and binary or ASCII STL. `import_ifc` reads the IFC files product makers and building programs export (IFC2x3, IFC4, IFC4x3): every object as a coloured mesh in mm with its name, type, materials, size and properties, ready for `orient` and `drawing_view`. `import_revit` reads Revit families (`.rfa`, Revit 2015 to 2027) without Revit, as coloured meshes with the type and its parameters. Pass a file with `--file NODE.file=part.step`, the MCP tools' `files` argument, or the Open file button in `montana preview`.
@@ -120,7 +121,7 @@ The app is a program of its own, `montana-app`. AI tools reach its windows throu
 ## Quick Start
 
 ```bash
-# Discover all 202 operators as JSON
+# Discover all 203 operators as JSON
 montana catalog --json
 
 # Validate a parametric graph (supports '-' for stdin)
@@ -161,6 +162,10 @@ montana render examples/drawing_layouts.json --sheet AV-01 --out out/av-01.png -
 # Two sheets with legends counted from them, and the equipment list for a spreadsheet
 montana eval examples/drawing_equipment_list.json --out out/equipment.pdf
 montana eval examples/drawing_equipment_list.json --out out/equipment.csv
+
+# Look a set of sheets over before it is issued: a list of what is wrong, and where
+montana eval examples/drawing_check.json --out out/check.csv
+montana render examples/drawing_check.json --width 2400 --height 900 --out out/check.png
 
 # The second issue of a set held against the first: clouds and revision tables, and the list of changes
 montana eval examples/drawing_revision_clouds.json --file compare.before_file=examples/files/reading_room_a.dxf --out out/revision_b.pdf
@@ -266,6 +271,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
   - `drawing_equipment_list.json` — Two A3 sheets whose legends and equipment list are counted from the drawing (→ `.dxf` / `.pdf`, and `.csv` for the list)
   - `drawing_revision_clouds.json` — The second issue of three A3 sheets, with clouds round what changed and filled revision tables (→ `.dxf` / `.pdf`, and `.csv` for the list; needs `--file`, see its description)
   - `drawing_sheet_template.json` — An A3 shop drawing with a side title block, logo, watermark, legends and revisions (→ `.dxf` / `.svg` / `.pdf`; needs `--file`, see its description)
+  - `drawing_check.json` — Two A3 sheets of a made-up gallery with six planted mistakes, and the check that finds them (→ `.pdf` / `.png` with the findings boxed, `.csv` for the list)
   - `drawing_referenced_plan.json` — Loudspeakers over an architect's plan that stays in its own DWG (→ `.dxf`)
   - `drawing_shop_drawing.json` — From a 3D model to a shop drawing on an office's own DXF template (→ `.dxf` / `.svg`; needs `--file`, see its description)
   - `drawing_office_style.json` — A front wall in an office's own dimension style, text heights and fonts (→ `.dxf` / `.svg`)

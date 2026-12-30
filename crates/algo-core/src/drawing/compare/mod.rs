@@ -201,6 +201,7 @@ struct View {
     place: Rect,
     to_paper: DAffine2,
     scale: f64,
+    turn: f64,
     /// How many of its lines and texts show.
     things: Vec<Thing>,
 }
@@ -208,8 +209,8 @@ struct View {
 struct Reader<'a> {
     spec: &'a IssueSpec,
     names: Names,
-    /// The look of each layer, as either issue has it.
-    looks: [HashMap<usize, Look>; 2],
+    /// The look of each layer, as either issue has it (`None` when scopes disagree).
+    looks: [HashMap<usize, Option<Look>>; 2],
 }
 
 impl Reader<'_> {
@@ -221,7 +222,12 @@ impl Reader<'_> {
             layer.eq_ignore_ascii_case(&self.spec.layer) || self.spec.skip_layers.iter().any(|p| super::matches_name(p, layer))
         };
         let rules = Rules { id_tags: &self.spec.id_tags, skip: &skip };
-        let mut looks = HashMap::new();
+        let mut looks: HashMap<usize, Option<Look>> = HashMap::new();
+        let mut add_looks = |iter: Vec<(usize, Look)>| {
+            for (n, l) in iter {
+                looks.entry(n).and_modify(|v| if *v != Some(l) { *v = None; }).or_insert(Some(l));
+            }
+        };
         let given = self.spec.title_area.map(|[a, b]| Rect::new(a.min(b), a.max(b)));
         let title = |a: &Apart, m: &DAffine2, paper: &Rect| {
             let found = || a.on_layer("TITLE-BLOCK", m).filter(|r| r.area() < 0.5 * paper.area()).map(|r| r.grown(0.1));
@@ -231,14 +237,14 @@ impl Reader<'_> {
         if d.layouts.is_empty() {
             let scale = new.resolved_scale();
             let a = Apart::new(d, &issue.model, &|_| false, scale, &mut self.names);
-            looks.extend(a.looks());
+            add_looks(a.looks().collect());
             let corner = new.page.map_or(DVec2::ZERO, |p| p.0);
             let m = DAffine2::from_scale(DVec2::splat(1.0 / scale)) * DAffine2::from_translation(-corner);
             let own = a.things(&m, None, &rules);
             let all = own.iter().map(|t| t.place).reduce(|a, b| a.with(&b)).unwrap_or(Rect::new(DVec2::ZERO, DVec2::ONE));
             // Without a sheet round it there is room for clouds on every side.
             let paper = new.page.map_or(all.grown(20.0), |p| Rect::new(DVec2::ZERO, p.1).with(&all));
-            out.push(Page { name: String::new(), paper, title: title(&a, &m, &paper), own: Vec::new(), views: vec![View { place: paper, to_paper: m, scale, things: own }] });
+            out.push(Page { name: String::new(), paper, title: title(&a, &m, &paper), own: Vec::new(), views: vec![View { place: paper, to_paper: m, scale, turn: 0.0, things: own }] });
         }
         let finest = d.layouts.iter().flat_map(|l| &l.viewports).map(|v| v.scale).fold(f64::INFINITY, f64::min);
         // The model as all views that hide the same layers see it.
@@ -246,20 +252,20 @@ impl Reader<'_> {
         for (n, l) in d.layouts.iter().enumerate() {
             let runs = issue.sheets.get(n).map_or(&[][..], Vec::as_slice);
             let sheet = Apart::new(&l.sheet, runs, &|_| false, 1.0, &mut self.names);
-            looks.extend(sheet.looks());
+            add_looks(sheet.looks().collect());
             let paper = Rect::new(DVec2::ZERO, l.paper.size);
             let mut views = Vec::new();
             for v in &l.viewports {
                 let k = seen.iter().position(|s| *s.0 == v.frozen).unwrap_or_else(|| {
                     let a = Apart::new(d, &issue.model, &|l| v.hides(l), finest, &mut self.names);
-                    looks.extend(a.looks());
+                    add_looks(a.looks().collect());
                     seen.push((&v.frozen, a));
                     seen.len() - 1
                 });
                 let (lo, hi) = v.corners();
                 let place = Rect::new(lo, hi);
                 let to_paper = v.transform();
-                views.push(View { place, to_paper, scale: v.scale, things: seen[k].1.things(&to_paper, Some(&place), &rules) });
+                views.push(View { place, to_paper, scale: v.scale, turn: v.turn, things: seen[k].1.things(&to_paper, Some(&place), &rules) });
             }
             let own = sheet.things(&DAffine2::IDENTITY, Some(&paper), &rules);
             out.push(Page { name: l.name.clone(), paper, title: title(&sheet, &DAffine2::IDENTITY, &paper), own, views });
@@ -287,7 +293,10 @@ pub fn compare_issues(new: &Issue, old: &Issue, spec: &IssueSpec) -> Result<Issu
     if !(new.has_pictures && old.has_pictures) {
         a.iter_mut().chain(&mut b).flat_map(|p| &mut p.views).for_each(|v| v.things.retain(|t| t.kind != Kind::Picture));
     }
-    let restyled: HashSet<usize> = reader.looks[0].iter().filter(|(n, look)| reader.looks[1].get(n).is_some_and(|l| l != *look)).map(|l| *l.0).collect();
+    let restyled: HashSet<usize> = reader.looks[0]
+        .iter()
+        .filter_map(|(n, look)| (*look).zip(reader.looks[1].get(n).copied().flatten()).filter(|(a, b)| a != b).map(|_| *n))
+        .collect();
     let pairs = matched(&a, &b, spec)?;
     let renamed: Vec<(String, String)> = pairs
         .iter()
@@ -323,7 +332,11 @@ pub fn compare_issues(new: &Issue, old: &Issue, spec: &IssueSpec) -> Result<Issu
             0 | 1 => c.what.clone(),
             n => format!("{} ({n} places)", c.what),
         };
-        let changes = found.changes.iter().map(|c| SheetChange { what: told(c), clouded: !c.places.is_empty() }).collect();
+        let changes = found
+            .changes
+            .iter()
+            .map(|c| SheetChange { what: told(c), clouded: c.places.iter().any(|r| r.lo.cmple(r.hi).all()) })
+            .collect();
         out.draw(n, page, &clouds, spec)?;
         out.sheets.push(SheetChanges { name, state, changes, clouds: clouds.iter().map(|r| [r.lo, r.hi]).collect() });
     }
@@ -331,10 +344,8 @@ pub fn compare_issues(new: &Issue, old: &Issue, spec: &IssueSpec) -> Result<Issu
         out.sheets.push(SheetChanges { name: page.name.clone(), state: SheetState::Removed, changes: Vec::new(), clouds: Vec::new() });
     }
     let layers: Vec<&str> = {
-        let known = new.drawing.layouts.iter().flat_map(|l| &l.sheet.layers).chain(&new.drawing.layers);
-        let mut all: Vec<&str> = known.filter(|l| restyled.contains(&reader.names.number(&l.name))).map(|l| l.name.as_str()).collect();
-        all.sort_unstable();
-        all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let mut all: Vec<&str> = restyled.iter().map(|n| reader.names.name(*n)).collect();
+        all.sort_unstable_by_key(|a| a.to_uppercase());
         all
     };
     if !layers.is_empty() {
@@ -377,11 +388,12 @@ impl IssueChanges {
         }
         let view = &page.views[0];
         let corner = self.drawing.page.map_or(DVec2::ZERO, |p| p.0);
+        let scale = self.drawing.resolved_scale();
         let layer = self.drawing.layer(clouds::layer(&spec.layer));
         for e in d.entities {
             let mut shape = e.shape.scaled(view.scale).moved(corner);
             if let Shape::Text { height, .. } = &mut shape {
-                *height *= view.scale / self.drawing.resolved_scale();
+                *height *= view.scale / scale;
             }
             self.drawing.push(layer, shape);
         }
@@ -527,6 +539,8 @@ impl Comparer<'_> {
                 let sheet = !new.name.is_empty();
                 let what = if (was.scale / view.scale - 1.0).abs() > 1e-6 {
                     Some(format!("{name} was at {}", scale_label(was.scale)))
+                } else if (was.turn - view.turn).abs() > 1e-4 {
+                    Some(format!("{name} is turned differently"))
                 } else if was.place.middle().distance(view.place.middle()) > 1.0 {
                     Some(format!("{name} stands elsewhere on the sheet"))
                 } else if (view.place.middle() - place.middle()).length() > 1.0 {
@@ -585,8 +599,9 @@ impl Comparer<'_> {
             near: self.spec.tolerance.max(0.3),
         };
         if !new.name.is_empty() {
-            let found = scene.compare();
+            let mut found = scene.compare();
             out.clouds += found.clouds;
+            out.unread.append(&mut found.unread);
             merge(&mut out, found.changes);
         }
         out

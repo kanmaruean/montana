@@ -133,7 +133,7 @@ impl NodeOp for CompareIssuesNode {
             layer: text("layer")?,
             skip_layers: words(inputs, "skip_layers")?,
             title_area,
-            table_follows: row != CHANGES,
+            table_follows: !row.trim().is_empty() && row != CHANGES,
             renumbered: renumbered.collect::<Result<_, _>>()?,
             id_tags: words(inputs, "id_tags")?,
             tolerance: number(&all(inputs, "tolerance_mm"), "tolerance_mm")?,

@@ -428,23 +428,46 @@ impl Scene<'_> {
         let (new, old) = (&self.new[n], &self.old[o]);
         let (x, y) = (&new_bare[n], &old_bare[o]);
         let words = |t: &Thing| {
-            let mut all: Vec<char> = t.texts.iter().filter(|w| !self.in_title(w)).flat_map(|w| w.key.chars()).collect();
+            let mut all: Vec<String> = t.texts.iter().filter(|w| !self.in_title(w)).map(|w| w.key.clone()).collect();
             all.sort_unstable();
             all
         };
         let frame = self.is_frame(&new.place);
         let name = if self.scale.is_none() && !new.texts.is_empty() && !frame { self.words_or_name(old) } else { label(new) };
-        if words(new) != words(old) {
-            let to_new = |t: &Thing| renamed(&t.words(), self.renamed);
-            if to_new(old).is_some_and(|w| w == new.words()) {
+        let new_words = words(new);
+        if new_words != words(old) {
+            let renamed_old = || {
+                let mut changed = false;
+                let mut all: Vec<String> = old
+                    .texts
+                    .iter()
+                    .filter(|w| !self.in_title(w))
+                    .map(|w| match renamed(&w.words, self.renamed) {
+                        Some(after) => {
+                            changed = true;
+                            super::things::key(&after)
+                        }
+                        None => w.key.clone(),
+                    })
+                    .collect();
+                all.sort_unstable();
+                changed.then_some(all)
+            };
+            if renamed_old().is_some_and(|w| w == new_words) {
                 return;
             }
-            let changed: Vec<Rect> = new
+            let mut changed: Vec<Rect> = new
                 .texts
                 .iter()
                 .filter(|w| !self.in_title(w) && !old.texts.iter().any(|v| v.key == w.key))
                 .map(|w| w.place)
                 .collect();
+            changed.extend(
+                old.texts
+                    .iter()
+                    .filter(|w| !self.in_title(w) && !new.texts.iter().any(|v| v.key == w.key))
+                    .map(|w| w.place),
+            );
             let what = self.words_changed(new, old);
             let what = self.told_of(old, what);
             let place = if frame { changed } else { vec![self.seen(&new.place)] };

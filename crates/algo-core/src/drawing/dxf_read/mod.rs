@@ -151,14 +151,17 @@ pub fn read_dxf_with(bytes: &[u8], options: &DxfOptions) -> Result<DxfImport> {
 /// Read the model of a file.
 fn model_of(sections: &pairs::Sections, options: &DxfOptions) -> Result<DxfImport> {
     let (letters, tables, version) = opened(sections);
+    let file = File::of(sections, &letters, &tables);
+    model_from(&file, letters, tables, version, options)
+}
 
+fn model_from(file: &File, letters: Letters, tables: Tables, version: String, options: &DxfOptions) -> Result<DxfImport> {
     let given = tables.number("$INSUNITS").and_then(|n| UNITS.iter().find(|u| u.0 == n as i64));
     let asked = options.unit.and_then(|name| UNITS.iter().find(|u| u.1 == name));
     let &(_, unit, mm_per_unit) = asked.or(given).unwrap_or(&UNITS[0]);
     let base = tables.point("$INSBASE").map_or(DVec2::ZERO, DVec2::from_array) * mm_per_unit * options.scale;
 
-    let file = File::of(sections, &letters, &tables);
-    let mut build = Build::new(&file, letters, tables, mm_per_unit * options.scale, options);
+    let mut build = Build::new(file, letters, tables, mm_per_unit * options.scale, options);
     let (mut drawing, blocks) = build.all();
     drawing.dim_styles = build.dim_styles();
     let base = if base.is_finite() { base } else { DVec2::ZERO };

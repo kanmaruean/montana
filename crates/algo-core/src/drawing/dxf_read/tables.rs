@@ -31,12 +31,13 @@ pub(super) struct DimSizes {
 }
 
 /// A layer that belongs to another file (`PLAN|WALLS`).
+#[derive(Clone)]
 pub(super) struct Foreign {
     pub reference: String,
     pub layer: Layer,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Tables<'a> {
     header: HashMap<&'a [u8], Vec<Pair<'a>>>,
     pub layers: Vec<Layer>,

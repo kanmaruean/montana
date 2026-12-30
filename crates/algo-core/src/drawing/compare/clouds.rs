@@ -44,7 +44,7 @@ pub(super) fn joined(places: impl IntoIterator<Item = Rect>, paper: &Rect) -> Ve
                 r = r.with(&out.swap_remove(k));
             }
         }
-        while let Some(k) = out.iter().position(|o| one(&r, o)) {
+        if let Some(k) = out.iter().position(|o| one(&r, o)) {
             open.push(r.with(&out.swap_remove(k)));
             r = Rect::new(DVec2::INFINITY, DVec2::NEG_INFINITY);
         }

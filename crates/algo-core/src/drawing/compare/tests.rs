@@ -414,3 +414,43 @@ fn settings_that_make_no_sense_are_refused() {
     let e = compare_issues(&d, &d, &IssueSpec { tolerance: 0.0, ..IssueSpec::default() }).unwrap_err();
     assert!(e.to_string().contains("from 0.01 to 5 mm on paper, got 0"), "{e}");
 }
+
+#[test]
+fn anagram_attribute_edits_rotated_views_and_paper_xrefs_are_reported() {
+    // Swapping digits in a block attribute at the same place must still be caught.
+    let with_id = |id: &str| {
+        let mut d = Drawing { plot_scale: 50.0, ..Drawing::default() };
+        let on = layer(&mut d, "EQUIP", 7);
+        let mut b = Drawing { plot_scale: 50.0, ..Drawing::default() };
+        let z = layer(&mut b, "0", 7);
+        b.push(z, crate::drawing::sheet::rectangle(at(-200.0, -200.0), at(200.0, 200.0)));
+        let block = Block::new("UNIT", DVec2::ZERO, b, vec![AttributeDef::new("TAG", at(0.0, -300.0), 2.5)]);
+        d.push(on, Shape::Insert(Insert { values: vec![("TAG".into(), id.into())], ..Insert::new(Arc::new(block), at(1000.0, 1000.0)) }));
+        Issue::new(plan("P-1").on(d))
+    };
+    let swapped = compare_issues(&with_id("D-10"), &with_id("D-01"), &IssueSpec::default()).unwrap();
+    assert_eq!(swapped.sheets[0].clouds.len(), 1, "{:?}", swapped.sheets[0].changes);
+    assert!(swapped.sheets[0].changes.iter().any(|c| c.what.contains("D-01") && c.what.contains("D-10")), "{:?}", swapped.sheets[0].changes);
+
+    // Paper-space XREFs without content produce an unread note.
+    let paper_xref = |with_lines: bool| {
+        let mut d = plan("P-1").on(Room::default().model());
+        let mut p = Drawing { plot_scale: 1.0, ..Drawing::default() };
+        if with_lines {
+            let l = layer(&mut p, "0", 7);
+            p.push(l, crate::drawing::sheet::rectangle(at(0.0, 0.0), at(40.0, 20.0)));
+        }
+        let block = Block::new("BORDER", DVec2::ZERO, p, Vec::new()).linked(Link { path: "border.dwg".into(), ..Link::default() });
+        let mut stamp = Drawing { plot_scale: 1.0, ..Drawing::default() };
+        let l = layer(&mut stamp, "XREF", 7);
+        stamp.push(l, Shape::Insert(Insert::new(Arc::new(block), at(300.0, 20.0))));
+        d.put_on_sheet(0, &stamp).unwrap();
+        Issue::new(d)
+    };
+    let xref_cmp = compare_issues(&paper_xref(true), &paper_xref(false), &IssueSpec::default()).unwrap();
+    assert!(xref_cmp.notes.iter().any(|n| n.contains("border.dwg")), "{:?}", xref_cmp.notes);
+
+    // Large-box `any_in` on 1:1 unframed drawings returns quickly without hanging.
+    let lines = ink::Lines::new([], &Rect::new(DVec2::ZERO, at(100.0, 100.0)), 0.1);
+    assert!(!lines.any_in(&Rect::new(at(-1e6, -1e6), at(1e6, 1e6))));
+}

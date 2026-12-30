@@ -185,7 +185,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "eval_graph",
-            "description": "Evaluate a parametric graph, return geometric diagnostics (B-Rep topology, bounding box, vertex/triangle counts, watertightness, surface area), and optionally export to .obj, .stl, .glb, or .step/.stp (geometry), .dxf, .svg or .pdf (drawings from `drawing_view`, `drawing_section`, `drawing_sheet` and `drawing_layout`, or curves), or .ifc (frames, walls, slabs, stairs, rooms and equipment from the `building_` nodes, for BIM programs), or .csv (tables from `building_schedules`, `parts_list`, `cutting_sheets`, `equipment_list`, `compare_issues` and `clash_check`).",
+            "description": "Evaluate a parametric graph, return geometric diagnostics (B-Rep topology, bounding box, vertex/triangle counts, watertightness, surface area), and optionally export to .obj, .stl, .glb, or .step/.stp (geometry), .dxf, .svg or .pdf (drawings from `drawing_view`, `drawing_section`, `drawing_sheet` and `drawing_layout`, or curves), or .ifc (frames, walls, slabs, stairs, rooms and equipment from the `building_` nodes, for BIM programs), or .csv (tables from `building_schedules`, `parts_list`, `cutting_sheets`, `equipment_list`, `drawing_check`, `compare_issues` and `clash_check`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

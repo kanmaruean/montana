@@ -197,12 +197,23 @@ impl Thing {
 #[derive(Default)]
 pub(super) struct Names {
     all: std::collections::HashMap<String, usize>,
+    display: Vec<String>,
 }
 
 impl Names {
     pub fn number(&mut self, name: &str) -> usize {
-        let next = self.all.len();
-        *self.all.entry(name.to_uppercase()).or_insert(next)
+        let key = name.to_uppercase();
+        if let Some(&n) = self.all.get(&key) {
+            return n;
+        }
+        let n = self.display.len();
+        self.all.insert(key, n);
+        self.display.push(name.to_string());
+        n
+    }
+
+    pub fn name(&self, n: usize) -> &str {
+        &self.display[n]
     }
 }
 
@@ -232,7 +243,7 @@ pub(super) struct Rules<'a> {
 
 impl<'a> Apart<'a> {
     pub fn new(source: &'a Drawing, runs: &[Run], hides: &dyn Fn(&str) -> bool, finest: f64, names: &mut Names) -> Self {
-        let (flat, ends) = source.taken_apart(hides, Some(FINE * finest));
+        let (flat, ends) = source.flat_with_ends(hides, Some(FINE * finest));
         let mut from = 0;
         let pieces: Vec<Range<usize>> = ends.into_iter().map(|end| std::mem::replace(&mut from, end)..end).collect();
         let mut things = Vec::new();

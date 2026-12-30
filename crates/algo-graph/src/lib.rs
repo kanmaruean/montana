@@ -8,6 +8,7 @@ pub mod compare_issues;
 pub mod coverage;
 pub mod curves;
 pub mod drawing;
+pub mod drawing_check;
 pub mod dxf;
 pub mod dxf_sheet;
 pub mod equipment_list;

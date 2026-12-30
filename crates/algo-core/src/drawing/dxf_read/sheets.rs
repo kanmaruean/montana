@@ -160,7 +160,31 @@ pub(super) fn sheet_of(sections: &Sections, options: &SheetOptions) -> Result<Dx
     let (letters, tables, version) = opened(sections);
     let file = File::of(sections, &letters, &tables);
     let objects = items(&sections.objects);
-    let mut tabs: Vec<Tab> = objects.iter().filter(|o| o.kind == "LAYOUT").filter_map(|o| Tab::of(o, &letters, &tables)).collect();
+    let tabs = tabs_of(&objects, &file, &letters, &tables);
+    let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
+    let wanted = options.sheet.trim();
+    if tabs.is_empty() {
+        return Err(cannot(NO_SHEETS));
+    }
+    let tab = if wanted.is_empty() { tabs.first() } else { tabs.iter().find(|t| t.name.trim().eq_ignore_ascii_case(wanted)) };
+    let Some(tab) = tab else {
+        return Err(cannot(format!("it has no sheet called '{wanted}'; its sheets are {}", names.join(", "))));
+    };
+    sheet_from_tab(tab, &tabs, &names, &objects, &file, letters, tables, version, options)
+}
+
+pub(super) fn all_sheets(sections: &Sections, file: &File, letters: &Letters, tables: &Tables, version: &str) -> Result<Vec<DxfSheet>> {
+    let objects = items(&sections.objects);
+    let tabs = tabs_of(&objects, file, letters, tables);
+    let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
+    let options = SheetOptions::default();
+    tabs.iter()
+        .map(|tab| sheet_from_tab(tab, &tabs, &names, &objects, file, letters.clone(), tables.clone(), version.to_string(), &options))
+        .collect()
+}
+
+fn tabs_of<'a, 'f>(objects: &[Item<'a, 'f>], file: &File<'a, 'f>, letters: &Letters, tables: &Tables<'f>) -> Vec<Tab<'f>> {
+    let mut tabs: Vec<Tab> = objects.iter().filter(|o| o.kind == "LAYOUT").filter_map(|o| Tab::of(o, letters, tables)).collect();
     tabs.retain(|t| !t.space.starts_with("*MODEL") && !t.space.starts_with("$MODEL"));
     tabs.sort_by_key(|t| t.order);
     let on_paper = |i: &&Item| i.flags(67) == 1;
@@ -172,16 +196,23 @@ pub(super) fn sheet_of(sections: &Sections, options: &SheetOptions) -> Result<Dx
         let plot = vec![number(44, size.x), number(45, size.y)];
         tabs.push(Tab { name: "Layout1".into(), order: 1, space: "*PAPER_SPACE".into(), plot, own: Vec::new() });
     }
-    let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
-    let wanted = options.sheet.trim();
-    if tabs.is_empty() {
-        return Err(cannot(NO_SHEETS));
-    }
-    let tab = if wanted.is_empty() { tabs.first() } else { tabs.iter().find(|t| t.name.trim().eq_ignore_ascii_case(wanted)) };
-    let Some(tab) = tab else {
-        return Err(cannot(format!("it has no sheet called '{wanted}'; its sheets are {}", names.join(", "))));
-    };
+    tabs
+}
 
+#[allow(clippy::too_many_arguments)]
+fn sheet_from_tab<'a, 'f>(
+    tab: &Tab<'f>,
+    tabs: &[Tab<'f>],
+    names: &[String],
+    objects: &[Item<'a, 'f>],
+    file: &File<'a, 'f>,
+    letters: Letters,
+    tables: Tables<'f>,
+    version: String,
+    options: &SheetOptions,
+) -> Result<DxfSheet> {
+    let on_paper = |i: &&Item| i.flags(67) == 1;
+    let names = names.to_vec();
     let mut notes = Vec::new();
     let page = Page::of(tab, &mut notes);
     // The sheet open when the file was saved has its entities with those of the model.
@@ -211,7 +242,7 @@ pub(super) fn sheet_of(sections: &Sections, options: &SheetOptions) -> Result<Dx
     let model_unit = number("$INSUNITS").and_then(|n| UNITS.iter().find(|u| u.0 == n as i64)).map_or(1.0, |u| u.2);
 
     let own_options = DxfOptions { skip_layers: options.skip_layers.clone(), ..DxfOptions::default() };
-    let mut build = Build::plain(&file, letters, tables, page.scale, &own_options);
+    let mut build = Build::plain(file, letters, tables, page.scale, &own_options);
     build.exact = true;
     build.pictures.clone_from(&options.pictures);
     for o in objects.iter().filter(|o| o.kind == "IMAGEDEF") {

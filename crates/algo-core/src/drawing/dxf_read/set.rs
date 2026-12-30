@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::sheets::{NO_SHEETS, SheetOptions, sheet_of};
-use super::{DxfOptions, model_of, pairs};
+use super::build::File;
+use super::sheets::all_sheets;
+use super::{DxfOptions, model_from, opened, pairs};
 use crate::drawing::sheet::PAPER_EDGE;
 use crate::drawing::{Drawing, Layout, Shape};
 use crate::error::Result;
@@ -53,18 +54,13 @@ pub(in crate::drawing) struct DxfSet {
 /// Read the model of a file and all its sheets with something on them.
 pub(in crate::drawing) fn read_dxf_set(bytes: &[u8]) -> Result<DxfSet> {
     let sections = pairs::read(bytes)?;
-    let model = model_of(&sections, &DxfOptions::default())?;
+    let (letters, tables, version) = opened(&sections);
+    let file = File::of(&sections, &letters, &tables);
+    let model = model_from(&file, letters.clone(), tables.clone(), version.clone(), &DxfOptions::default())?;
     let worth = |n: &String| n.contains("left out") && !n.contains("paper sheets");
     let mut notes: BTreeSet<String> = model.notes.into_iter().filter(worth).collect();
     let mut out = DxfSet { drawing: model.drawing, model: model.runs, sheets: Vec::new(), notes: Vec::new() };
-    let read = |name: &str| sheet_of(&sections, &SheetOptions { sheet: name.to_string(), ..SheetOptions::default() });
-    let first = match read("") {
-        Err(e) if e.to_string().contains(NO_SHEETS) => None,
-        sheet => Some(sheet?),
-    };
-    let others = first.iter().flat_map(|s| s.names.iter().skip(1).cloned()).collect::<Vec<_>>();
-    for sheet in first.into_iter().map(Ok).chain(others.iter().map(|n| read(n))) {
-        let sheet = sheet?;
+    for sheet in all_sheets(&sections, &file, &letters, &tables, &version)? {
         notes.extend(sheet.notes.iter().filter(|n| n.contains("viewport")).map(|n| format!("{}: {n}", sheet.name)));
         // CAD programs give every file a sheet or two, used or not.
         if sheet.viewports.is_empty() && sheet.drawing.entities.len() <= 1 {

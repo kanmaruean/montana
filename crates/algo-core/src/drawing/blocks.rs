@@ -224,6 +224,17 @@ impl Insert {
         self.attributes_by_number().into_iter().map(move |(n, def)| (def, value(n)))
     }
 
+    /// What its attributes say here in plain words on one line, each after its tag, and whether that was
+    /// filled in here.
+    pub(super) fn said(&self) -> Vec<(&str, String, bool)> {
+        let words = |def: &AttributeDef, raw: &str| match &def.styled {
+            Some(t) => StyledText { raw: raw.into(), ..StyledText::clone(t) }.words(),
+            None => raw.to_string(),
+        };
+        let one_line = |t: String| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.attributes().map(|(def, value)| (def.tag.as_str(), one_line(words(def, value)), value != def.default)).collect()
+    }
+
     /// `words` as the block's attribute with this tag keeps them, the `turn`th of those that have it:
     /// one that came with a file can keep some letters as others.
     pub(crate) fn kept(&self, tag: &str, turn: usize, words: String) -> String {

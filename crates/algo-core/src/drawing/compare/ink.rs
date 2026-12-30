@@ -52,7 +52,7 @@ impl Lines {
     /// The lines of `things` in and near `window`; what lies closer together than `near` is the same.
     pub fn new<'a>(things: impl IntoIterator<Item = &'a Thing>, window: &Rect, near: f64) -> Self {
         let mut out = Self { near, ..Self::default() };
-        let wide = window.grown(1.0);
+        let wide = window.grown(near.max(1.0));
         for s in things.into_iter().flat_map(|t| &t.strokes) {
             // Only the part inside, so that a line out to the horizon costs no more.
             let Some((a, b)) = inside(s.a, s.b, &wide) else { continue };
@@ -88,7 +88,15 @@ impl Lines {
 
     /// Whether there is any line in a box.
     pub fn any_in(&self, r: &Rect) -> bool {
+        if !r.lo.cmple(r.hi).all() {
+            return false;
+        }
         let (lo, hi) = (cell(r.lo), cell(r.hi));
+        let w = hi.0.abs_diff(lo.0).saturating_add(1) as u64;
+        let h = hi.1.abs_diff(lo.1).saturating_add(1) as u64;
+        if w.saturating_mul(h) > self.strokes.len() as u64 {
+            return self.strokes.iter().any(|s| inside(s.a, s.b, r).is_some());
+        }
         let there = |x: i32, y: i32| self.cells.get(&(x, y)).into_iter().flatten().any(|n| {
             let s = &self.strokes[*n as usize];
             inside(s.a, s.b, r).is_some()
