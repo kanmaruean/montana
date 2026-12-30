@@ -69,6 +69,7 @@ fn what_does_not_fit_together_is_said() {
     let two = json!([[0, 0, 0], [500, 0, 0]]);
     assert!(error(json!([0, 0, 0]), json!({ "points": [[0, 0, 0]], "planes": "XY" })).contains("not both"));
     assert!(error(two.clone(), json!({ "points": [[0, 0, 0], [1, 0, 0], [2, 0, 0]] })).contains("2 parts for 3 places"));
+    assert!(error(json!([[0, 0, 0], [500, 0, 0], [1000, 0, 0]]), json!({ "points": [[0, 0, 0], [1, 0, 0]] })).contains("2 points for 3 parts"));
     assert!(error(two.clone(), json!({ "points": [0, 0, 0] })).contains("in one place"));
     assert!(error(two.clone(), json!({ "angles_deg": 90 })).contains("angles_deg"));
     assert!(error(two.clone(), json!({ "kinds": ["duct", "dukt"] })).contains("kinds 1: unknown kind of equipment 'dukt'"));

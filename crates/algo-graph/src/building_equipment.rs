@@ -155,6 +155,9 @@ fn equipment(s: &[&[Value]]) -> Result<Building, CoreError> {
     if points.len() == 1 && n > 1 {
         return Err(bad(format!("one point for {n} parts would put them all in one place; give a point per part, or one plane in `planes` that carries them there together")));
     }
+    if points.len() > 1 && points.len() < n {
+        return Err(bad(format!("{} points for {n} parts; give one point per part", points.len())));
+    }
 
     let angles = one_or_each(numbers(angles)?, n, "angles_deg")?;
     let places: Vec<Option<Plane>> = if !points.is_empty() {
