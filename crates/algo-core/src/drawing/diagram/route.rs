@@ -7,8 +7,7 @@
 //! (negotiated congestion, as circuit boards are routed). Costs are whole numbers and ties go by
 //! the order of things, so the same lists give the same ways everywhere.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What one step, a bend and a crossing cost.
 const STEP: u32 = 2;
@@ -74,7 +73,7 @@ pub(super) struct Grid {
     /// Points looked at.
     looked: u64,
     /// Points to look at in a search, kept so that their room is used again.
-    open: BinaryHeap<(Reverse<u32>, u32, u32, u16, u16, u8)>,
+    open: Vec<Vec<(u32, u16, u16, u8)>>,
 }
 
 /// Right, down, left, up.
@@ -83,7 +82,7 @@ const WAYS: [At; 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 impl Grid {
     pub fn new(width: i32, height: i32) -> Self {
         let n = (width * height) as usize;
-        Self { width, height, cells: vec![Cell::default(); n], cost: vec![(0, 0); 4 * n], before: vec![0; 4 * n], search: 0, looked: 0, open: BinaryHeap::new() }
+        Self { width, height, cells: vec![Cell::default(); n], cost: vec![(0, 0); 4 * n], before: vec![0; 4 * n], search: 0, looked: 0, open: Vec::new() }
     }
 
     fn index(&self, (x, y): At) -> Option<usize> {
@@ -341,13 +340,20 @@ impl Grid {
         // Points to look at, by what a way through them costs at least. Of several alike the last
         // one found comes first: it is the farthest on.
         let mut open = std::mem::take(&mut self.open);
-        open.clear();
+        open.iter_mut().for_each(Vec::clear);
+        let mut k = 0;
+        if open.is_empty() {
+            open.push(Vec::new());
+        }
         let base = left(a.0, a.1, out);
         self.cost[4 * start + out] = (search, 0);
-        let mut seq = 0u32;
-        open.push((Reverse(0), seq, 0, a.0 as u16, a.1 as u16, out as u8));
+        open[0].push((0, a.0 as u16, a.1 as u16, out as u8));
         let mut found = None;
-        while let Some((_, _, cost, x, y, way)) = open.pop() {
+        while k < open.len() {
+            let Some((cost, x, y, way)) = open[k].pop() else {
+                k += 1;
+                continue;
+            };
             let (x, y, way) = (i32::from(x), i32::from(y), usize::from(way));
             let i = (y * self.width + x) as usize;
             if self.cost[4 * i + way] != (search, cost) {
@@ -390,9 +396,11 @@ impl Grid {
                 if slot.0 != search || total < slot.1 {
                     *slot = (search, total);
                     self.before[4 * j + next] = way as u8;
-                    let at = total.saturating_add(left(q.0, q.1, next)).saturating_sub(base);
-                    seq = seq.wrapping_add(1);
-                    open.push((Reverse(at), seq, total, q.0 as u16, q.1 as u16, next as u8));
+                    let at = total.saturating_add(left(q.0, q.1, next)).saturating_sub(base) as usize;
+                    if at >= open.len() {
+                        open.resize_with(at + 1, Vec::new);
+                    }
+                    open[at.max(k)].push((total, q.0 as u16, q.1 as u16, next as u8));
                 }
             }
         }
