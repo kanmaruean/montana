@@ -1,0 +1,41 @@
+{
+  "version": "0.1",
+  "name": "drawing_wall_detail",
+  "description": "A made-up basement wall on its footing, cut and hatched at 1:20 on an A4 sheet. Its notes are multileaders, so text and leaders stay together when someone moves them in CAD, and notes, names and sizes have backgrounds, so that hatching and edges don't run through the words. The DXF is in AutoCAD 2010 format for that.",
+  "nodes": [
+    { "id": "wall", "op": "brep_box", "inputs": { "center": [0, 500, 1000], "size_x": 300.0, "size_y": 1000.0, "size_z": 2000.0 } },
+    { "id": "footing", "op": "brep_box", "inputs": { "center": [0, 500, -150], "size_x": 1100.0, "size_y": 1000.0, "size_z": 300.0 } },
+    { "id": "slab", "op": "brep_box", "inputs": { "center": [1250, 500, 75], "size_x": 2200.0, "size_y": 1000.0, "size_z": 150.0 } },
+    { "id": "below", "op": "merge_lists", "inputs": {} },
+    { "id": "concrete", "op": "merge_lists", "inputs": {} },
+    { "id": "section", "op": "drawing_section", "inputs": { "origin": [0.0, 300.0, 0.0], "direction": [0.0, 1.0, 0.0] } },
+    { "id": "scaled", "op": "drawing_model", "inputs": { "plot_scales": [20.0] } },
+    { "id": "sizes", "op": "drawing_dimensions", "inputs": { "points": [[-550, 0, -300], [-150, 0, -300], [150, 0, -300], [550, 0, -300]], "sizes": "chain", "side": "below" } },
+    { "id": "inside", "op": "drawing_dimensions", "inputs": { "points": [[0, 0, 0], [0, 0, 1300]], "along": "vertical", "line_at": [60, 0, 0], "texts": ["WATERPROOF TO <>"] } },
+    { "id": "notes", "op": "drawing_notes", "inputs": { "points": [[-150, 0, 1500], [-150, 0, 700], [-550, 0, -100]], "texts": ["DRAINAGE BOARD ON BITUMEN COATING, LAPPED 150 AT JOINTS", "BACKFILL IN LAYERS OF 200, EACH COMPACTED", "REINFORCED CONCRETE FOOTING 1100 x 300"], "side": "left", "column": true, "width_mm": 48.0, "elbow_angle_deg": 60.0 } },
+    { "id": "over", "op": "drawing_notes", "inputs": { "points": [[450, 0, 100], [900, 0, 100], [0, 0, 1850]], "texts": ["SLAB 150 THICK,\nMESH TOP AND BOTTOM", "WALL 300 THICK"], "tips_per_note": [2, 1], "text_at": [[1200, 0, 650], [600, 0, 1850]], "side": "right", "ends": "dot", "leader_color": 1 } },
+    { "id": "name", "op": "drawing_notes", "inputs": { "points": [[1600, 0, 75], [0, 0, -150]], "texts": ["FLOOR SLAB", "FOOTING"], "arrow": false } },
+    { "id": "mark", "op": "elevation_symbol", "inputs": { "points": [[1750, 0, 1250]], "angles_deg": [180.0], "numbers": ["2"], "sheets": ["S-04"] } },
+    { "id": "joined", "op": "drawing_multileaders", "inputs": {} },
+    { "id": "backgrounds", "op": "text_backgrounds", "inputs": {} },
+    { "id": "sheet", "op": "drawing_layout", "inputs": { "name": "S-03", "paper": "A4", "scales": [20.0], "corners": [[10, 10, 0]], "look_at": [[350, 700, 0]] } }
+  ],
+  "wires": [
+    { "from": "wall.brep", "to": "below.a" },
+    { "from": "footing.brep", "to": "below.b" },
+    { "from": "below.list", "to": "concrete.a" },
+    { "from": "slab.brep", "to": "concrete.b" },
+    { "from": "concrete.list", "to": "section.geometry" },
+    { "from": "section.drawing", "to": "scaled.drawings" },
+    { "from": "scaled.drawing", "to": "sizes.drawing" },
+    { "from": "sizes.drawing", "to": "inside.drawing" },
+    { "from": "inside.drawing", "to": "notes.drawing" },
+    { "from": "notes.drawing", "to": "over.drawing" },
+    { "from": "over.drawing", "to": "name.drawing" },
+    { "from": "name.drawing", "to": "mark.drawing" },
+    { "from": "mark.drawing", "to": "joined.drawing" },
+    { "from": "joined.drawing", "to": "backgrounds.drawing" },
+    { "from": "backgrounds.drawing", "to": "sheet.drawing" }
+  ],
+  "outputs": ["sheet.drawing"]
+}

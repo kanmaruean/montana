@@ -8,7 +8,7 @@ use super::build::{Build, Look, Place, Target, plane_axes};
 use super::curves::{chord_tolerance, size, through};
 use super::pairs::{Item, Pair};
 use super::preview::{Preview, Stand, preview};
-use crate::drawing::{Fill, Form, Ink, LeaderEnd, Note, Path, Shape, StyledText, TextStyle, nearest_index};
+use crate::drawing::{Fill, Form, Ground, Ink, Joint, LeaderEnd, Note, Path, Shape, StyledText, TextStyle, nearest_index};
 
 /// The end of a leader, from the name of the block that draws it.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,7 +96,7 @@ impl<'a, 'f> Build<'a, 'f> {
 
     /// Put leaders and their text on the drawing as one note; the leaders start at their arrows. False
     /// for leaders no note has: those that end in a block, and those of which only some have arrows.
-    fn note(&mut self, leaders: Vec<Vec<DVec2>>, own: Leaders, text: Option<StyledText>, look: Look, target: &mut Target) -> bool {
+    fn note(&mut self, leaders: Vec<Vec<DVec2>>, own: Leaders, text: Option<(StyledText, Joint)>, look: Look, target: &mut Target) -> bool {
         let Leaders { head, arrow, ink, lineweight } = own;
         let long_enough = |l: &Vec<DVec2>| l[0].distance(l[1]) >= 2.0 * arrow * head.length() - 1e-9;
         let with = if arrow > 0.0 { leaders.iter().filter(|l| long_enough(l)).count() } else { 0 };
@@ -109,7 +109,9 @@ impl<'a, 'f> Build<'a, 'f> {
             Head::Block(_) => return false,
             Head::None => (LeaderEnd::Plain, arrow),
         };
-        let note = Note { ink: ink.unwrap_or(Ink::ByLayer), lineweight, ..Note::as_given(leaders, text, end, arrow) };
+        let (text, joint) = text.unzip();
+        let mut note = Note { ink: ink.unwrap_or(Ink::ByLayer), lineweight, multileader: joint.is_some(), ..Note::as_given(leaders, text, end, arrow) };
+        note.given.iter_mut().for_each(|g| g.joint = joint);
         self.put(target, look, Shape::Note(Box::new(note)), Some(1.0));
         true
     }
@@ -174,6 +176,7 @@ impl<'a, 'f> Build<'a, 'f> {
 
         // The corners of each leader, from its arrow.
         let mut leaders: Vec<Vec<DVec3>> = Vec::new();
+        let mut level = 0.0;
         let starts: Vec<usize> = context.iter().enumerate().filter(|(_, p)| p.code == 302).map(|(n, _)| n).collect();
         for (n, &s) in starts.iter().enumerate().filter(|_| shown) {
             let leader = &context[s..starts.get(n + 1).copied().unwrap_or(context.len())];
@@ -187,6 +190,9 @@ impl<'a, 'f> Build<'a, 'f> {
             let length = after.real(40).or(before.real(40)).unwrap_or(0.0);
             // The level piece before the text.
             let landing = before.point(11).and_then(|v| v.try_normalize()).filter(|_| own.whole(291) != Some(0) && !curved && length > 0.0);
+            if n == 0 && landing.is_some() {
+                level = length;
+            }
             for (k, &l) in lines.iter().enumerate() {
                 let line = &leader[l..lines.get(k + 1).copied().unwrap_or(leader.len())];
                 let line = &line[..line.iter().position(|p| p.code == 305).unwrap_or(line.len())];
@@ -200,13 +206,22 @@ impl<'a, 'f> Build<'a, 'f> {
         }
 
         let text = self.content_text(&content, &own, seen.as_ref(), &leaders, place);
+        let on = |points: &Vec<DVec3>| on_drawing(points, arrow, place);
+        let grown = |length: f64| on_drawing(&[], length, place).1;
+        let joint = leaders.first().and_then(|l| {
+            let [.., before, end] = l[..] else { return None };
+            // How the text's left side meets a leader from there, or its right side.
+            let level_with = content.whole(if end.x >= before.x { 174 } else { 175 }).filter(|n| (0..=8).contains(n)).unwrap_or(1);
+            let gap = content.real(145).filter(|g| *g >= 0.0).unwrap_or(0.0);
+            Some(Joint { end: *on(&vec![end]).0.first()?, landing: grown(level), gap: grown(gap), level: level_with })
+        });
+        let look = look.on(content_ground(&content).filter(|_| text.is_some()));
         if let (Some(t), Some(first)) = (&text, leaders.first_mut())
             && !curved
             && let Some(end) = under_text(t, first, &content, seen.as_ref(), place)
         {
             first.push(end);
         }
-        let on = |points: &Vec<DVec3>| on_drawing(points, arrow, place);
         let mut lines: Vec<Vec<DVec2>> = leaders.iter().map(|l| on(l).0).collect();
         lines.retain(|l| l.len() > 1);
         let weight = own.whole(171).and_then(|w| u16::try_from(w).ok());
@@ -215,11 +230,11 @@ impl<'a, 'f> Build<'a, 'f> {
         let is_whole = !curved && !lines.is_empty() && content.flags(296) == 0;
         let size = on(&Vec::new()).1;
         let with = Leaders { head: &head, arrow: size, ink: leader_ink.or(Some(look.ink)), lineweight: weight };
-        if is_whole && self.note(lines, with, text.clone(), look.colored(ink), target) {
+        if is_whole && self.note(lines, with, text.clone().zip(joint), look.colored(ink), target) {
             return;
         }
         for points in &leaders {
-            self.arrow_line(points, curved, &head, arrow, place, look.colored(leader_ink), target);
+            self.arrow_line(points, curved, &head, arrow, place, look.colored(leader_ink).on(None), target);
         }
         if let Some(t) = text {
             self.add(target, look.colored(ink), Shape::Styled(Box::new(t)));
@@ -351,6 +366,30 @@ fn under_text(text: &StyledText, leader: &[DVec3], content: &Item, seen: Option<
     let (lo, hi) = text.bounds()?;
     let wide = (hi.x - lo.x) / place.at.matrix3.determinant().abs().cbrt();
     Some(*end + way * (wide + 2.0 * content.real(145).unwrap_or(0.0)))
+}
+
+/// What a multileader has behind its text.
+fn content_ground(content: &Item) -> Option<Ground> {
+    let color = if content.flags(291) == 1 { None } else { Some(content.whole(91)) };
+    // A colour that says nothing by itself is that of the drawing area.
+    let color = color.and_then(raw_color).and_then(|ink| if let Ink::Index(c) = ink { Some(c) } else { None });
+    (content.flags(292) == 1).then(|| Ground { color, margin: margin(content.real(141)), in_place: true })
+}
+
+/// What an `MTEXT` has behind it.
+pub(super) fn paragraph_ground(i: &Item) -> Option<Ground> {
+    let color = match (i.flags(90) & 3, i.whole(421)) {
+        (0, _) => return None,
+        (1, Some(rgb)) => Some(nearest_index([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])),
+        (1, None) => i.whole(63).and_then(|c| u8::try_from(c).ok()).filter(|c| *c > 0),
+        _ => None,
+    };
+    Some(Ground { color, margin: margin(i.real(45)), in_place: true })
+}
+
+/// How far a background reaches past its text, in letter heights: files count from the text's middle.
+fn margin(factor: Option<f64>) -> f64 {
+    factor.filter(|k| (1.0..=5.0).contains(k)).unwrap_or(1.0 + Ground::USUAL) - 1.0
 }
 
 /// Numbers past this come from files that were not read rightly by the program that wrote them.

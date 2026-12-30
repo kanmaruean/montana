@@ -245,7 +245,8 @@ impl<W: Write> Dxf<'_, W> {
         self.put(7, tables.text_style(&text.style))?;
         self.num(50, text.angle.to_degrees())?;
         self.put(73, spacing.0)?;
-        self.num(44, spacing.1)
+        self.num(44, spacing.1)?;
+        self.background()
     }
 
     /// The groups all texts of one line have, attributes too; returns how it stands on its point,

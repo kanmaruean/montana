@@ -161,7 +161,7 @@ impl Drawing {
                     }
                 }
                 let own = Some(letters).filter(|l| sized && *l != self.layers[layer].letters);
-                let mut add = |shape| self.entities.push(Entity { layer, shape, ink: e.ink, pen, scale, letters: own });
+                let mut add = |shape| self.entities.push(Entity { layer, shape, ink: e.ink, pen, scale, letters: own, ground: e.ground });
                 if whole {
                     add(placed);
                 } else {

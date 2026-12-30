@@ -81,9 +81,6 @@ impl<'a, 'f> Build<'a, 'f> {
     pub fn write_styled(&mut self, i: &Item<'a, 'f>, place: &Place, look: Look, target: &mut Target) -> bool {
         let text = if i.kind == "MTEXT" { self.styled_paragraph(i, place) } else { self.styled_line(i, place) };
         let Some(text) = text else { return i.kind != "MTEXT" };
-        if i.kind == "MTEXT" && i.flags(90) & 3 != 0 {
-            self.notes.count("# texts lose the colour behind them, which DXF 2000 has no place for");
-        }
         self.note_stored(text.stored);
         if !text.words().trim().is_empty() {
             self.add(target, look, Shape::Styled(Box::new(text)));

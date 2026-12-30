@@ -8,6 +8,7 @@ use glam::{DAffine2, DAffine3, DMat2, DMat3, DVec2, DVec3};
 use super::clips::{Clips, clips};
 use super::curves::chorded;
 use super::exact::PictureFile;
+use super::leaders::paragraph_ground;
 use super::letters::Letters;
 use super::notes::Notes;
 use super::pairs::{Item, Pair, Sections, handle, items};
@@ -17,7 +18,7 @@ use super::DxfOptions;
 use crate::drawing::clip::Window;
 use crate::drawing::flat::{even_scale, mean_scale};
 use crate::drawing::{
-    AttributeDef, Block, Drawing, Entity, Fill, Image, Ink, Insert, Letters as Lettering, Link, Pen, SeenFrom, Shape, StyledText, matches_name,
+    AttributeDef, Block, Drawing, Entity, Fill, Ground, Image, Ink, Insert, Letters as Lettering, Link, Pen, SeenFrom, Shape, StyledText, matches_name,
     standard_scale,
 };
 
@@ -155,12 +156,18 @@ pub(super) struct Look {
     pub pen: Pen,
     /// How a text is written, where that is not the way of its layer.
     letters: Option<Lettering>,
+    ground: Option<Ground>,
 }
 
 impl Look {
     /// In another colour, where there is one.
     pub fn colored(self, ink: Option<Ink>) -> Self {
         Self { ink: ink.unwrap_or(self.ink), ..self }
+    }
+
+    /// With this behind its texts.
+    pub fn on(self, ground: Option<Ground>) -> Self {
+        Self { ground, ..self }
     }
 }
 
@@ -378,8 +385,9 @@ impl<'a, 'f> Build<'a, 'f> {
             false if times != 1.0 => Pen { dashes: Some(times), counted: true, ..pen },
             false => pen,
         };
+        let ground = if i.kind == "MTEXT" { paragraph_ground(i) } else { None };
         let look = match place.host {
-            None => Look { layer, ink, pen, letters: None },
+            None => Look { layer, ink, pen, letters: None, ground },
             Some((host, host_ink, host_pen)) => {
                 let layer = if zero { host } else { layer };
                 let ink = match (ink, host_ink) {
@@ -392,7 +400,7 @@ impl<'a, 'f> Build<'a, 'f> {
                 } else {
                     pen.in_block(host_pen, (layer != host).then(|| Pen::of(&self.tables.layers[host])))
                 };
-                Look { layer, ink, pen, letters: None }
+                Look { layer, ink, pen, letters: None, ground }
             }
         };
         if i.flags(60) == 1 {
@@ -438,7 +446,7 @@ impl<'a, 'f> Build<'a, 'f> {
         }
         target.shown += 1;
         let layer = self.local(target, look.layer);
-        target.drawing.entities.push(Entity { ink: look.ink, pen: look.pen, scale, letters: look.letters, ..Entity::new(layer, shape) });
+        target.drawing.entities.push(Entity { ink: look.ink, pen: look.pen, scale, letters: look.letters, ground: look.ground, ..Entity::new(layer, shape) });
     }
 
     /// Put a shape drawn in millimetres on the drawing.

@@ -1,6 +1,10 @@
 //! Writing a drawing as ASCII DXF, AutoCAD 2000 format (AC1015): millimetres at real size, with
 //! layers, line types and line weights, dimensions, and all the tables and dictionaries AutoCAD
 //! expects.
+//!
+//! That format has no multileaders and no backgrounds behind texts. A drawing that has any is written
+//! in AutoCAD 2010 format (AC1024), the oldest that has both. Everything else stays the same there but
+//! for letters that aren't ASCII, which are UTF-8, and the counts of classes.
 
 mod annotations;
 mod blocks;
@@ -9,6 +13,7 @@ mod clips;
 mod fonts;
 mod images;
 mod layouts;
+mod multileaders;
 mod notes;
 mod own;
 mod tables;
@@ -24,7 +29,7 @@ use images::Pictures;
 use layouts::{Space, Tab};
 use tables::Tables;
 
-use super::{Drawing, Entity, Fill, HATCH_SPACING, Ink, Letters, Linetype, Path, Pen, Shape, tidy};
+use super::{Drawing, Entity, Fill, Ground, HATCH_SPACING, Ink, Letters, Linetype, Path, Pen, Shape, tidy};
 use crate::error::{CoreError, Result};
 
 /// The line weights DXF knows, in hundredths of a millimetre.
@@ -81,6 +86,27 @@ fn dxf_text(text: &str) -> String {
     out
 }
 
+/// Text with what [`dxf_text`] wrote as `\U+XXXX` in letters again. After `\\`, which is a backslash,
+/// nothing is a code.
+fn in_letters(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let letter = rest.strip_prefix("\\U+").and_then(|r| r.get(..4)).and_then(|h| u32::from_str_radix(h, 16).ok());
+        if let Some(c) = letter.and_then(char::from_u32).filter(|c| !c.is_ascii() && !c.is_control()) {
+            out.push(c);
+            rest = &rest[7..];
+            continue;
+        }
+        let n = if rest.starts_with("\\\\") { 2 } else { 1 };
+        out.push_str(&rest[..n]);
+        rest = &rest[n..];
+    }
+    out + rest
+}
+
 /// Group code and value pairs.
 struct Dxf<'a, W: Write> {
     w: &'a mut W,
@@ -97,6 +123,8 @@ struct Dxf<'a, W: Write> {
     dashes: f64,
     /// How its texts are written.
     letters: Letters,
+    /// What is behind them.
+    ground: Option<Ground>,
     /// The dictionary of the next entity's own.
     dictionary: Option<u32>,
     tables: &'a Tables,
@@ -106,7 +134,7 @@ impl<'a, W: Write> Dxf<'a, W> {
     /// For writing entities of model space, with handles from `next` on.
     fn new(w: &'a mut W, next: u32, tables: &'a Tables) -> Self {
         let (ink, pen, letters) = (Ink::ByLayer, Pen::default(), Letters::default());
-        Self { w, next, owner: MODEL, paper: false, ink, pen, dashes: 1.0, letters, dictionary: None, tables }
+        Self { w, next, owner: MODEL, paper: false, ink, pen, dashes: 1.0, letters, ground: None, dictionary: None, tables }
     }
 
     /// For writing the entities of the block `owner` into memory, with handles after `from`'s and in
@@ -116,6 +144,10 @@ impl<'a, W: Write> Dxf<'a, W> {
     }
 
     fn put(&mut self, code: u16, value: impl Display) -> Result<()> {
+        if self.tables.newer {
+            write!(self.w, "{code:>3}\r\n{}\r\n", in_letters(&value.to_string()))?;
+            return Ok(());
+        }
         write!(self.w, "{code:>3}\r\n{value}\r\n")?;
         Ok(())
     }
@@ -142,6 +174,21 @@ impl<'a, W: Write> Dxf<'a, W> {
     fn free(&mut self) -> u32 {
         self.next += 1;
         self.next - 1
+    }
+
+    /// A kind of entity or object that isn't built into AutoCAD: by which name and in which part of it
+    /// it is known, how many of them the file has, and whether they are entities.
+    fn class(&mut self, name: &str, class: &str, from: &str, flags: u16, (count, entity): (usize, u8)) -> Result<()> {
+        self.put(0, "CLASS")?;
+        self.put(1, name)?;
+        self.put(2, class)?;
+        self.put(3, from)?;
+        self.put(90, flags)?;
+        if self.tables.newer {
+            self.put(91, count)?;
+        }
+        self.put(280, 0)?;
+        self.put(281, entity)
     }
 
     fn section(&mut self, name: &str) -> Result<()> {
@@ -271,7 +318,7 @@ impl<'a, W: Write> Dxf<'a, W> {
     ) -> Result<()> {
         let names = self.tables.layer_names(drawing);
         for e in some {
-            (self.ink, self.pen, self.letters) = (e.ink, e.pen, drawing.letters_of(e));
+            (self.ink, self.pen, self.letters, self.ground) = (e.ink, e.pen, drawing.letters_of(e), e.ground);
             let scale = e.scale.unwrap_or(scale);
             // Blocks are drawn once for all places, and what is on paper is sized there.
             if self.owner == MODEL {
@@ -279,7 +326,7 @@ impl<'a, W: Write> Dxf<'a, W> {
             }
             self.shape(&names[e.layer], &e.shape, scale, dims)?;
         }
-        (self.ink, self.pen, self.letters) = (Ink::ByLayer, Pen::default(), Letters::default());
+        (self.ink, self.pen, self.letters, self.ground) = (Ink::ByLayer, Pen::default(), Letters::default(), None);
         Ok(())
     }
 
@@ -463,6 +510,7 @@ pub fn write_dxf<W: Write>(drawing: &Drawing, writer: &mut W) -> Result<()> {
     }
     blocks.extend(dims.into_iter().map(Definition::from));
     blocks.extend(d.dot_block()?);
+    blocks.extend(d.none_block());
     // Fonts are known once every text that uses them is written.
     styles.iter().for_each(|s| s.register(&tables.fonts));
     let seed = tables.fonts.number_rest(d.next);
@@ -471,7 +519,7 @@ pub fn write_dxf<W: Write>(drawing: &Drawing, writer: &mut W) -> Result<()> {
     d.put(999, "Written by Montana")?;
     d.section("HEADER")?;
     d.put(9, "$ACADVER")?;
-    d.put(1, "AC1015")?;
+    d.put(1, if tables.newer { "AC1024" } else { "AC1015" })?;
     d.put(9, "$DWGCODEPAGE")?;
     d.put(3, "ANSI_1252")?;
     d.put(9, "$HANDSEED")?;
@@ -518,23 +566,18 @@ pub fn write_dxf<W: Write>(drawing: &Drawing, writer: &mut W) -> Result<()> {
     d.put(0, "ENDSEC")?;
 
     d.section("CLASSES")?;
-    for (name, class) in [
-        ("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault"),
-        ("ACDBPLACEHOLDER", "AcDbPlaceHolder"),
-        ("LAYOUT", "AcDbLayout"),
+    for (name, class, count) in [
+        ("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", 1),
+        ("ACDBPLACEHOLDER", "AcDbPlaceHolder", 1),
+        ("LAYOUT", "AcDbLayout", 1 + sheets.len()),
     ] {
-        d.put(0, "CLASS")?;
-        d.put(1, name)?;
-        d.put(2, class)?;
-        d.put(3, "ObjectDBX Classes")?;
-        d.put(90, 0)?;
-        d.put(280, 0)?;
-        d.put(281, 0)?;
+        d.class(name, class, "ObjectDBX Classes", 0, (count, 0))?;
     }
     d.picture_classes()?;
     if tables.has_clips() {
         d.clip_class()?;
     }
+    d.multileader_classes()?;
     d.put(0, "ENDSEC")?;
 
     d.section("TABLES")?;
@@ -702,6 +745,7 @@ pub fn write_dxf<W: Write>(drawing: &Drawing, writer: &mut W) -> Result<()> {
         ("ACAD_MLINESTYLE", MLINE_STYLES),
         ("ACAD_PLOTSTYLENAME", PLOT_STYLES),
     ];
+    root.splice(2..2, tables.multileaders.dictionary());
     root.splice(1..1, tables.pictures.dictionaries());
     d.dictionary(ROOT, 0, &root)?;
     d.dictionary(GROUPS, ROOT, &[])?;
@@ -736,6 +780,7 @@ pub fn write_dxf<W: Write>(drawing: &Drawing, writer: &mut W) -> Result<()> {
         d.put(62, 256)?;
         d.put(6, "BYLAYER")?;
     }
+    d.multileader_styles()?;
     d.picture_objects()?;
     d.clip_objects()?;
     d.layout(&Tab { name: "Model", handle: MODEL_LAYOUT, block: MODEL, order: 0, paper: None, extents: (lo, hi), viewport: None, plotting: None })?;

@@ -7,7 +7,7 @@ use glam::DVec2;
 
 use super::glyphs::outlines;
 use super::sheet::PAPER_EDGE;
-use super::{Drawing, HATCH_SPACING, Ink, Shape, THINNEST, color::plotted_rgb, hatch_lines, index_rgb};
+use super::{Drawing, Ground, HATCH_SPACING, Ink, Shape, THINNEST, color::plotted_rgb, hatch_lines, index_rgb};
 use crate::error::{CoreError, Result};
 
 /// Coverage of each pixel, darkest line first.
@@ -337,7 +337,11 @@ pub fn render_drawing_png<W: Write>(drawing: &Drawing, width: u32, height: u32, 
                 Shape::Fill(f) if f.is_solid() => {
                     let loops: Vec<Vec<DVec2>> =
                         f.loops.iter().map(|l| l.flatten(tol).into_iter().map(at).collect()).collect();
-                    canvas.region(&loops, color);
+                    // The background of a text always covers what is there.
+                    let usual = canvas.covers;
+                    canvas.covers |= e.ground.is_some();
+                    canvas.region(&loops, e.ground.map_or(color, Ground::rgb));
+                    canvas.covers = usual;
                 }
                 Shape::Fill(f) => {
                     for (a, b) in f.pattern(tol) {
