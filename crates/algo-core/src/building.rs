@@ -1,11 +1,13 @@
 //! Buildings as BIM programs see them: beams, columns and braces with their sections and
-//! materials, walls and slabs with their openings, doors and windows, stairs and rooms, on storeys. [`write_ifc`](crate::ifc::write_ifc) saves one as an IFC file.
+//! materials, walls and slabs with their openings, doors and windows, stairs, rooms and
+//! equipment, on storeys. [`write_ifc`](crate::ifc::write_ifc) saves one as an IFC file.
 //!
 //! A [`Building`] keeps what the designer gave. What a file needs beyond that (which storey each
 //! part stands on, how walls join, names for the unnamed ones) is worked out when it is written,
 //! so parts from several nodes can be put together first.
 
 mod cover;
+mod equipment;
 mod filling;
 mod parts;
 mod room;
@@ -24,6 +26,9 @@ use crate::geometry::Mesh;
 use crate::section::SectionShape;
 
 pub use cover::{Cell, Cover, End, Top, Under};
+#[cfg(test)]
+pub(crate) use equipment::tests::item as equipment_for_tests;
+pub use equipment::{Equipment, EquipmentKind, EquipmentShape};
 pub use filling::{DoorLeaves, Filling, FillingBody, FillingKind, FillingPart, OpeningKind, OpensTo, WindowPanes};
 pub use parts::BuildingPart;
 pub use room::{Room, RoomBody};
@@ -49,6 +54,11 @@ const MIN_STOREY_M: f64 = 2.0;
 /// A member up to this far under a level, in metres, still belongs to it: beams hang under the
 /// floor they carry.
 const UNDER_LEVEL_M: f64 = 0.5;
+/// Equipment this little under a level, in metres, still stands on it.
+const STANDS_M: f64 = 0.05;
+/// Equipment whose top is this near a level, in metres, and that goes no deeper than
+/// [`UNDER_LEVEL_M`], is let into the floor there.
+const LET_IN_M: f64 = 0.02;
 /// Levels this close, in metres, are the same level.
 const SAME_LEVEL_M: f64 = 1e-3;
 /// Colour of rooms where they are drawn.
@@ -247,6 +257,7 @@ pub struct Building {
     pub slabs: Vec<Slab>,
     pub stairs: Vec<Stair>,
     pub rooms: Vec<Room>,
+    pub equipment: Vec<Equipment>,
 }
 
 /// The storey each part belongs to, by its place in the levels, in the order of the building's
@@ -258,6 +269,7 @@ pub struct OnStorey {
     pub slabs: Vec<usize>,
     pub stairs: Vec<usize>,
     pub rooms: Vec<usize>,
+    pub equipment: Vec<usize>,
 }
 
 impl Building {
@@ -267,7 +279,7 @@ impl Building {
             return Err(invalid(format!("a building's unit must be > 0 metres, got {}", self.unit_m)));
         }
         if self.part_count() == 0 {
-            return Err(invalid("a building needs at least one member, wall, slab, stair or room"));
+            return Err(invalid("a building needs at least one member, wall, slab, stair, room or piece of equipment"));
         }
         for (i, m) in self.members.iter().enumerate() {
             if !m.ends.iter().all(|p| p.is_finite()) || !m.up.is_finite() {
@@ -283,19 +295,23 @@ impl Building {
                 return Err(invalid(format!("the density, stiffness and strength of material '{}' must be > 0", mat.name)));
             }
         }
+        for (i, e) in self.equipment.iter().enumerate() {
+            e.check().map_err(|err| part_error("equipment", i, e.name.as_deref(), err))?;
+        }
         if let Some(s) = self.storeys.iter().find(|s| !s.elevation.is_finite()) {
             return Err(invalid(format!("the level of storey '{}' must be a number", s.name)));
         }
         Ok(())
     }
 
-    /// Members, walls, slabs, stairs, rooms and openings taken together.
+    /// Members, walls, slabs, stairs, rooms, equipment and openings taken together.
     pub fn part_count(&self) -> usize {
         self.members.len()
             + self.walls.iter().map(|w| 1 + w.openings.len()).sum::<usize>()
             + self.slabs.iter().map(|s| 1 + s.openings.len()).sum::<usize>()
             + self.stairs.len()
             + self.rooms.len()
+            + self.equipment.len()
     }
 
     fn materials(&self) -> impl Iterator<Item = &Material> {
@@ -310,7 +326,8 @@ impl Building {
         let slabs = self.slabs.iter_mut().flat_map(|s| std::iter::once(&mut s.key).chain(s.openings.iter_mut().map(|o| &mut o.key)));
         let stairs = self.stairs.iter_mut().map(|s| &mut s.key);
         let rooms = self.rooms.iter_mut().map(|r| &mut r.key);
-        for key in members.chain(walls).chain(slabs).chain(stairs).chain(rooms) {
+        let equipment = self.equipment.iter_mut().map(|e| &mut e.key);
+        for key in members.chain(walls).chain(slabs).chain(stairs).chain(rooms).chain(equipment) {
             key.insert_str(0, prefix);
         }
     }
@@ -352,6 +369,9 @@ impl Building {
             r.height = r.height.map(|h| h * k);
             r.under.iter_mut().for_each(|c| c.scale(k));
         }
+        for e in &mut self.equipment {
+            e.place = e.place.moved_to(e.place.origin() * k);
+        }
         for s in &mut self.storeys {
             s.elevation *= k;
         }
@@ -384,6 +404,7 @@ impl Building {
             out.slabs.extend(part.slabs);
             out.stairs.extend(part.stairs);
             out.rooms.extend(part.rooms);
+            out.equipment.extend(part.equipment);
         }
         out.storeys.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
         Ok(out)
@@ -393,11 +414,16 @@ impl Building {
     /// tops of level slabs at least 2 m apart, then the lowest point and every height of level
     /// beams, each at least 2 m from the levels already found. With neither slabs nor beams the
     /// feet of the walls and stairs and the floors of the rooms count as the beams would.
+    /// Equipment makes no levels; alone it stands on one at 0, or lower where it starts lower.
     pub fn levels(&self) -> Vec<Storey> {
         if !self.storeys.is_empty() {
             let mut levels = self.storeys.clone();
             levels.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
             return levels;
+        }
+        if self.part_count() == self.equipment.len() {
+            let elevation = self.equipment.iter().map(|e| e.heights(self.unit_m)[0]).fold(0.0, f64::min);
+            return vec![Storey { name: "Level 0".into(), elevation }];
         }
         let tops: Vec<(bool, f64, SlabKind)> = self
             .slabs
@@ -436,7 +462,8 @@ impl Building {
 
     /// Which of `levels` (bottom up) each part belongs to: the highest one that is not above its
     /// foot (for a beam its middle, for a slab the lowest edge of its top), give or take the half
-    /// metre a beam hangs under a floor.
+    /// metre a beam hangs under a floor. Equipment belongs to the highest level its foot is not
+    /// under, so what hangs from a ceiling stays with the room below, or to the one it is let into.
     pub fn on_storey(&self, levels: &[Storey]) -> OnStorey {
         let level = |at: f64| {
             let reach = at + UNDER_LEVEL_M / self.unit_m;
@@ -446,17 +473,27 @@ impl Building {
             let [a, b] = m.ends.map(|p| p.z);
             level(if m.kind == MemberKind::Beam { 0.5 * (a + b) } else { a.min(b) })
         };
+        let equipment = |e: &Equipment| {
+            let [low, high] = e.heights(self.unit_m).map(|z| z * self.unit_m);
+            let let_in = |l: &Storey| {
+                let floor = l.elevation * self.unit_m;
+                (high - floor).abs() <= LET_IN_M && floor - low <= UNDER_LEVEL_M
+            };
+            let stands_on = |l: &Storey| l.elevation * self.unit_m <= low + STANDS_M;
+            levels.iter().rposition(|l| let_in(l) || stands_on(l)).unwrap_or(0)
+        };
         OnStorey {
             members: self.members.iter().map(member).collect(),
             walls: self.walls.iter().map(|w| level(w.ends[0].z)).collect(),
             slabs: self.slabs.iter().map(|s| level(s.top(self.unit_m).1)).collect(),
             stairs: self.stairs.iter().map(|s| level(s.foot.z)).collect(),
             rooms: self.rooms.iter().map(|r| level(r.outline.first().map_or(0.0, |p| p.z))).collect(),
+            equipment: self.equipment.iter().map(equipment).collect(),
         }
     }
 
-    /// Total mass in kg, openings, doors and windows left out: what a door or window weighs
-    /// depends on its make.
+    /// Total mass in kg, openings, doors, windows and equipment left out: what these weigh depends
+    /// on their make.
     pub fn mass_kg(&self) -> Result<f64> {
         let members = self.members.iter().map(|m| m.length() * self.unit_m * m.shape.properties()[0] * 1e-6 * m.material.density_kg_m3);
         let bodies = self.wall_bodies()?.0;
@@ -470,8 +507,9 @@ impl Building {
     }
 
     /// The members with their real sections, the walls and slabs with their openings cut, the
-    /// doors and windows and the stairs, coloured by material, each a closed mesh. Rooms would
-    /// hide what is in them, so they show only where there is nothing else.
+    /// doors and windows and the stairs, coloured by material, each a closed mesh, and the
+    /// equipment in its own colours. Rooms would hide what is in them, so they show only where
+    /// there is nothing else.
     pub fn to_mesh(&self) -> Result<Mesh> {
         self.check()?;
         let (mut vertices, mut faces, mut colors) = (Vec::new(), Vec::new(), Vec::new());
@@ -532,6 +570,13 @@ impl Building {
                 faces.push([base + n + i, base + n + j, base + n + k]);
             }
             colors.extend(std::iter::repeat_n(m.material.kind.color(), faces.len() - before));
+        }
+        for e in &self.equipment {
+            let mesh = e.placed_mesh(self.unit_m)?;
+            let base = vertices.len() as u32;
+            vertices.extend_from_slice(mesh.vertices());
+            faces.extend(mesh.faces().iter().map(|t| t.map(|i| base + i)));
+            colors.extend_from_slice(mesh.face_colors().unwrap_or_default());
         }
         Mesh::new(vertices, faces)?.with_face_colors(colors)
     }
@@ -615,7 +660,7 @@ fn cross_section(shape: &SectionShape) -> (Vec<Vec<[f64; 2]>>, Vec<[u32; 3]>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn steel() -> Material {

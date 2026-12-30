@@ -135,12 +135,15 @@ pub struct BuildingStats {
     pub stairs: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub rooms: usize,
+    /// Pieces of equipment by kind.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub equipment: BTreeMap<&'static str, usize>,
     /// Holes in the walls and slabs, those with a door or window in them included.
     pub openings: usize,
     pub doors: usize,
     pub windows: usize,
     pub storeys: Vec<StoreyStats>,
-    /// Doors and windows left out. Missing when the parts don't go together (an opening in a
+    /// Doors, windows and equipment left out. Missing when the parts don't go together (an opening in a
     /// corner two nodes' walls make).
     pub mass_kg: Option<f64>,
 }
@@ -156,6 +159,8 @@ pub struct StoreyStats {
     pub stairs: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub rooms: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub equipment: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -184,9 +189,14 @@ impl BuildingStats {
                 slabs: count(&on.slabs, i),
                 stairs: count(&on.stairs, i),
                 rooms: count(&on.rooms, i),
+                equipment: count(&on.equipment, i),
             })
             .collect();
-        let parts = b.members.len() + b.walls.len() + b.slabs.len() + b.stairs.len() + b.rooms.len();
+        let parts = b.members.len() + b.walls.len() + b.slabs.len() + b.stairs.len() + b.rooms.len() + b.equipment.len();
+        let mut equipment = BTreeMap::new();
+        for e in &b.equipment {
+            *equipment.entry(e.kind.label()).or_insert(0) += 1;
+        }
         let fillings = b.walls.iter().flat_map(|w| &w.openings).filter_map(|o| o.filling);
         let (doors, windows): (Vec<_>, Vec<_>) = fillings.partition(|f| f.is_door());
         Self {
@@ -196,6 +206,7 @@ impl BuildingStats {
             slabs: b.slabs.len(),
             stairs: b.stairs.len(),
             rooms: b.rooms.len(),
+            equipment,
             openings: b.part_count() - parts,
             doors: doors.len(),
             windows: windows.len(),
@@ -406,7 +417,7 @@ impl EvalOutput {
             }
         }
         if parts.is_empty() {
-            return Err("the graph outputs no building; make its parts with building_frame, building_walls, building_slabs, building_stairs or building_rooms and output their building".into());
+            return Err("the graph outputs no building; make its parts with building_frame, building_walls, building_slabs, building_stairs, building_rooms or building_equipment and output their building".into());
         }
         Building::merge(parts, 1.0).map_err(|e| e.to_string())
     }

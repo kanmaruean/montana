@@ -188,7 +188,10 @@ pub fn ifc_left_out(eval_output: &EvalOutput) -> Option<String> {
     let left: Vec<String> =
         holds(|v| matches!(v, Value::Mesh(_) | Value::Brep(_))).filter(|end| !builds(&node(end))).collect();
     (!left.is_empty()).then(|| {
-        format!("an IFC file holds only the parts of building_ nodes; left out: {}", left.join(", "))
+        format!(
+            "an IFC file holds only the parts of building_ nodes (solids and meshes go in through `building_equipment`); left out: {}",
+            left.join(", ")
+        )
     })
 }
 

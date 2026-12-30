@@ -1,0 +1,362 @@
+{
+  "version": "0.1",
+  "name": "office_equipment_ifc",
+  "description": "Two-storey office (metres) with its equipment, for BIM programs: export it with `--out office.ifc` and every loudspeaker, light, duct, pipe, display, table and chair is an object with a name and a kind on its storey, next to the walls and slabs. `building_equipment` takes one part and many points (the loudspeakers and lights on the grids of `device_layout`, the chairs with an angle each), a plane for what hangs on a wall (the display), or parts that already stand where they belong (ducts, pipe, air handler). Parts drawn in mm have `parts_unit_m` 0.001. `clash_check` holds the same equipment against the building, so `check.report` says whether anything is in the way before the file goes out.",
+  "nodes": [
+    {
+      "id": "ground",
+      "op": "polyline",
+      "inputs": {
+        "points": [[0, 0, 0], [10, 0, 0], [10, 6, 0], [0, 6, 0]],
+        "closed": true
+      }
+    },
+    {
+      "id": "first",
+      "op": "polyline",
+      "inputs": {
+        "points": [[0, 0, 3.4], [10, 0, 3.4], [10, 6, 3.4], [0, 6, 3.4]],
+        "closed": true
+      }
+    },
+    {
+      "id": "roof_line",
+      "op": "polyline",
+      "inputs": {
+        "points": [[0, 0, 6.6], [10, 0, 6.6], [10, 6, 6.6], [0, 6, 6.6]],
+        "closed": true
+      }
+    },
+    {
+      "id": "floor_lines_1",
+      "op": "merge_lists"
+    },
+    {
+      "id": "floor_lines",
+      "op": "merge_lists"
+    },
+    {
+      "id": "slabs",
+      "op": "building_slabs",
+      "inputs": {
+        "kind": ["base", "floor", "roof"],
+        "thickness_mm": [250, 200, 200],
+        "material": "C30/37",
+        "names": ["Ground slab", "First floor slab", "Roof slab"]
+      }
+    },
+    {
+      "id": "wall_lines",
+      "op": "merge_lists"
+    },
+    {
+      "id": "walls",
+      "op": "building_walls",
+      "inputs": {
+        "height": [3.2, 3.0],
+        "thickness_mm": 250,
+        "side": "right",
+        "material_kind": "brick",
+        "material": "Brick",
+        "external": true,
+        "names": ["Outer wall 0", "Outer wall 1"],
+        "opening_points": [[1.2, 0, 0], [4.5, 0, 0.9], [7.8, 0, 0.9], [10, 3, 0.9], [2.5, 0, 4.3], [5, 0, 4.3], [7.5, 0, 4.3], [10, 3, 4.3]],
+        "opening_width_mm": [1000, 1800, 1800, 1600, 1500, 1500, 1500, 1600],
+        "opening_height_mm": [2100, 1300, 1300, 1300, 1300, 1300, 1300, 1300],
+        "opening_kind": ["door", "window_2_panes", "window_2_panes", "window_2_panes", "window_2_panes", "window_2_panes", "window_2_panes", "window_2_panes"],
+        "frame_material": "aluminium"
+      }
+    },
+    {
+      "id": "speaker_grid",
+      "op": "device_layout",
+      "inputs": {
+        "mounting_height": 2.7,
+        "target_height": 1.2,
+        "angle_deg": 120
+      }
+    },
+    {
+      "id": "speaker_profile",
+      "op": "polyline",
+      "inputs": {
+        "points": [[0, 0, 0], [115, 0, 0], [115, 0, 6], [92, 0, 6], [92, 0, 140], [0, 0, 140]],
+        "closed": true
+      }
+    },
+    {
+      "id": "speaker_part",
+      "op": "brep_revolve"
+    },
+    {
+      "id": "speakers",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "speaker",
+        "names": "Ceiling speaker",
+        "products": "Example C-6 ceiling speaker",
+        "properties": "Manufacturer=Example; Mounting=Flush",
+        "parts_unit_m": 0.001
+      }
+    },
+    {
+      "id": "light_grid",
+      "op": "device_layout",
+      "inputs": {
+        "mounting_height": 2.95,
+        "target_height": 0.75,
+        "angle_deg": 100
+      }
+    },
+    {
+      "id": "light_part",
+      "op": "box",
+      "inputs": {
+        "center": [0, 0, 22.5],
+        "size_x": 1200,
+        "size_y": 300,
+        "size_z": 45
+      }
+    },
+    {
+      "id": "lights",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "light",
+        "names": "Light",
+        "products": "Example LED panel 1200 x 300",
+        "angles_deg": 90,
+        "parts_unit_m": 0.001
+      }
+    },
+    {
+      "id": "duct_parts",
+      "op": "brep_box",
+      "inputs": {
+        "center": [[4.6, 1.0, 2.95], [9.0, 3.45, 2.95]],
+        "size_x": [9.2, 0.4],
+        "size_y": [0.4, 4.5],
+        "size_z": 0.25
+      }
+    },
+    {
+      "id": "ducts",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "duct",
+        "names": ["Supply duct 1", "Supply duct 2"],
+        "materials": "Galvanised steel"
+      }
+    },
+    {
+      "id": "pipe_line",
+      "op": "polyline",
+      "inputs": {
+        "points": [[0.4, 5.5, 0.1], [0.4, 5.5, 3.0], [8.3, 5.5, 3.0]]
+      }
+    },
+    {
+      "id": "pipe_part",
+      "op": "brep_pipe",
+      "inputs": {
+        "radius": 0.03,
+        "node_radius": 0.0375,
+        "merge": true
+      }
+    },
+    {
+      "id": "pipes",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "pipe",
+        "names": "Heating pipe",
+        "products": "DN50"
+      }
+    },
+    {
+      "id": "display_part",
+      "op": "brep_box",
+      "inputs": {
+        "center": [0, 0, 40],
+        "size_x": 1680,
+        "size_y": 960,
+        "size_z": 80
+      }
+    },
+    {
+      "id": "display",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "display",
+        "names": "Meeting room display",
+        "products": "Example 75 inch display",
+        "planes": {"origin": [0, 3, 1.5], "normal": [1, 0, 0], "x_axis": [0, 1, 0]},
+        "parts_unit_m": 0.001
+      }
+    },
+    {
+      "id": "table_boxes",
+      "op": "box",
+      "inputs": {
+        "center": [[0, 0, 0.73], [-1.2, 0, 0.355], [1.2, 0, 0.355]],
+        "size_x": [3.2, 0.1, 0.1],
+        "size_y": [1.2, 0.8, 0.8],
+        "size_z": [0.04, 0.71, 0.71]
+      }
+    },
+    {
+      "id": "table_part",
+      "op": "merge_mesh"
+    },
+    {
+      "id": "table",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "table",
+        "names": "Meeting table",
+        "points": [4.5, 3, 0]
+      }
+    },
+    {
+      "id": "chair_boxes",
+      "op": "box",
+      "inputs": {
+        "center": [[0, 0, 0.44], [0, -0.22, 0.68], [0, 0, 0.21]],
+        "size_x": [0.46, 0.42, 0.3],
+        "size_y": [0.46, 0.04, 0.3],
+        "size_z": [0.05, 0.42, 0.41]
+      }
+    },
+    {
+      "id": "chair_part",
+      "op": "merge_mesh"
+    },
+    {
+      "id": "chairs",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "chair",
+        "names": "Chair",
+        "angles_deg": [0, 0, 0, 0, 180, 180, 180, 180],
+        "points": [[3.3, 2.1, 0], [4.1, 2.1, 0], [4.9, 2.1, 0], [5.7, 2.1, 0], [3.3, 3.9, 0], [4.1, 3.9, 0], [4.9, 3.9, 0], [5.7, 3.9, 0]]
+      }
+    },
+    {
+      "id": "unit_part",
+      "op": "brep_box",
+      "inputs": {
+        "center": [7, 3, 7.35],
+        "size_x": 2.6,
+        "size_y": 1.4,
+        "size_z": 1.1
+      }
+    },
+    {
+      "id": "air_handler",
+      "op": "building_equipment",
+      "inputs": {
+        "kinds": "air_handler",
+        "names": "Air handler",
+        "properties": "Air volume=3000 m3/h"
+      }
+    },
+    {
+      "id": "shell",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment_1",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment_2",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment_3",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment_4",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment_5",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment_6",
+      "op": "merge_lists"
+    },
+    {
+      "id": "equipment",
+      "op": "merge_lists"
+    },
+    {
+      "id": "parts",
+      "op": "merge_lists"
+    },
+    {
+      "id": "office",
+      "op": "building_join",
+      "inputs": {
+        "storey_levels": [0.0, 3.4, 6.6],
+        "storey_names": ["Ground floor", "First floor", "Roof"],
+        "project_name": "Office equipment example",
+        "building_name": "Office"
+      }
+    },
+    {
+      "id": "check",
+      "op": "clash_check"
+    }
+  ],
+  "wires": [
+    { "from": "ground.curve", "to": "floor_lines_1.a" },
+    { "from": "first.curve", "to": "floor_lines_1.b" },
+    { "from": "floor_lines_1.list", "to": "floor_lines.a" },
+    { "from": "roof_line.curve", "to": "floor_lines.b" },
+    { "from": "floor_lines.list", "to": "slabs.outlines" },
+    { "from": "ground.curve", "to": "wall_lines.a" },
+    { "from": "first.curve", "to": "wall_lines.b" },
+    { "from": "wall_lines.list", "to": "walls.lines" },
+    { "from": "ground.curve", "to": "speaker_grid.area" },
+    { "from": "speaker_profile.curve", "to": "speaker_part.curve" },
+    { "from": "speaker_part.brep", "to": "speakers.parts" },
+    { "from": "speaker_grid.points", "to": "speakers.points" },
+    { "from": "first.curve", "to": "light_grid.area" },
+    { "from": "light_part.mesh", "to": "lights.parts" },
+    { "from": "light_grid.points", "to": "lights.points" },
+    { "from": "duct_parts.brep", "to": "ducts.parts" },
+    { "from": "pipe_line.curve", "to": "pipe_part.curves" },
+    { "from": "pipe_part.breps", "to": "pipes.parts" },
+    { "from": "display_part.brep", "to": "display.parts" },
+    { "from": "table_boxes.mesh", "to": "table_part.meshes" },
+    { "from": "table_part.mesh", "to": "table.parts" },
+    { "from": "chair_boxes.mesh", "to": "chair_part.meshes" },
+    { "from": "chair_part.mesh", "to": "chairs.parts" },
+    { "from": "unit_part.brep", "to": "air_handler.parts" },
+    { "from": "slabs.building", "to": "shell.a" },
+    { "from": "walls.building", "to": "shell.b" },
+    { "from": "speakers.building", "to": "equipment_1.a" },
+    { "from": "lights.building", "to": "equipment_1.b" },
+    { "from": "equipment_1.list", "to": "equipment_2.a" },
+    { "from": "ducts.building", "to": "equipment_2.b" },
+    { "from": "equipment_2.list", "to": "equipment_3.a" },
+    { "from": "pipes.building", "to": "equipment_3.b" },
+    { "from": "equipment_3.list", "to": "equipment_4.a" },
+    { "from": "display.building", "to": "equipment_4.b" },
+    { "from": "equipment_4.list", "to": "equipment_5.a" },
+    { "from": "table.building", "to": "equipment_5.b" },
+    { "from": "equipment_5.list", "to": "equipment_6.a" },
+    { "from": "chairs.building", "to": "equipment_6.b" },
+    { "from": "equipment_6.list", "to": "equipment.a" },
+    { "from": "air_handler.building", "to": "equipment.b" },
+    { "from": "shell.list", "to": "parts.a" },
+    { "from": "equipment.list", "to": "parts.b" },
+    { "from": "parts.list", "to": "office.parts" },
+    { "from": "equipment.list", "to": "check.parts" },
+    { "from": "shell.list", "to": "check.against" }
+  ],
+  "outputs": ["office.building", "office.mesh", "check.report", "check.clashes"]
+}
