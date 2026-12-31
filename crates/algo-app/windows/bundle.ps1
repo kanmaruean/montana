@@ -19,7 +19,7 @@ try {
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
     # With the C runtime inside, so that the PC needs no Visual C++ Redistributable.
     $env:RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
-    Invoke-Cargo build --release -p algo-app --bin montana-app
+    Invoke-Cargo build --release -p algo-app --bin montana-app --example notices
     $version = (Invoke-Cargo pkgid -p algo-app) -replace '.*[#@]', ''
     $machine = ((& rustc -vV) -match '^host: ') -replace '^host: ([^-]+)-.*', '$1'
 
@@ -32,6 +32,8 @@ try {
     New-Item -ItemType Directory -Force $folder | Out-Null
     Copy-Item -LiteralPath (Join-Path $target 'release\montana-app.exe') (Join-Path $folder 'Montana.exe')
     Copy-Item -LiteralPath 'LICENSE' (Join-Path $folder 'LICENSE.txt')
+    & (Join-Path $target 'release\examples\notices.exe') $folder
+    if ($LASTEXITCODE -ne 0) { throw 'writing the licence notices failed' }
     Compress-Archive -LiteralPath $folder -DestinationPath $zip
     Write-Output "Built $zip"
 }

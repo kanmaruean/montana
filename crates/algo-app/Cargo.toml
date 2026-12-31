@@ -8,6 +8,11 @@ license.workspace = true
 name = "montana-app"
 path = "src/main.rs"
 
+# Its tests see whether every library in the app has a licence text to go with the downloads.
+[[example]]
+name = "notices"
+test = true
+
 [dependencies]
 algo-cli.workspace = true
 algo-graph.workspace = true

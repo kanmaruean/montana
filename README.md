@@ -111,7 +111,7 @@ crates/algo-app/linux/bundle.sh
 cargo run --release -p algo-app -- examples/twisted_tower.json
 ```
 
-The packages land in `target/release/bundle`. They are not signed for others: on another Mac or PC the system warns about them or refuses to open them.
+The packages land in `target/release/bundle`. They are not signed for others: on another Mac or PC the system warns about them or refuses to open them. Each carries the licences of the libraries in it (`THIRD-PARTY-NOTICES.txt` and `RUST-LIBRARY-NOTICES.html`, inside the app in `Contents/Resources` on macOS): keep them in when you pass one on. The program alone, as cargo builds it, comes without them.
 
 - **Windows** needs the Microsoft Edge WebView2 Runtime. Windows 11 has it; the app says where to get it if it is missing.
 - **Linux** needs GTK 3 and WebKitGTK 4.1. To build on Debian or Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`. A package runs on systems with a C library at least as new as the one it was built on. If the window stays blank with an NVIDIA card, try starting it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
