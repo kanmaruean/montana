@@ -72,3 +72,31 @@ jobs:
       - name: Window test (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a dbus-run-session -- cargo test -p algo-app --test window -- --ignored
+
+      # Builds what people get, and looks inside for the licences that have to go with it.
+      - name: Download and its notices
+        shell: bash
+        run: |
+          bundle=target/release/bundle
+          case "$RUNNER_OS" in
+          macOS)
+            crates/algo-app/macos/bundle.sh
+            codesign --verify --strict "$bundle/Montana.app"
+            inside=$bundle/Montana.app/Contents/Resources
+            ;;
+          Windows)
+            powershell -ExecutionPolicy Bypass -File 'crates\algo-app\windows\bundle.ps1'
+            unzip -q "$bundle"/Montana-*.zip -d unpacked
+            inside=unpacked/Montana
+            ;;
+          Linux)
+            crates/algo-app/linux/bundle.sh
+            mkdir unpacked
+            tar -xzf "$bundle"/montana-app-*.tar.gz -C unpacked --strip-components=1
+            inside=unpacked
+            ;;
+          esac
+          ls -l "$inside"
+          grep -q "Permission is hereby granted" "$inside"/LICENSE*
+          grep -q "Liberation Sans: OFL-1.1" "$inside/THIRD-PARTY-NOTICES.txt"
+          grep -q "The Rust Standard Library" "$inside/RUST-LIBRARY-NOTICES.html"

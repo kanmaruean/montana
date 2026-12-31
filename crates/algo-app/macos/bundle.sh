@@ -10,7 +10,7 @@ target=${CARGO_TARGET_DIR:-target}
 app="$target/release/bundle/Montana.app"
 iconset="$target/release/bundle/Montana.iconset"
 
-cargo build --release -p algo-app --bin montana-app --example icon
+cargo build --release -p algo-app --bin montana-app --example icon --example notices
 version=$(cargo pkgid -p algo-app | sed 's/.*[#@]//')
 
 rm -rf "$app" "$iconset"
@@ -23,6 +23,9 @@ plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 "$target/release/examples/icon" "$iconset"
 iconutil --convert icns --output "$app/Contents/Resources/Montana.icns" "$iconset"
 rm -rf "$iconset"
+
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+"$target/release/examples/notices" "$app/Contents/Resources"
 
 codesign --force --sign - "$app"
 echo "Built $app"
