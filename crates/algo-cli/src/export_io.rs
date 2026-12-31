@@ -6,7 +6,7 @@ use std::sync::Arc;
 use algo_core::drawing::{Drawing, Image, render_drawing_png, write_dxf, write_pdf, write_svg};
 use algo_core::export::{write_glb, write_mesh_step_faceted, write_obj, write_stl_binary};
 use algo_core::ifc::write_ifc;
-use algo_core::{RenderOptions, render_mesh_png, write_step};
+use algo_core::{Mesh, PointCloud, RenderOptions, render_scene_png, write_step};
 use algo_graph::EvalOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +132,10 @@ fn sheet_note(kind: ExportKind, sheet: Option<&str>) -> Option<String> {
     sheet.filter(|_| kind == ExportKind::Dxf).map(|_| "a DXF file holds every sheet of the drawing; one alone can be written as PDF, SVG or PNG".to_string())
 }
 
-/// What a PNG render of a graph shows: its solids and meshes, or its drawing when it outputs
+/// What a PNG render of a graph shows: its solids, meshes and scans, or its drawing when it outputs
 /// nothing solid or a sheet is asked for.
 pub enum Picture {
-    Model(algo_core::Mesh),
+    Model(Mesh, Vec<PointCloud>),
     Drawing(Drawing),
 }
 
@@ -145,17 +145,21 @@ impl Picture {
             eval_output.outputs.iter().flat_map(|(_, tree)| tree.iter_items()).any(f)
         };
         use algo_core::Value;
-        let flat = any(|v| matches!(v, Value::Drawing(_))) && !any(|v| matches!(v, Value::Mesh(_) | Value::Brep(_)));
+        let flat = any(|v| matches!(v, Value::Drawing(_))) && !any(|v| matches!(v, Value::Mesh(_) | Value::Brep(_) | Value::Cloud(_)));
         if flat || sheet.is_some() {
             return drawing_of(eval_output, sheet).map(Self::Drawing);
         }
-        eval_output.collect_merged_mesh().map(Self::Model)
+        let items = eval_output.outputs.iter().flat_map(|(_, tree)| tree.iter_items());
+        let clouds: Vec<PointCloud> = items.filter_map(|v| v.as_cloud().ok().cloned()).collect();
+        let solid = any(|v| matches!(v, Value::Mesh(_) | Value::Brep(_) | Value::Building(_)));
+        let mesh = if solid || clouds.is_empty() { eval_output.collect_merged_mesh()? } else { Mesh::empty() };
+        Ok(Self::Model(mesh, clouds))
     }
 
     /// `options.view` and the wireframe only matter for a model.
     pub fn write_png<W: Write>(&self, options: RenderOptions, writer: &mut W) -> Result<(), String> {
         match self {
-            Self::Model(mesh) => render_mesh_png(mesh, options, writer),
+            Self::Model(mesh, clouds) => render_scene_png(mesh, &clouds.iter().collect::<Vec<_>>(), options, writer),
             Self::Drawing(d) => render_drawing_png(d, options.width, options.height, writer),
         }
         .map_err(|e| e.to_string())

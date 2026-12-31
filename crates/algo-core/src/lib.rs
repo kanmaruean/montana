@@ -35,6 +35,7 @@ pub mod render;
 pub mod revit_import;
 mod ring_fill;
 mod ruled_face;
+pub mod scan;
 pub mod section;
 pub mod step_import;
 mod step_revolution;
@@ -80,7 +81,8 @@ pub use multipipe::{
 pub use random::{Rng, populate_mesh};
 pub use plane::{Plane, RigidMove};
 pub use physics::{EdgeGoals, FormCurve, FormFindInput, FormFindResult, FormMesh, MeshGoals, Spring, DEFAULT_WORK_BUDGET, form_find, mesh_boundary_points};
-pub use render::{CameraView, RenderOptions, render_mesh_png};
+pub use render::{CameraView, RenderOptions, render_mesh_png, render_scene_png};
+pub use scan::PointCloud;
 pub use section::SectionShape;
 pub use tree::{DataPath, DataTree, zip_longest};
 pub use value::{Value, ValueType};

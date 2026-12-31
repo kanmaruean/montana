@@ -164,6 +164,7 @@ pub fn json_to_single_value(json: &JsonValue, expected: ValueType) -> std::resul
         }
         ValueType::Curve
         | ValueType::Mesh
+        | ValueType::Cloud
         | ValueType::Brep
         | ValueType::Drawing
         | ValueType::Building

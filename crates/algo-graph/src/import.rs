@@ -161,6 +161,9 @@ impl NodeOp for ImportMeshNode {
                     "" | "auto" if is_drawing(&bytes) => {
                         return Err(CoreError::InvalidParameter("this is a DXF drawing: use `import_dxf`".into()));
                     }
+                    "" | "auto" if algo_core::scan::is_scan(&bytes) => {
+                        return Err(CoreError::InvalidParameter("this is a PLY or E57 file: use `import_scan`".into()));
+                    }
                     "" | "auto" => FileFormat::detect(&bytes).ok_or_else(|| {
                         CoreError::InvalidParameter("could not tell the file's format: it is neither OBJ nor STL (set `format`)".into())
                     })?,

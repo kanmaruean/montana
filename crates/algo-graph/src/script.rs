@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use algo_core::{
-    Brep, Building, CoreError, DataPath, DataTree, Drawing, LoadCase, Mesh, Plane, Polyline, Value, ValueType, zip_longest,
+    Brep, Building, CoreError, DataPath, DataTree, Drawing, LoadCase, Mesh, Plane, PointCloud, Polyline, Value, ValueType, zip_longest,
 };
 use glam::DVec3;
 use rhai::{AST, Array, Dynamic, Engine, EvalAltResult, ImmutableString, Position, Scope};
@@ -525,6 +525,10 @@ struct ScriptBrep(Rc<Brep>);
 #[derive(Debug, Clone)]
 struct ScriptDrawing(Rc<Drawing>);
 
+/// Scripts can pass a scan on, but not look inside it. Copies share the points.
+#[derive(Debug, Clone)]
+struct ScriptCloud(PointCloud);
+
 /// Scripts can pass a building on, but not look inside it.
 #[derive(Debug, Clone)]
 struct ScriptBuilding(Rc<Building>);
@@ -543,6 +547,7 @@ fn value_to_dynamic(value: &Value) -> Dynamic {
         Value::Plane(p) => Dynamic::from(ScriptPlane(*p)),
         Value::Curve(c) => Dynamic::from(ScriptCurve(Rc::new(c.clone()))),
         Value::Mesh(m) => Dynamic::from(ScriptMesh(Rc::new(m.clone()))),
+        Value::Cloud(c) => Dynamic::from(ScriptCloud(c.clone())),
         Value::Brep(b) => Dynamic::from(ScriptBrep(Rc::new(b.clone()))),
         Value::Drawing(d) => Dynamic::from(ScriptDrawing(Rc::new(d.clone()))),
         Value::Building(b) => Dynamic::from(ScriptBuilding(Rc::new(b.clone()))),
@@ -654,6 +659,9 @@ fn scalar_to_value(engine: &Engine, value: Dynamic, copied: &mut usize) -> Resul
     if value.is::<ScriptDrawing>() {
         let drawing = unshare(value.cast::<ScriptDrawing>().0, |d| d.entities.len(), copied)?;
         return Ok(Value::Drawing(drawing));
+    }
+    if value.is::<ScriptCloud>() {
+        return Ok(Value::Cloud(value.cast::<ScriptCloud>().0));
     }
     if value.is::<ScriptBuilding>() {
         let building = unshare(value.cast::<ScriptBuilding>().0, |b| b.part_count(), copied)?;

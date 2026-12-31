@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use algo_core::drawing::{Arrange, Drawing, Layer, Linetype, Shape, join_sheets, layer_name, sheet};
-use algo_core::{Brep, BrepStats, Building, DataTree, MemberKind, Mesh, MeshStats, Value};
+use algo_core::{Brep, BrepStats, Building, DataTree, MemberKind, Mesh, MeshStats, PointCloud, Value};
 use serde::Serialize;
 
 use crate::error::{GraphError, Result, ValidationIssue, ValidationReport};
@@ -58,6 +58,9 @@ pub struct OutputSummary {
     /// Size, scale and layers of the output's drawings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing_stats: Option<Vec<DrawingStats>>,
+    /// Points and size of the output's scans, one for each cloud.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_stats: Option<Vec<CloudStats>>,
     /// Members, walls, slabs and storeys of the output's buildings, taken together.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub building_stats: Option<BuildingStats>,
@@ -119,6 +122,22 @@ impl DrawingStats {
             blocks,
             sheets: sheets.collect(),
         }
+    }
+}
+
+/// What a point cloud holds.
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudStats {
+    pub points: usize,
+    pub colored: bool,
+    /// The lowest and highest corner of the box around it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corners: Option<[[f64; 3]; 2]>,
+}
+
+impl CloudStats {
+    fn of(c: &PointCloud) -> Self {
+        Self { points: c.len(), colored: c.colors().is_some(), corners: c.bbox().map(|b| [b.min, b.max]) }
     }
 }
 
@@ -225,11 +244,13 @@ impl OutputSummary {
         let mut brep_agg: Option<BrepStats> = None;
         let mut drawings = Vec::new();
         let mut buildings = Vec::new();
+        let mut clouds = Vec::new();
         for v in tree.iter_items() {
             types.insert(v.value_type().to_string());
             match v {
                 Value::Drawing(d) => drawings.push(DrawingStats::of(d)),
                 Value::Building(b) => buildings.push(b.clone()),
+                Value::Cloud(c) => clouds.push(CloudStats::of(c)),
                 Value::Mesh(m) if geometry => meshes.push(m.clone()),
                 Value::Brep(b) if geometry => {
                     let s = b.stats();
@@ -284,6 +305,7 @@ impl OutputSummary {
             combined_mesh_stats,
             brep_stats: brep_agg,
             drawing_stats: Some(drawings).filter(|d| !d.is_empty()),
+            cloud_stats: Some(clouds).filter(|c| !c.is_empty()),
             building_stats: Some(buildings)
                 .filter(|b| !b.is_empty())
                 .and_then(|b| Building::merge(b, 1.0).ok())
@@ -467,6 +489,9 @@ impl EvalOutput {
             }
         }
         if owned_meshes.is_empty() {
+            if self.outputs.iter().flat_map(|(_, tree)| tree.iter_items()).any(|v| matches!(v, Value::Cloud(_))) {
+                return Err("the graph outputs a scan's points, which this format can't hold; export a `scan_section` or `scan_picture` as DXF, SVG or PDF, or the scan's `mesh`".into());
+            }
             return Err("graph evaluation produced no mesh or B-Rep geometry".into());
         }
         let refs: Vec<&Mesh> = owned_meshes.iter().collect();

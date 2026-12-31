@@ -221,6 +221,7 @@ impl Source {
             Value::Mesh(m) => Ok(Self::from_mesh(m)),
             Value::Brep(b) => Self::from_brep(b, tolerance),
             Value::Curve(c) => Ok(Self { curve: Some(c.clone()), ..Self::empty() }),
+            Value::Cloud(_) => Err(bad("a scan's points can't be drawn as a solid: use `scan_section` to cut a cloud and `scan_picture` to show it straight on")),
             other => Err(bad(format!("only meshes, B-Rep solids and curves can be drawn, got a {}", other.value_type()))),
         }
     }

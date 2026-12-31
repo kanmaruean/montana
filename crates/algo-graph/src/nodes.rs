@@ -243,6 +243,12 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::import::ImportStepNode);
     reg.register(crate::import_ifc::ImportIfcNode);
     reg.register(crate::import::ImportRevitNode);
+    reg.register(crate::scan::ImportScanNode);
+    reg.register(crate::scan::ScanScaleNode);
+    reg.register(crate::scan::ScanLevelNode);
+    reg.register(crate::scan::ScanCropNode);
+    reg.register(crate::scan::ScanSectionNode);
+    reg.register(crate::scan::ScanPictureNode);
 
     // Climate & energy (Ladybug / Honeybee-style)
     reg.register(WeatherClearSkyNode);
