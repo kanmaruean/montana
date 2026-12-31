@@ -86,7 +86,7 @@ jobs:
             ;;
           Windows)
             powershell -ExecutionPolicy Bypass -File 'crates\algo-app\windows\bundle.ps1'
-            unzip -q "$bundle"/Montana-*.zip -d unpacked
+            powershell -Command "Expand-Archive (Get-Item $bundle/Montana-*.zip).FullName unpacked"
             inside=unpacked/Montana
             ;;
           Linux)
