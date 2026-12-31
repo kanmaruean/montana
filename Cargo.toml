@@ -45,6 +45,8 @@ truck-topology = "0.6"
 # from release to release, so the version is fixed: read its changelog and run the checks in
 # `revit_import/tests.rs` before raising it.
 rvt = { version = "=0.31.0", default-features = false, features = ["unstable-research"] }
+# Reads E57 files of laser scanners (MIT, pure Rust, no unsafe code).
+e57 = "0.11"
 # Constrained Delaunay triangulation, which truck meshes its faces with too.
 spade = "2.15"
 # Pure-Rust embedded scripting for the `script` nodes. No default features: no random hash

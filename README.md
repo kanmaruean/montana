@@ -6,7 +6,7 @@
 
 An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP server written in pure Rust.
 
-> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 206-operator reference, and MCP workflow.
+> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 212-operator reference, and MCP workflow.
 
 ## Highlights
 
@@ -31,6 +31,7 @@ An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP ser
 - **Comparing Issues**: hold a drawing set against the issue before it, a DXF file or another drawing (`compare_issues`). It lists what changed on each sheet, draws revision clouds round it, and fills in the rows of the revision tables. Drawings that look the same have no clouds, however their files are ordered, and a sheet with another number is found again by what is on it.
 - **Signal Diagrams**: how devices are connected, drawn from a list of devices with their ports and a list of cables (`signal_diagram`), for audio, video, network and control systems. Devices are placed from left to right as the signals run, in frames by room or rack; every cable finds its own way round them, crosses others only at right angles and carries its label at both ends. A port used twice, a cable to a device that is not there or a plug in the wrong kind of port is named before anything is drawn. Colours, line types, labels and layers are yours, and any device can be placed by hand.
 - **Your Office's Template**: read a sheet out of a DXF file of your own and put new drawings on it, with border, title block, logos, fonts, line weights and dimension styles as they are there (`dxf_sheet`, `drawing_layers`, `style_from`). An architect's plan can stay in its own DWG and be referenced, whole or clipped (`import_dxf`, `drawing_xref`).
+- **3D Scans**: draw over something that is already built. `import_scan` reads point clouds and surfaces from PLY files (what COLMAP and other photo reconstruction programs write) and E57 files (what laser scanners' programs exchange). `scan_scale` gives a scan its true size from one distance you measured, `scan_level` finds the floor and the walls and stands it upright, `scan_crop` takes out one room, `scan_section` cuts plans and sections with the walls as real lines, and `scan_picture` lays a floor or wall straight on, at true size, under your drawing (DXF, SVG, PDF). Click places on a scan with Read points in `montana preview`.
 - **File Import**: bring in parts you already have. `import_step` reads STEP files (AP203/AP214/AP242) as exact B-Rep solids: planes, cylinders, cones, spheres, tori, B-spline and NURBS surfaces, extrusions and revolutions come in exact, units are converted to millimetres and assembly parts are placed where the file puts them, so an imported part can be cut, joined, latticed and exported to STEP again. `import_mesh` reads OBJ (objects and groups, polygons triangulated) and binary or ASCII STL. `import_ifc` reads the IFC files product makers and building programs export (IFC2x3, IFC4, IFC4x3): every object as a coloured mesh in mm with its name, type, materials, size and properties, ready for `orient` and `drawing_view`. `import_revit` reads Revit families (`.rfa`, Revit 2015 to 2027) without Revit, as coloured meshes with the type and its parameters. Pass a file with `--file NODE.file=part.step`, the MCP tools' `files` argument, or the Open file button in `montana preview`.
 - **Loops**: a `loop_start` / `loop_end` pair repeats the nodes between them, carrying up to four data slots from pass to pass, with a pass count, an early `stop` condition, optional history of every pass, and nesting. The graph stays a validated DAG.
 - **Everyday Geometry**: `mirror`, `orient` (from plane to plane) and `polar_array` for points, curves, meshes and exact solids alike; planes as their own wire type (`plane`, `plane_3pt`, or typed as `"XY"`); circular arcs by angle, three points or start direction (`arc`, `arc_3pt`, `arc_tangent`); `offset_curve` with sharp or round corners, trimmed where it would cross itself; and vector maths (`vector_between`, `vector_unit`, `vector_cross`, `vector_angle`, ...).
@@ -122,7 +123,7 @@ The app is a program of its own, `montana-app`. AI tools reach its windows throu
 ## Quick Start
 
 ```bash
-# Discover all 206 operators as JSON
+# Discover all 212 operators as JSON
 montana catalog --json
 
 # Validate a parametric graph (supports '-' for stdin)
@@ -204,6 +205,9 @@ montana eval examples/import_step_bracket.json --file part.file=examples/files/a
 montana eval examples/import_stl_lattice.json --file part.file=examples/files/angle_bracket.stl --out out/bracket_lattice.stl
 montana eval examples/import_ifc_speaker.json --file part.file=examples/files/wall_speaker.ifc --out out/speaker.dxf
 
+# Turn a 3D scan of a room into a plan to draw over
+montana eval examples/scan_room_plan.json --file scan.file=examples/files/studio_scan.ply --out out/studio.dxf
+
 # Look over and edit a graph in your browser (live 3D view, sliders, Save writes the file back)
 montana preview examples/twisted_tower.json
 
@@ -247,7 +251,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
 ## Workspace Layout
 
 - `crates/algo-core`: Pure geometry (`Polyline`, `Mesh`, `Brep`, `BBox`, `MeshStats`), `DataTree<T>`, BSP-tree CSG, MultiPipe SDF Surface Nets, OBJ/STL/GLB/STEP exporters, 2D drawings (sheets with viewports, blocks, title blocks) with DXF/SVG/PDF writers, buildings (frames, walls, slabs, stairs, rooms, equipment) with an IFC writer and schedules, parts lists and nested cutting sheets, OBJ/STL/STEP/IFC/Revit family/DXF readers, and headless PNG renderer.
-- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 206 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), building schedules (`schedules.rs`), the clash check (`clash.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
+- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 212 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), building schedules (`schedules.rs`), the clash check (`clash.rs`), 3D scans (`scan.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
 - `crates/algo-cli`: Command-line interface (`montana`) and stdio MCP server, and the preview server as a library.
 - `crates/algo-app`: Desktop app (`montana-app`) around the preview, with its icon and the packaging for each system.
 - `docs/AI_GUIDE.md`: Complete parametric design manual for AI agents.
@@ -314,6 +318,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
   - `import_step_bracket.json` — An angle bracket read from a STEP file (`examples/files/angle_bracket.step`) as an exact solid, with a cable hole cut through it (→ `.step`)
   - `import_stl_lattice.json` — The same bracket read from an STL file (`examples/files/angle_bracket.stl`) and filled with an octet lattice inside a skin (→ `.stl`)
   - `import_ifc_speaker.json` — A wall speaker read from an IFC file (`examples/files/wall_speaker.ifc`) and drawn from the top, front and side (→ `.dxf`)
+  - `scan_room_plan.json` — A photo scan of a made-up studio (`examples/files/studio_scan.ply`) given its true size from two measured widths, stood upright and turned into a plan and a section to draw over, with a new partition drawn in (`scan_scale`, `scan_level`, `scan_section`, `scan_picture` → `.dxf`)
   - `rounded_tray.json` — A box hollowed into 3 mm walls with the top open, outer and inner corners rounded so the wall keeps its thickness, then measured (`brep_shell`, `brep_fillet`, `brep_measure` → `.step`)
   - `chamfered_bracket.json` — An extruded angle bracket with its inside corner filleted and its outer edges chamfered (`brep_fillet`, `brep_chamfer`, `brep_edges` → `.step`)
   - `mould_cavity.json` — A part with every edge rounded, grown by a 0.5 mm clearance and cut out of a mould block (`brep_fillet`, `brep_offset`, `brep_difference` → `.step`)

@@ -163,7 +163,7 @@ textarea.invalid, input.invalid { border-color: var(--error); }
   pointer-events: none;
 }
 .view-help.warn { padding: 5px 9px; border-radius: 4px; background: rgba(36, 40, 45, 0.9); color: var(--warn); font-size: 12px; }
-#pull.on { border-color: var(--accent); color: var(--accent); }
+#pull.on, #read.on { border-color: var(--accent); color: var(--accent); }
 .pull-label {
   position: absolute;
   padding: 2px 7px;
@@ -174,6 +174,19 @@ textarea.invalid, input.invalid { border-color: var(--error); }
   white-space: pre;
   pointer-events: none;
 }
+.read-box {
+  position: absolute;
+  left: 10px;
+  bottom: 34px;
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: rgba(36, 40, 45, 0.9);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.9;
+}
+.read-box button { margin-left: 6px; }
+#gl.reading { cursor: crosshair; }
 #view.stale #gl { opacity: 0.55; }
 
 /* Info panel */
@@ -485,14 +498,14 @@ textarea.invalid, input.invalid { border-color: var(--error); }
   width: 8px;
   height: 8px;
   transform: rotate(45deg);
-  border: 1.5px solid var(--tc);
+  border: 1.5px solid var(--tc, #8b949e);
   background: #262b31;
   cursor: crosshair;
 }
 .gport .dot::before { content: ""; position: absolute; inset: -6px; }
 .gport.in .dot { left: -5px; top: 7px; }
-.gport.out .dot { right: -5px; background: var(--tc); }
-.gport.in.wired .dot, .gport.in.set .dot { background: var(--tc); }
+.gport.out .dot { right: -5px; background: var(--tc, #8b949e); }
+.gport.in.wired .dot, .gport.in.set .dot { background: var(--tc, #8b949e); }
 .gport.in.needed .dot { border-color: var(--error); }
 .gport .dot:hover { box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.18); }
 .graph.wiring .gport .dot { opacity: 0.3; }
@@ -577,16 +590,17 @@ textarea.invalid, input.invalid { border-color: var(--error); }
 .t-curve { --tc: #e38b6c; }
 .t-mesh { --tc: #c4c8cc; }
 .t-brep { --tc: #e5c560; }
+.t-cloud { --tc: #69c2c9; }
 .t-drawing { --tc: #c9a58a; }
 .t-building { --tc: #8fb7a3; }
 .t-load_case { --tc: #d07f8e; }
 .t-any { --tc: #8b949e; }
 
-.gwire .line { fill: none; stroke: var(--tc); stroke-width: 2; opacity: 0.72; }
+.gwire .line { fill: none; stroke: var(--tc, #8b949e); stroke-width: 2; opacity: 0.72; }
 .gwire .hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; }
 .gwire:hover .line, .gwire.near .line { opacity: 1; stroke-width: 2.5; }
 .gwire.sel .line { stroke: #fff; opacity: 1; stroke-width: 3; stroke-dasharray: 7 4; }
-.gwire-temp { fill: none; stroke: var(--tc); stroke-width: 2.5; stroke-dasharray: 5 4; pointer-events: none; }
+.gwire-temp { fill: none; stroke: var(--tc, #8b949e); stroke-width: 2.5; stroke-dasharray: 5 4; pointer-events: none; }
 
 /* Add-node palette and right-click menu */
 .graph-palette {

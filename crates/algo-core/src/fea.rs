@@ -524,7 +524,7 @@ fn local_mechanism(mut block: [[f64; 3]; 3], restrained: &[bool], max_diag: f64)
 }
 
 /// Eigenvalues and unit eigenvectors of a symmetric 3x3 matrix by cyclic Jacobi rotations.
-fn symmetric_eigen3(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
+pub(crate) fn symmetric_eigen3(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..50 {
         let off = a[0][1].abs() + a[0][2].abs() + a[1][2].abs();

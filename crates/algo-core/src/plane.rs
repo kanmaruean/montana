@@ -215,10 +215,11 @@ impl RigidMove {
             Value::Plane(p) => Value::Plane(self.plane(p)?),
             Value::Curve(c) => Value::Curve(self.curve(c)?),
             Value::Mesh(m) => Value::Mesh(self.mesh(m)?),
+            Value::Cloud(c) => Value::Cloud(c.map(|p| self.point(p))?),
             Value::Brep(b) => Value::Brep(b.moved(self)?),
             other => {
                 return Err(bad(format!(
-                    "cannot move a {}; wire in points, vectors, planes, curves, meshes or B-Rep solids (a typed-in list of points is written [[x, y, z]])",
+                    "cannot move a {}; wire in points, vectors, planes, curves, meshes, scans or B-Rep solids (a typed-in list of points is written [[x, y, z]])",
                     other.value_type()
                 )));
             }

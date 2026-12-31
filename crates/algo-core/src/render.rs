@@ -4,7 +4,8 @@ use std::io::Write;
 use glam::DVec3;
 
 use crate::error::{CoreError, Result};
-use crate::geometry::Mesh;
+use crate::geometry::{BBox, Mesh};
+use crate::scan::PointCloud;
 
 /// Camera presets for headless CAD inspection previews.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,13 +170,18 @@ impl OrthoCamera {
 
 /// Render a triangle mesh to an RGB PNG using a pure-Rust Z-buffer software rasterizer.
 pub fn render_mesh_png<W: Write>(mesh: &Mesh, opts: RenderOptions, writer: &mut W) -> Result<()> {
+    render_scene_png(mesh, &[], opts, writer)
+}
+
+/// [`render_mesh_png`] with the points of scans among the triangles.
+pub fn render_scene_png<W: Write>(mesh: &Mesh, clouds: &[&PointCloud], opts: RenderOptions, writer: &mut W) -> Result<()> {
     if opts.width < 32 || opts.height < 32 || opts.width > 4096 || opts.height > 4096 {
         return Err(CoreError::InvalidParameter(format!(
             "render dimensions must be between 32 and 4096, got {}x{}",
             opts.width, opts.height
         )));
     }
-    if mesh.faces().is_empty() {
+    if mesh.faces().is_empty() && clouds.iter().all(|c| c.is_empty()) {
         return Err(CoreError::InvalidParameter(
             "cannot render an empty mesh".into(),
         ));
@@ -184,6 +190,12 @@ pub fn render_mesh_png<W: Write>(mesh: &Mesh, opts: RenderOptions, writer: &mut 
     let w = opts.width as usize;
     let h = opts.height as usize;
     let mut fb = Framebuffer::new(w, h, [245, 247, 250]);
+
+    // Stray points of a scan don't count, or they would make everything else tiny; compute once.
+    let clouds: Vec<(&PointCloud, BBox)> = clouds
+        .iter()
+        .filter_map(|&c| Some((c, c.main_bbox()?)))
+        .collect();
 
     match opts.view {
         CameraView::Quad => {
@@ -229,7 +241,7 @@ pub fn render_mesh_png<W: Write>(mesh: &Mesh, opts: RenderOptions, writer: &mut 
             ];
 
             for (view, vp) in panes {
-                render_viewport(&mut fb, mesh, view, vp, opts.wireframe);
+                render_viewport(&mut fb, mesh, &clouds, view, vp, opts.wireframe);
             }
 
             // Crisp 2px dividers between quad viewports.
@@ -247,6 +259,7 @@ pub fn render_mesh_png<W: Write>(mesh: &Mesh, opts: RenderOptions, writer: &mut 
             render_viewport(
                 &mut fb,
                 mesh,
+                &clouds,
                 single,
                 Viewport {
                     x0: 0,
@@ -274,15 +287,18 @@ pub fn render_mesh_png<W: Write>(mesh: &Mesh, opts: RenderOptions, writer: &mut 
 fn render_viewport(
     fb: &mut Framebuffer,
     mesh: &Mesh,
+    clouds: &[(&PointCloud, BBox)],
     view: CameraView,
     vp: Viewport,
     wireframe: bool,
 ) {
     let (label, cam) = OrthoCamera::for_view(view);
-    let bbox = match mesh.bbox() {
-        Some(b) => b,
-        None => return,
-    };
+    let boxes = mesh.bbox().into_iter().chain(clouds.iter().map(|&(_, b)| b));
+    let bbox = boxes.reduce(|a, b| BBox {
+        min: [0, 1, 2].map(|k| a.min[k].min(b.min[k])),
+        max: [0, 1, 2].map(|k| a.max[k].max(b.max[k])),
+    });
+    let Some(bbox) = bbox else { return };
     let center = DVec3::from_array(bbox.center());
 
     // Project all vertices once for this viewport (mild perspective for Hero, ortho for CAD views).
@@ -292,20 +308,34 @@ fn render_viewport(
         .map(|&v| cam.project(v, center))
         .collect();
 
-    let projected: Vec<DVec3> = if view == CameraView::Hero {
-        let radius = DVec3::from_array(bbox.size()).length() * 0.5;
-        let cam_dist = (radius * 2.6).max(1e-3);
-        raw_projected
-            .into_iter()
-            .map(|p| {
-                let depth = (cam_dist - p.z).max(1e-3);
-                let persp = cam_dist / depth;
-                DVec3::new(p.x * persp, p.y * persp, p.z)
-            })
-            .collect()
-    } else {
-        raw_projected
+    let radius = DVec3::from_array(bbox.size()).length() * 0.5;
+    let cam_dist = (radius * 2.6).max(1e-3);
+    let seen = |p: DVec3| {
+        if view != CameraView::Hero {
+            return p;
+        }
+        let depth = (cam_dist - p.z).max(1e-3);
+        let persp = cam_dist / depth;
+        DVec3::new(p.x * persp, p.y * persp, p.z)
     };
+    let projected: Vec<DVec3> = raw_projected.into_iter().map(seen).collect();
+    let total_cloud_points: usize = clouds.iter().map(|(c, _)| c.len()).sum();
+    let step = total_cloud_points.div_ceil(2_000_000).max(1);
+    let dots: Vec<(DVec3, [u8; 3])> = clouds
+        .iter()
+        .flat_map(|&(c, b)| {
+            let inside = move |p: DVec3| (0..3).all(|k| p[k] >= b.min[k] && p[k] <= b.max[k]);
+            let color = |i: usize| c.colors().map_or([120, 135, 155], |k| k[i]);
+            let points = c
+                .points()
+                .iter()
+                .enumerate()
+                .step_by(step)
+                .filter(move |(_, p)| inside(**p));
+            points.map(move |(i, p)| (*p, color(i)))
+        })
+        .map(|(p, color)| (seen(cam.project(p, center)), color))
+        .collect();
 
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -313,7 +343,7 @@ fn render_viewport(
     let mut max_y = f64::NEG_INFINITY;
     let mut min_z = f64::INFINITY;
     let mut max_z = f64::NEG_INFINITY;
-    for &p in &projected {
+    for p in projected.iter().copied().chain(dots.iter().map(|d| d.0)) {
         min_x = min_x.min(p.x);
         max_x = max_x.max(p.x);
         min_y = min_y.min(p.y);
@@ -402,6 +432,22 @@ fn render_viewport(
         let p2 = to_screen(projected[ic as usize]);
 
         rasterize_triangle(fb, p0, p1, p2, color, vp);
+    }
+
+    // The points of scans, as big as it takes for a surface of them to look closed.
+    if !dots.is_empty() {
+        let room = (vp.w * vp.h) as f64 * 0.5 / dots.len() as f64;
+        let size = room.sqrt().ceil().clamp(1.0, 3.0) as isize;
+        for (p, color) in &dots {
+            let (x, y, z) = to_screen(*p);
+            let (x, y) = (x.round() as isize - size / 2, y.round() as isize - size / 2);
+            for (i, j) in (0..size).flat_map(|j| (0..size).map(move |i| (x + i, y + j))) {
+                let inside = i >= vp.x0 as isize && i < (vp.x0 + vp.w) as isize && j >= vp.y0 as isize && j < (vp.y0 + vp.h) as isize;
+                if inside {
+                    fb.blit_pixel_depth(i as usize, j as usize, z, *color);
+                }
+            }
+        }
     }
 
     // Pass 2: draw depth-tested feature/crease edges (hiding flat coplanar diagonals for clean CAD readability).

@@ -20,8 +20,14 @@ pub const MAX_PREVIEW_SEGMENTS: usize = 4_000_000;
 /// Most vertices (mesh vertices, curve vertices and points) sent to the viewer over all layers.
 pub const MAX_PREVIEW_VERTICES: usize = 2_000_000;
 
+/// Most points of scans sent to the viewer over all layers; a bigger scan is shown thinned out,
+/// evenly, and says so. They don't count among the vertices.
+pub const MAX_PREVIEW_CLOUD_POINTS: usize = 3_000_000;
+
 /// Grey for faces without a colour, in a layer where other faces have one.
 const UNCOLORED_FACE: [u8; 3] = [205, 205, 200];
+/// And for points of scans without colours.
+const UNCOLORED_POINT: u8 = 110;
 
 /// The viewer draws in 32-bit floats. A scene whose f32 rounding is coarser than this (in model
 /// units, so about 8.4 m from the origin in millimetres) and than the fraction below of the
@@ -124,6 +130,9 @@ pub struct Layer {
     /// Points: xyz per point.
     #[serde(skip_serializing_if = "Positions::is_empty")]
     pub points: Positions,
+    /// The points of scans, drawn small and in their own colours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudData>,
     /// `[min, max]` corners over all geometry in the layer, in world coordinates (the positions
     /// are relative to the scene's origin).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,12 +157,22 @@ pub struct LineData {
     pub indices: Vec<u32>,
 }
 
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct CloudData {
+    pub positions: Positions,
+    /// RGB per point.
+    pub colors: Vec<u8>,
+    /// How many points the scans have, when not all are shown.
+    pub of: usize,
+}
+
 /// Running totals, so the limits hold over the whole scene.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Budget {
     pub triangles: usize,
     pub segments: usize,
     pub vertices: usize,
+    pub cloud_points: usize,
 }
 
 impl Budget {
@@ -165,7 +184,7 @@ impl Budget {
 impl Layer {
     #[cfg(test)]
     fn is_empty(&self) -> bool {
-        self.mesh.is_none() && self.lines.is_none() && self.solids.is_none() && self.points.is_empty()
+        self.mesh.is_none() && self.lines.is_none() && self.solids.is_none() && self.cloud.is_none() && self.points.is_empty()
     }
 }
 
@@ -204,6 +223,7 @@ pub fn build_layer_at(
     let mut face_colors: Vec<Option<[u8; 3]>> = Vec::new();
     let mut lines = LineData::default();
     let mut solids = LineData::default();
+    let mut cloud = CloudData::default();
     let mut cut_mesh = false;
     let mut cut_lines = false;
     let mut cut_letters = false;
@@ -260,6 +280,27 @@ pub fn build_layer_at(
                 match m.face_colors() {
                     Some(colors) => face_colors.extend(colors.iter().copied().map(Some)),
                     None => face_colors.extend(std::iter::repeat_n(None, m.faces().len())),
+                }
+            }
+            Value::Cloud(c) if c.is_empty() => {}
+            Value::Cloud(c) => {
+                cloud.of += c.len();
+                let room = MAX_PREVIEW_CLOUD_POINTS.saturating_sub(budget.cloud_points);
+                // While something is dragged a scan can be sparser too.
+                let room = if detail == Detail::Draft { room / 6 } else { room };
+                let shown = if room == 0 { continue } else { c.at_most(room) };
+                budget.cloud_points += shown.len();
+                for p in shown.points() {
+                    cloud.positions.push([p.x, p.y, p.z]);
+                }
+                match shown.colors() {
+                    Some(colors) => cloud.colors.extend(colors.iter().flatten()),
+                    None => cloud.colors.resize(cloud.positions.count() * 3, UNCOLORED_POINT),
+                }
+                // Stray points far off would make the rest too small to see.
+                if let Some(b) = c.main_bbox() {
+                    grow(&mut layer.bbox, b.min);
+                    grow(&mut layer.bbox, b.max);
                 }
             }
             Value::Curve(c) => {
@@ -348,7 +389,18 @@ pub fn build_layer_at(
     if !solids.indices.is_empty() {
         layer.solids = Some(solids);
     }
-    layer.cut = cut_mesh || cut_lines || cut_letters;
+    let left_out = cloud.of - cloud.positions.count();
+    if left_out > 0 && detail == Detail::Full {
+        layer.notes.push(format!(
+            "{} of the scan's {} points are shown: the preview shows at most {MAX_PREVIEW_CLOUD_POINTS} in all; everything else uses them all",
+            cloud.positions.count(),
+            cloud.of
+        ));
+    }
+    if !cloud.positions.is_empty() {
+        layer.cloud = Some(cloud);
+    }
+    layer.cut = left_out > 0 || cut_mesh || cut_lines || cut_letters;
     if cut_mesh {
         layer.notes.push(format!(
             "some meshes were left out: the preview shows at most {MAX_PREVIEW_TRIANGLES} triangles and {MAX_PREVIEW_VERTICES} vertices in all"
@@ -395,6 +447,9 @@ pub fn place_scene(layers: &mut [Layer]) -> [f64; 3] {
             l.positions.shift(origin);
         }
         layer.points.shift(origin);
+        if let Some(c) = &mut layer.cloud {
+            c.positions.shift(origin);
+        }
     }
     origin
 }
@@ -426,6 +481,7 @@ impl CachedLayer {
         start.triangles + self.used.triangles <= MAX_PREVIEW_TRIANGLES
             && start.segments + self.used.segments <= MAX_PREVIEW_SEGMENTS
             && start.vertices + self.used.vertices <= MAX_PREVIEW_VERTICES
+            && start.cloud_points + self.used.cloud_points <= MAX_PREVIEW_CLOUD_POINTS
     }
 }
 
@@ -487,6 +543,7 @@ impl<'a> SceneBuilder<'a> {
             self.budget.triangles += hit.used.triangles;
             self.budget.segments += hit.used.segments;
             self.budget.vertices += hit.used.vertices;
+            self.budget.cloud_points += hit.used.cloud_points;
             self.layers.push(hit.layer.clone());
             self.cache.layers.insert(
                 k,
@@ -506,6 +563,7 @@ impl<'a> SceneBuilder<'a> {
                 triangles: self.budget.triangles - start.triangles,
                 segments: self.budget.segments - start.segments,
                 vertices: self.budget.vertices - start.vertices,
+                cloud_points: self.budget.cloud_points - start.cloud_points,
             };
             self.cache.layers.insert(
                 k,
@@ -625,6 +683,14 @@ pub fn encode_binary(mut meta: JsonValue, layers: &[Layer], have: &BTreeSet<Stri
             }
             l["points"] = o;
         }
+        if let Some(c) = &layer.cloud {
+            let mut o = json!({ "count": c.positions.count() });
+            if !reuse {
+                o["positions"] = put_f32(&mut bin, &c.positions);
+                o["colors"] = put_u8(&mut bin, &c.colors);
+            }
+            l["cloud"] = o;
+        }
         if let Some(b) = layer.bbox {
             l["bbox"] = json!(b);
         }
@@ -661,7 +727,7 @@ pub fn encode_binary(mut meta: JsonValue, layers: &[Layer], have: &BTreeSet<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_core::{Mesh, Polyline};
+    use algo_core::{Mesh, PointCloud, Polyline};
     use algo_graph::eval::DEFAULT_BREP_TESSELLATION_TOL;
     use glam::DVec3;
 
@@ -787,6 +853,27 @@ mod tests {
         assert!(layer.mesh.is_none());
         assert_eq!(budget.vertices, MAX_PREVIEW_VERTICES);
         assert_eq!(layer.notes.len(), 2);
+    }
+
+    #[test]
+    fn scans_are_sent_with_their_colours_and_thinned_when_there_are_too_many_points() {
+        let points: Vec<DVec3> = (0..1000).map(|i| DVec3::new(f64::from(i), 0.0, 5.0)).collect();
+        let colored = PointCloud::new(points.clone(), Some(vec![[1, 2, 3]; 1000])).unwrap();
+        let plain = PointCloud::new(points, None).unwrap();
+        let tree = DataTree::from_list(vec![Value::Cloud(colored), Value::Cloud(plain)]);
+        let mut budget = Budget::default();
+        let layer = build_layer("s.cloud", "output", &tree, &mut budget);
+        let cloud = layer.cloud.as_ref().unwrap();
+        assert_eq!((cloud.positions.count(), budget.cloud_points, layer.notes.len()), (2000, 2000, 0));
+        assert_eq!((&cloud.colors[..3], cloud.colors[5999]), (&[1, 2, 3][..], UNCOLORED_POINT));
+        assert_eq!(layer.points.count(), 0);
+
+        let mut budget = Budget { cloud_points: MAX_PREVIEW_CLOUD_POINTS - 1500, ..Budget::default() };
+        let layer = build_layer("s.cloud", "output", &tree, &mut budget);
+        let cloud = layer.cloud.as_ref().unwrap();
+        assert_eq!((cloud.positions.count(), cloud.colors.len()), (1500, 4500));
+        assert!(layer.notes[0].starts_with("1500 of the scan's 2000 points"), "{:?}", layer.notes);
+        assert_eq!(budget.cloud_points, MAX_PREVIEW_CLOUD_POINTS);
     }
 
     #[test]

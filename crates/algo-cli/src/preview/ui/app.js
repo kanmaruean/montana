@@ -504,8 +504,8 @@ window.montanaWindow = {
 // them on the nodes; in Model view the Inputs card over the 3D view shows the same rows.
 // ---------------------------------------------------------------------------------------------
 
-const GEOMETRY_TYPES = new Set(['point', 'plane', 'curve', 'mesh', 'brep', 'drawing', 'building', 'any']);
-const WIRE_ONLY_TYPES = new Set(['curve', 'mesh', 'brep', 'drawing', 'building', 'load_case']);
+const GEOMETRY_TYPES = new Set(['point', 'plane', 'curve', 'mesh', 'brep', 'cloud', 'drawing', 'building', 'any']);
+const WIRE_ONLY_TYPES = new Set(['curve', 'mesh', 'brep', 'cloud', 'drawing', 'building', 'load_case']);
 
 // A node's outputs that can be drawn, by their path in the graph.
 function geometryOutputs(node) {
@@ -736,7 +736,7 @@ function openFileButton(ep, label) {
     title: 'Open a file from this computer',
     text: label,
     onclick: () => {
-      const picker = el('input', { type: 'file', accept: '.obj,.stl,.step,.stp,.p21,.ifc,.rfa,.dxf,.png,.jpg,.jpeg' });
+      const picker = el('input', { type: 'file', accept: '.obj,.stl,.step,.stp,.p21,.ifc,.rfa,.ply,.e57,.dxf,.png,.jpg,.jpeg' });
       picker.addEventListener('change', () => {
         const file = picker.files && picker.files[0];
         if (!file) return;
@@ -1202,6 +1202,10 @@ function decodeScene(buf) {
       flat.indices = view(Uint32Array, flat.indices);
     }
     if (l.points) l.points.positions = view(Float32Array, l.points.positions);
+    if (l.cloud) {
+      l.cloud.positions = view(Float32Array, l.cloud.positions);
+      l.cloud.colors = view(Uint8Array, l.cloud.colors);
+    }
   }
   // 8-byte numbers may start at any multiple of 4, so these are copies.
   const doubles = (ref) => new Float64Array(buf.slice(bin + ref.at, bin + ref.at + ref.len * 8));
@@ -1228,6 +1232,7 @@ function showResult(r) {
     $('view').classList.add('stale');
   }
   pullTool.update();
+  readTool.update();
   if (hadErrors || !r.ok) renderGraph(false);
   renderLayers(r.ok ? r.layers : null);
   renderOutputs(r);
@@ -1253,7 +1258,7 @@ function renderLayers(layers) {
   const host = $('layers');
   host.replaceChildren();
   if (!layers) { host.append(el('p', { class: 'empty', text: 'Fix the problems below to see the model.' })); return; }
-  const drawable = layers.filter((l) => l.mesh || l.lines || l.solids || l.points || (l.notes && l.notes.length));
+  const drawable = layers.filter((l) => l.mesh || l.lines || l.solids || l.points || l.cloud || (l.notes && l.notes.length));
   if (!drawable.length) { host.append(el('p', { class: 'empty', text: 'Nothing to draw.' })); return; }
   layers.forEach((layer, k) => {
     if (!drawable.includes(layer)) return;
@@ -1261,6 +1266,7 @@ function renderLayers(layers) {
     if (layer.mesh) parts.push(`${layer.mesh.triangles.toLocaleString()} triangles`);
     if (layer.lines) parts.push(`${layer.lines.segments.toLocaleString()} segments`);
     if (layer.points) parts.push(`${layer.points.count.toLocaleString()} points`);
+    if (layer.cloud) parts.push(`${layer.cloud.count.toLocaleString()} scan points`);
     const box = el('input', {
       type: 'checkbox',
       checked: !S.hiddenLayers.has(layer.endpoint),
@@ -1431,7 +1437,7 @@ const viewer = (() => {
     const msg = $('view-msg');
     msg.hidden = false;
     msg.textContent = 'This browser cannot draw the model: WebGL2 is not available. The node editor, inputs and outputs still work.';
-    return { setLayers() {}, fit() { return false; }, redraw() {}, setView() {}, keys() { return []; }, has() { return false; }, camera() { return null; }, setDots() {} };
+    return { setLayers() {}, fit() { return false; }, redraw() {}, setView() {}, keys() { return []; }, has() { return false; }, camera() { return null; }, setDots() {}, placeAt() { return null; }, hasPlaces() { return false; } };
   }
 
   function shader(type, src) {
@@ -1509,6 +1515,42 @@ const viewer = (() => {
       outColor = uColor;
     }`);
 
+  // The points of scans: small squares in colours of their own, bigger the nearer they are.
+  const cloudProg = program(`#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aCol;
+    uniform mat4 uMvp;
+    uniform float uScale; // pixels a length of 1 is at a distance of 1
+    uniform float uSize;  // how far points are apart
+    out vec3 vCol;
+    void main() {
+      gl_Position = uMvp * vec4(aPos, 1.0);
+      gl_PointSize = clamp(uSize * uScale / gl_Position.w, 1.5, 12.0);
+      vCol = aCol;
+    }`, `#version 300 es
+    precision mediump float;
+    in vec3 vCol;
+    out vec4 outColor;
+    void main() { outColor = vec4(vCol, 1.0); }`);
+
+  function cloudObject(layer) {
+    const { positions, colors } = layer.cloud;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const pb = buffer(gl.ARRAY_BUFFER, positions);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const cb = buffer(gl.ARRAY_BUFFER, colors);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindVertexArray(null);
+    // Points of a room lie on its surfaces, which have about the area of its box.
+    const [lo, hi] = layer.bbox || [[0, 0, 0], [1, 1, 1]];
+    const [x, y, z] = [0, 1, 2].map((k) => hi[k] - lo[k]);
+    const apart = Math.sqrt((2 * (x * y + y * z + z * x)) / Math.max(1, positions.length / 3));
+    return { endpoint: layer.endpoint, kind: 'cloud', vao, count: positions.length / 3, buffers: [pb, cb], apart, places: positions };
+  }
+
   function freeObjects(list) {
     for (const o of list) {
       if (o.vao) gl.deleteVertexArray(o.vao);
@@ -1539,7 +1581,7 @@ const viewer = (() => {
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       const ib = buffer(gl.ELEMENT_ARRAY_BUFFER, idx);
-      o = { endpoint: layer.endpoint, kind: 'mesh', vao, count: tris * 3, buffers: [pb, ib], indexed: true, edgeSource: { positions: pos, indices: idx } };
+      o = { endpoint: layer.endpoint, kind: 'mesh', vao, count: tris * 3, buffers: [pb, ib], indexed: true, places: pos, edgeSource: { positions: pos, indices: idx } };
     } else {
       const p = new Float32Array(tris * 9);
       const c = new Uint8Array(tris * 9);
@@ -1557,7 +1599,7 @@ const viewer = (() => {
       const cb = buffer(gl.ARRAY_BUFFER, c);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 0, 0);
-      o = { endpoint: layer.endpoint, kind: 'mesh', vao, count: tris * 3, buffers: [pb, cb], indexed: false, colored: true, edgeSource: { positions: pos, indices: idx } };
+      o = { endpoint: layer.endpoint, kind: 'mesh', vao, count: tris * 3, buffers: [pb, cb], indexed: false, colored: true, places: pos, edgeSource: { positions: pos, indices: idx } };
     }
     gl.bindVertexArray(null);
     return o;
@@ -1619,6 +1661,7 @@ const viewer = (() => {
         if (layer.mesh && layer.mesh.positions) objs.push(meshObject(layer));
         if (layer.lines && layer.lines.positions) objs.push(lineObject(layer.endpoint, layer.lines.positions, layer.lines.indices, null, 'lines'));
         if (layer.solids && layer.solids.positions) objs.push(lineObject(layer.endpoint, layer.solids.positions, layer.solids.indices, null, 'solids'));
+        if (layer.cloud && layer.cloud.positions) objs.push(cloudObject(layer));
         if (layer.points && layer.points.positions) objs.push(lineObject(layer.endpoint, layer.points.positions, null, null, 'points'));
       }
       // Colours follow the layer's place in the list, so they are set on every run.
@@ -1714,6 +1757,16 @@ const viewer = (() => {
     };
   }
 
+  // The place on a scan or mesh under the pointer, as world coordinates, or null.
+  function placeAt(pointer) {
+    const view = camera();
+    const lists = objects.filter((o) => o.places && !S.hiddenLayers.has(o.endpoint)).map((o) => o.places);
+    return Read.pick({ ...view, eye: eye() }, lists, pointer, origin);
+  }
+
+  // Whether there is a scan or a mesh to read places from.
+  const hasPlaces = () => objects.some((o) => o.places);
+
   // Points drawn over the layers: `points` is a flat list of world coordinates, null for none. With
   // `front` they show through the model.
   function setDots(name, points, { color, size, front } = {}) {
@@ -1795,6 +1848,16 @@ const viewer = (() => {
       }
     }
     gl.disable(gl.POLYGON_OFFSET_FILL);
+
+    gl.useProgram(cloudProg.p);
+    gl.uniformMatrix4fv(cloudProg.u.uMvp, false, mvp);
+    gl.uniform1f(cloudProg.u.uScale, h / (2 * Math.tan((20 * Math.PI) / 180)));
+    for (const o of visible) {
+      if (o.kind !== 'cloud') continue;
+      gl.uniform1f(cloudProg.u.uSize, o.apart);
+      gl.bindVertexArray(o.vao);
+      gl.drawArrays(gl.POINTS, 0, o.count);
+    }
 
     gl.useProgram(lineProg.p);
     gl.uniformMatrix4fv(lineProg.u.uMvp, false, mvp);
@@ -1886,7 +1949,84 @@ const viewer = (() => {
 
   buildGrid();
   redraw();
-  return { setLayers, fit, redraw, setView, keys, has, camera, setDots };
+  return { setLayers, fit, redraw, setView, keys, has, camera, setDots, placeAt, hasPlaces };
+})();
+
+// ---------------------------------------------------------------------------------------------
+// Reading places off a scan or mesh in the 3D view (read.js has the maths)
+// ---------------------------------------------------------------------------------------------
+
+const readTool = (() => {
+  const canvas = $('gl');
+  const button = $('read');
+  const box = $('read-box');
+  let on = false;
+  let down = null; // where the pointer was pressed
+  let places = []; // the last two, newest last
+
+  function update() {
+    const can = !!viewer.camera() && viewer.hasPlaces();
+    button.hidden = !can;
+    if (!can) { on = false; down = null; }
+    show();
+  }
+
+  function show() {
+    button.classList.toggle('on', on);
+    canvas.classList.toggle('reading', on);
+    box.hidden = !on;
+    viewer.setDots('read', on ? places.flat() : null, { color: [0.86, 0.2, 0.16, 1], size: 8, front: true });
+    if (!on) return;
+    box.replaceChildren();
+    if (!places.length) { box.append(el('div', { text: 'Click a point of the scan or model to read its coordinates' })); return; }
+    places.forEach((p, k) => {
+      const text = Read.written(p);
+      box.append(el('div', {}, el('span', { text: `${k + 1}  ${text} ` }),
+        el('button', { type: 'button', text: 'Copy', title: 'Copy the coordinates, for a point input', onclick: () => copy(text) })));
+    });
+    if (places.length === 2) box.append(el('div', { text: `apart  ${Read.apart(...places)}` }));
+  }
+
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); } catch { window.prompt('Copy the coordinates', text); }
+  }
+
+  function off() {
+    if (!on) return;
+    on = false;
+    down = null;
+    places = [];
+    show();
+  }
+
+  function toggle() {
+    if (button.hidden) return;
+    on = !on;
+    down = null;
+    places = [];
+    if (on) pullTool.off();
+    show();
+  }
+
+  const pointerOf = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.addEventListener('pointerdown', (e) => { down = on && e.button === 0 && !e.shiftKey ? pointerOf(e) : null; });
+  canvas.addEventListener('pointercancel', () => { down = null; });
+  // Keep quick double-clicks while picking points from resetting the camera.
+  canvas.addEventListener('dblclick', (e) => { if (on) e.stopImmediatePropagation(); }, true);
+  // A click reads, a drag still orbits.
+  canvas.addEventListener('pointerup', (e) => {
+    const start = down;
+    down = null;
+    if (!on || !start) return;
+    const at = pointerOf(e);
+    if (Math.hypot(at[0] - start[0], at[1] - start[1]) > 3) return;
+    const place = viewer.placeAt(at);
+    if (!place) return;
+    places = [...places, place].slice(-2);
+    show();
+  });
+  button.addEventListener('click', toggle);
+  return { update, toggle, off };
 })();
 
 // ---------------------------------------------------------------------------------------------
@@ -2010,10 +2150,18 @@ const pullTool = (() => {
     return true;
   }
 
+  function off() {
+    if (state.is === 'off') return;
+    cancel();
+    set({ is: 'off' });
+    update();
+  }
+
   function toggle() {
     if (button.hidden) return;
     cancel();
     set(state.is === 'off' ? { is: 'ready', over: null } : { is: 'off' });
+    if (state.is === 'ready') readTool.off();
     update();
     if (state.is === 'ready') scheduleEval(true); // the points come with a run
   }
@@ -2066,6 +2214,7 @@ const pullTool = (() => {
     update,
     cancel,
     toggle,
+    off,
     pulling: () => state.is === 'pulling',
     // What a run is asked for on top of the graph.
     request() {
@@ -2487,6 +2636,7 @@ document.addEventListener('keydown', (e) => {
   if (mod || e.altKey || isTyping(e)) return;
   if (key === 'f') viewer.fit();
   if (key === 'p') pullTool.toggle();
+  if (key === 'r') readTool.toggle();
   if (key === 'e') { $('edges').checked = !$('edges').checked; viewer.redraw(); }
 });
 

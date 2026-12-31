@@ -10,6 +10,7 @@ use crate::error::{CoreError, Result};
 use crate::geometry::{Mesh, Polyline};
 use crate::load_case::LoadCase;
 use crate::plane::Plane;
+use crate::scan::PointCloud;
 
 /// Static port/value type used for graph validation and catalog introspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,6 +25,8 @@ pub enum ValueType {
     Plane,
     Curve,
     Mesh,
+    /// Points measured on something real, with their colours.
+    Cloud,
     Brep,
     /// Flat geometry on named layers, for DXF, SVG and PDF export.
     Drawing,
@@ -57,6 +60,7 @@ impl fmt::Display for ValueType {
             ValueType::Plane => "plane",
             ValueType::Curve => "curve",
             ValueType::Mesh => "mesh",
+            ValueType::Cloud => "cloud",
             ValueType::Brep => "brep",
             ValueType::Drawing => "drawing",
             ValueType::Building => "building",
@@ -79,6 +83,7 @@ pub enum Value {
     Plane(Plane),
     Curve(Polyline),
     Mesh(Mesh),
+    Cloud(PointCloud),
     Brep(Brep),
     Drawing(Drawing),
     Building(Building),
@@ -97,6 +102,7 @@ impl Value {
             Value::Plane(_) => ValueType::Plane,
             Value::Curve(_) => ValueType::Curve,
             Value::Mesh(_) => ValueType::Mesh,
+            Value::Cloud(_) => ValueType::Cloud,
             Value::Brep(_) => ValueType::Brep,
             Value::Drawing(_) => ValueType::Drawing,
             Value::Building(_) => ValueType::Building,
@@ -201,6 +207,16 @@ impl Value {
             Value::Drawing(d) => Ok(d),
             other => Err(CoreError::TypeMismatch {
                 expected: "drawing".into(),
+                actual: other.value_type().to_string(),
+            }),
+        }
+    }
+
+    pub fn as_cloud(&self) -> Result<&PointCloud> {
+        match self {
+            Value::Cloud(c) => Ok(c),
+            other => Err(CoreError::TypeMismatch {
+                expected: "cloud".into(),
                 actual: other.value_type().to_string(),
             }),
         }
