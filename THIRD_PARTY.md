@@ -1,6 +1,14 @@
 # Third-party notices
 
-Montana is MIT licensed (see `LICENSE`). Its dependencies keep their own licences; the ones below ask for a notice.
+Montana is MIT licensed (see `LICENSE`). Its dependencies keep their own licences.
+
+The desktop app's downloads hold those libraries, so each carries `THIRD-PARTY-NOTICES.txt`, with every library, font and script in it and the texts of their licences, and `RUST-LIBRARY-NOTICES.html`, the Rust project's own page for the standard library. The bundle scripts write both from what is built into the app for that system. To read them without a download:
+
+```bash
+cargo run -p algo-app --example notices -- target/notices
+```
+
+Two libraries are under the Mozilla Public License 2.0, which also asks to say where their source is: `smartstring` (part of `rhai`) and, on macOS and Linux, `option-ext` (part of `wry`). Both are used unchanged, and the notices have the addresses. Whoever changes one of them has to publish the changed files.
 
 ## rvt-rs
 

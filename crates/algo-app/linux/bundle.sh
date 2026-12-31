@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../../.."
 target=${CARGO_TARGET_DIR:-target}
 here=crates/algo-app/linux
 
-cargo build --release -p algo-app --bin montana-app --example icon
+cargo build --release -p algo-app --bin montana-app --example icon --example notices
 version=$(cargo pkgid -p algo-app | sed 's/.*[#@]//')
 name="montana-app-$version-linux-$(uname -m)"
 bundle="$target/release/bundle"
@@ -19,6 +19,7 @@ iconset="$bundle/icons.tmp"
 rm -rf "$folder" "$iconset"
 mkdir -p "$folder"
 cp "$target/release/montana-app" "$here/montana-app.desktop" "$here/install.sh" LICENSE* "$folder/"
+"$target/release/examples/notices" "$folder"
 
 # The pictures are the ones the macOS icon is made of; 32x32@2x is 64 pixels wide.
 "$target/release/examples/icon" "$iconset"
