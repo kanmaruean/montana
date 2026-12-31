@@ -21,6 +21,9 @@ pub struct Measured {
 /// evens out the noise of thousands of points, and it doesn't matter exactly where on two facing
 /// surfaces the places are, as long as they are about opposite each other.
 pub fn measure(points: &[DVec3], from: DVec3, to: DVec3, radius: f64) -> Result<Measured> {
+    if !from.is_finite() || !to.is_finite() {
+        return Err(bad("from and to must have finite coordinates"));
+    }
     if !radius.is_finite() || radius < 0.0 {
         return Err(bad(format!("fit_radius must be 0 or more, got {radius}")));
     }

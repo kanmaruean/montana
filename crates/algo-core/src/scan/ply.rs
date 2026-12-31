@@ -11,7 +11,7 @@ use crate::geometry::Mesh;
 use crate::import::triangulate_polygon;
 
 /// Most corners of one face; more is a broken file.
-const MAX_CORNERS: usize = 100_000;
+const MAX_CORNERS: usize = 4_096;
 
 pub(super) fn is_ply(bytes: &[u8]) -> bool {
     bytes.starts_with(b"ply\n") || bytes.starts_with(b"ply\r")
@@ -277,8 +277,9 @@ impl Colors {
         let at = element.three(&COLORS)?;
         let times = match element.properties[at[0]].kind {
             Kind::F32 | Kind::F64 => 255.0,
-            Kind::I16 | Kind::U16 | Kind::I32 | Kind::U32 => 1.0 / 257.0,
-            Kind::I8 | Kind::U8 => 1.0,
+            Kind::U16 => 1.0 / 257.0,
+            Kind::I16 => 255.0 / 32767.0,
+            Kind::I8 | Kind::U8 | Kind::I32 | Kind::U32 => 1.0,
         };
         Some(Self { at, times })
     }
@@ -305,8 +306,10 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
     let surface = header.elements.iter().any(|e| has_faces(&e));
     let mut corners: Vec<Option<DVec3>> = Vec::new();
     let mut corner_colors: Vec<[u8; 3]> = Vec::new();
+    let mut has_corner_colors = false;
     let mut faces: Vec<[u32; 3]> = Vec::new();
     let mut face_colors: Vec<[u8; 3]> = Vec::new();
+    let mut has_face_colors = false;
     let mut unread = Vec::new();
     let mut lost_faces = 0u64;
     let mut intensities: Vec<f32> = Vec::new();
@@ -341,8 +344,15 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
                     let p = DVec3::from_array(xyz.map(|k| row[k]));
                     let color = colors.as_ref().map(|c| c.get(&row));
                     if surface {
+                        if corners.len() == super::MAX_POINTS {
+                            return Err(bad(format!(
+                                "the scan's surface has more than {} corners",
+                                super::MAX_POINTS
+                            )));
+                        }
                         corners.push(collector.place(p));
-                        corner_colors.extend(color);
+                        has_corner_colors |= color.is_some();
+                        corner_colors.push(color.unwrap_or(super::PLAIN));
                     }
                     if collector.add(p, color)?
                         && let Some(k) = intensity
@@ -379,12 +389,16 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
                         let t = t.map(|k| ids[k]);
                         faces.push(t);
                         if let Some(c) = &colors {
+                            has_face_colors = true;
                             face_colors.push(c.get(&row));
-                        } else if !corner_colors.is_empty() {
+                        } else if has_corner_colors {
+                            has_face_colors = true;
                             let sum = t.map(|v| corner_colors[v as usize].map(u32::from));
                             face_colors.push(
                                 [0, 1, 2].map(|k| ((sum[0][k] + sum[1][k] + sum[2][k]) / 3) as u8),
                             );
+                        } else {
+                            face_colors.push(super::PLAIN);
                         }
                     }
                 }
@@ -406,7 +420,10 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
         }
     }
 
-    if intensities.len() == collector.points.len() && !intensities.is_empty() {
+    if intensities.len() == collector.points.len()
+        && !intensities.is_empty()
+        && intensities.iter().any(|v| v.is_finite())
+    {
         collector.colors = greys(&intensities);
         collector.colored = true;
         notes.push("the points have no colours: how strongly each sent the scanner's light back is shown as grey".into());
@@ -430,7 +447,14 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
     }
     let measured = collector.measured;
     let mesh = (!faces.is_empty())
-        .then(|| surface_of(&corners, faces, face_colors))
+        .then(|| {
+            let colors = if has_face_colors {
+                face_colors
+            } else {
+                Vec::new()
+            };
+            surface_of(&corners, faces, colors)
+        })
         .transpose()?;
     Ok(ScanFile {
         format: "PLY",

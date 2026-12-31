@@ -390,7 +390,7 @@ pub fn build_layer_at(
         layer.solids = Some(solids);
     }
     let left_out = cloud.of - cloud.positions.count();
-    if left_out > 0 {
+    if left_out > 0 && detail == Detail::Full {
         layer.notes.push(format!(
             "{} of the scan's {} points are shown: the preview shows at most {MAX_PREVIEW_CLOUD_POINTS} in all; everything else uses them all",
             cloud.positions.count(),

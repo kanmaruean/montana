@@ -191,6 +191,12 @@ pub fn render_scene_png<W: Write>(mesh: &Mesh, clouds: &[&PointCloud], opts: Ren
     let h = opts.height as usize;
     let mut fb = Framebuffer::new(w, h, [245, 247, 250]);
 
+    // Stray points of a scan don't count, or they would make everything else tiny; compute once.
+    let clouds: Vec<(&PointCloud, BBox)> = clouds
+        .iter()
+        .filter_map(|&c| Some((c, c.main_bbox()?)))
+        .collect();
+
     match opts.view {
         CameraView::Quad => {
             let half_w = w / 2;
@@ -235,7 +241,7 @@ pub fn render_scene_png<W: Write>(mesh: &Mesh, clouds: &[&PointCloud], opts: Ren
             ];
 
             for (view, vp) in panes {
-                render_viewport(&mut fb, mesh, clouds, view, vp, opts.wireframe);
+                render_viewport(&mut fb, mesh, &clouds, view, vp, opts.wireframe);
             }
 
             // Crisp 2px dividers between quad viewports.
@@ -253,7 +259,7 @@ pub fn render_scene_png<W: Write>(mesh: &Mesh, clouds: &[&PointCloud], opts: Ren
             render_viewport(
                 &mut fb,
                 mesh,
-                clouds,
+                &clouds,
                 single,
                 Viewport {
                     x0: 0,
@@ -281,14 +287,13 @@ pub fn render_scene_png<W: Write>(mesh: &Mesh, clouds: &[&PointCloud], opts: Ren
 fn render_viewport(
     fb: &mut Framebuffer,
     mesh: &Mesh,
-    clouds: &[&PointCloud],
+    clouds: &[(&PointCloud, BBox)],
     view: CameraView,
     vp: Viewport,
     wireframe: bool,
 ) {
     let (label, cam) = OrthoCamera::for_view(view);
-    // Stray points of a scan don't count, or they would make everything else tiny.
-    let boxes = mesh.bbox().into_iter().chain(clouds.iter().filter_map(|c| c.main_bbox()));
+    let boxes = mesh.bbox().into_iter().chain(clouds.iter().map(|&(_, b)| b));
     let bbox = boxes.reduce(|a, b| BBox {
         min: [0, 1, 2].map(|k| a.min[k].min(b.min[k])),
         max: [0, 1, 2].map(|k| a.max[k].max(b.max[k])),
@@ -314,13 +319,19 @@ fn render_viewport(
         DVec3::new(p.x * persp, p.y * persp, p.z)
     };
     let projected: Vec<DVec3> = raw_projected.into_iter().map(seen).collect();
+    let total_cloud_points: usize = clouds.iter().map(|(c, _)| c.len()).sum();
+    let step = total_cloud_points.div_ceil(2_000_000).max(1);
     let dots: Vec<(DVec3, [u8; 3])> = clouds
         .iter()
-        .filter_map(|c| Some((c, c.main_bbox()?)))
-        .flat_map(|(c, b)| {
+        .flat_map(|&(c, b)| {
             let inside = move |p: DVec3| (0..3).all(|k| p[k] >= b.min[k] && p[k] <= b.max[k]);
             let color = |i: usize| c.colors().map_or([120, 135, 155], |k| k[i]);
-            let points = c.points().iter().enumerate().filter(move |(_, p)| inside(**p));
+            let points = c
+                .points()
+                .iter()
+                .enumerate()
+                .step_by(step)
+                .filter(move |(_, p)| inside(**p));
             points.map(move |(i, p)| (*p, color(i)))
         })
         .map(|(p, color)| (seen(cam.project(p, center)), color))

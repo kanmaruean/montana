@@ -504,8 +504,8 @@ window.montanaWindow = {
 // them on the nodes; in Model view the Inputs card over the 3D view shows the same rows.
 // ---------------------------------------------------------------------------------------------
 
-const GEOMETRY_TYPES = new Set(['point', 'plane', 'curve', 'mesh', 'brep', 'drawing', 'building', 'any']);
-const WIRE_ONLY_TYPES = new Set(['curve', 'mesh', 'brep', 'drawing', 'building', 'load_case']);
+const GEOMETRY_TYPES = new Set(['point', 'plane', 'curve', 'mesh', 'brep', 'cloud', 'drawing', 'building', 'any']);
+const WIRE_ONLY_TYPES = new Set(['curve', 'mesh', 'brep', 'cloud', 'drawing', 'building', 'load_case']);
 
 // A node's outputs that can be drawn, by their path in the graph.
 function geometryOutputs(node) {
@@ -1965,9 +1965,9 @@ const readTool = (() => {
   let places = []; // the last two, newest last
 
   function update() {
-    const can = !!viewer.camera && viewer.hasPlaces();
+    const can = !!viewer.camera() && viewer.hasPlaces();
     button.hidden = !can;
-    if (!can) on = false;
+    if (!can) { on = false; down = null; }
     show();
   }
 
@@ -1991,26 +1991,42 @@ const readTool = (() => {
     try { await navigator.clipboard.writeText(text); } catch { window.prompt('Copy the coordinates', text); }
   }
 
-  function toggle() {
-    if (button.hidden) return;
-    on = !on;
+  function off() {
+    if (!on) return;
+    on = false;
+    down = null;
     places = [];
     show();
   }
 
+  function toggle() {
+    if (button.hidden) return;
+    on = !on;
+    down = null;
+    places = [];
+    if (on) pullTool.off();
+    show();
+  }
+
   const pointerOf = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-  canvas.addEventListener('pointerdown', (e) => { down = on && e.button === 0 ? pointerOf(e) : null; });
+  canvas.addEventListener('pointerdown', (e) => { down = on && e.button === 0 && !e.shiftKey ? pointerOf(e) : null; });
+  canvas.addEventListener('pointercancel', () => { down = null; });
+  // Keep quick double-clicks while picking points from resetting the camera.
+  canvas.addEventListener('dblclick', (e) => { if (on) e.stopImmediatePropagation(); }, true);
   // A click reads, a drag still orbits.
   canvas.addEventListener('pointerup', (e) => {
+    const start = down;
+    down = null;
+    if (!on || !start) return;
     const at = pointerOf(e);
-    if (!down || Math.hypot(at[0] - down[0], at[1] - down[1]) > 3) return;
+    if (Math.hypot(at[0] - start[0], at[1] - start[1]) > 3) return;
     const place = viewer.placeAt(at);
     if (!place) return;
     places = [...places, place].slice(-2);
     show();
   });
   button.addEventListener('click', toggle);
-  return { update, toggle };
+  return { update, toggle, off };
 })();
 
 // ---------------------------------------------------------------------------------------------
@@ -2134,10 +2150,18 @@ const pullTool = (() => {
     return true;
   }
 
+  function off() {
+    if (state.is === 'off') return;
+    cancel();
+    set({ is: 'off' });
+    update();
+  }
+
   function toggle() {
     if (button.hidden) return;
     cancel();
     set(state.is === 'off' ? { is: 'ready', over: null } : { is: 'off' });
+    if (state.is === 'ready') readTool.off();
     update();
     if (state.is === 'ready') scheduleEval(true); // the points come with a run
   }
@@ -2190,6 +2214,7 @@ const pullTool = (() => {
     update,
     cancel,
     toggle,
+    off,
     pulling: () => state.is === 'pulling',
     // What a run is asked for on top of the graph.
     request() {

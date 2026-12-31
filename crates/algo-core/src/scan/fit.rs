@@ -84,6 +84,9 @@ pub(super) fn bulk(values: &mut [f64]) -> (f64, f64) {
 /// front: a skirting board, a picture on the wall, a chair, stray points. It holds when four in ten
 /// lie on it.
 pub(super) fn plane_of_most(points: &[DVec3]) -> Option<PlaneFit> {
+    if points.len() < 3 {
+        return None;
+    }
     // Planes through three points picked at random, always the same ones: the best has the points
     // that lie on it closest.
     let step = points.len().div_ceil(1500).max(1);
@@ -136,6 +139,7 @@ pub(super) fn plane_of_most(points: &[DVec3]) -> Option<PlaneFit> {
 /// Points sorted into cubes, to find those near a place.
 pub(super) struct Near<'a> {
     points: &'a [DVec3],
+    origin: DVec3,
     size: f64,
     cells: CellMap<Cell, Vec<u32>>,
 }
@@ -143,12 +147,21 @@ pub(super) struct Near<'a> {
 impl<'a> Near<'a> {
     /// For looking `size` around a place.
     pub fn new(points: &'a [DVec3], size: f64) -> Self {
+        let first = points.first().copied().unwrap_or(DVec3::ZERO);
+        let origin = if (first / size).abs().max_element() <= 1e14 {
+            DVec3::ZERO
+        } else {
+            first
+        };
         let mut cells: CellMap<Cell, Vec<u32>> = CellMap::default();
         for (i, &p) in points.iter().enumerate() {
-            cells.entry(cell(p, size)).or_default().push(i as u32);
+            if let Some(c) = cell(p, origin, size) {
+                cells.entry(c).or_default().push(i as u32);
+            }
         }
         Self {
             points,
+            origin,
             size,
             cells,
         }
@@ -157,7 +170,9 @@ impl<'a> Near<'a> {
     /// The points within `size` of `p`, in a fixed order.
     pub fn around(&self, p: DVec3, found: &mut Vec<DVec3>) {
         found.clear();
-        let [x, y, z] = cell(p, self.size);
+        let Some([x, y, z]) = cell(p, self.origin, self.size) else {
+            return;
+        };
         for i in x - 1..=x + 1 {
             for j in y - 1..=y + 1 {
                 for k in z - 1..=z + 1 {

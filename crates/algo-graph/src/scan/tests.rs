@@ -199,3 +199,42 @@ fn the_example_measures_as_the_studio_it_was_made_from() {
         );
     }
 }
+
+#[test]
+fn scan_section_cuts_the_surface_when_cloud_and_mesh_are_merged() {
+    // A 2000 x 1000 wall whose only vertices are at z = 0 and z = 2000: at z = 1000 with
+    // thickness 20 no vertex falls in the slice, so cutting the merged cloud + mesh only succeeds
+    // when the surface is preferred.
+    let wall = "\
+ply
+format ascii 1.0
+element vertex 4
+property float x
+property float y
+property float z
+element face 1
+property list uchar int vertex_indices
+end_header
+0 0 0
+2000 0 0
+2000 0 2000
+0 0 2000
+4 0 1 2 3
+";
+    let out = run(
+        json!([
+            { "id": "s", "op": "import_scan", "inputs": { "file": wall } },
+            { "id": "m", "op": "merge_lists" },
+            { "id": "cut", "op": "scan_section", "inputs": { "origin": [0, 0, 1000], "thickness": 20 } }
+        ]),
+        json!([
+            { "from": "s.cloud", "to": "m.a" },
+            { "from": "s.mesh", "to": "m.b" },
+            { "from": "m.list", "to": "cut.scan" }
+        ]),
+        json!(["cut.lines"]),
+    )
+    .unwrap();
+    let len = first(&out, "cut.lines").as_curve().unwrap().length().unwrap();
+    assert!((len - 2000.0).abs() < 20.0, "{len}");
+}

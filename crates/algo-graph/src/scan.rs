@@ -526,11 +526,11 @@ impl NodeOp for ScanSectionNode {
             &["drawing", "lines", "slice", "report"],
             |b, _| {
                 let (clouds, meshes) = parts(b[0])?;
-                // A cloud and the surface made from it would give every wall twice.
-                let meshes = if clouds.iter().any(|c| !c.is_empty()) {
+                // A surface is cut exactly, without the thickness blur of its vertex cloud.
+                let clouds = if meshes.iter().any(|m| !m.faces().is_empty()) {
                     Vec::new()
                 } else {
-                    meshes
+                    clouds
                 };
                 let frame = ViewFrame::looking(single_item(b[2], "direction")?.as_vector()?)?;
                 let spec = SliceSpec {

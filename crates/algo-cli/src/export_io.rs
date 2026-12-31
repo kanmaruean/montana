@@ -145,12 +145,17 @@ impl Picture {
             eval_output.outputs.iter().flat_map(|(_, tree)| tree.iter_items()).any(f)
         };
         use algo_core::Value;
-        let flat = any(|v| matches!(v, Value::Drawing(_))) && !any(|v| matches!(v, Value::Mesh(_) | Value::Brep(_) | Value::Cloud(_)));
+        let has_cloud = any(|v| matches!(v, Value::Cloud(c) if !c.is_empty()));
+        let flat = any(|v| matches!(v, Value::Drawing(_)))
+            && !any(|v| matches!(v, Value::Mesh(_) | Value::Brep(_)))
+            && !has_cloud;
         if flat || sheet.is_some() {
             return drawing_of(eval_output, sheet).map(Self::Drawing);
         }
         let items = eval_output.outputs.iter().flat_map(|(_, tree)| tree.iter_items());
-        let clouds: Vec<PointCloud> = items.filter_map(|v| v.as_cloud().ok().cloned()).collect();
+        let clouds: Vec<PointCloud> = items
+            .filter_map(|v| v.as_cloud().ok().filter(|c| !c.is_empty()).cloned())
+            .collect();
         let solid = any(|v| matches!(v, Value::Mesh(_) | Value::Brep(_) | Value::Building(_)));
         let mesh = if solid || clouds.is_empty() { eval_output.collect_merged_mesh()? } else { Mesh::empty() };
         Ok(Self::Model(mesh, clouds))

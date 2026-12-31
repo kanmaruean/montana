@@ -318,7 +318,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
   - `import_step_bracket.json` — An angle bracket read from a STEP file (`examples/files/angle_bracket.step`) as an exact solid, with a cable hole cut through it (→ `.step`)
   - `import_stl_lattice.json` — The same bracket read from an STL file (`examples/files/angle_bracket.stl`) and filled with an octet lattice inside a skin (→ `.stl`)
   - `import_ifc_speaker.json` — A wall speaker read from an IFC file (`examples/files/wall_speaker.ifc`) and drawn from the top, front and side (→ `.dxf`)
-  - `scan_room_plan.json` — A photo scan of a made-up studio (`examples/files/studio_scan.ply`) given its true size from one measured width, stood upright and turned into a plan and a section to draw over, with a new partition drawn in (`scan_scale`, `scan_level`, `scan_section`, `scan_picture` → `.dxf`)
+  - `scan_room_plan.json` — A photo scan of a made-up studio (`examples/files/studio_scan.ply`) given its true size from two measured widths, stood upright and turned into a plan and a section to draw over, with a new partition drawn in (`scan_scale`, `scan_level`, `scan_section`, `scan_picture` → `.dxf`)
   - `rounded_tray.json` — A box hollowed into 3 mm walls with the top open, outer and inner corners rounded so the wall keeps its thickness, then measured (`brep_shell`, `brep_fillet`, `brep_measure` → `.step`)
   - `chamfered_bracket.json` — An extruded angle bracket with its inside corner filleted and its outer edges chamfered (`brep_fillet`, `brep_chamfer`, `brep_edges` → `.step`)
   - `mould_cavity.json` — A part with every edge rounded, grown by a 0.5 mm clearance and cut out of a mould block (`brep_fillet`, `brep_offset`, `brep_difference` → `.step`)

@@ -157,7 +157,10 @@ impl PointCloud {
 
     /// At most `most` points, taken evenly from the cloud's order.
     pub fn at_most(&self, most: usize) -> Self {
-        let step = self.len().div_ceil(most.max(1)).max(1);
+        if most == 0 {
+            return self.filter(|_| false);
+        }
+        let step = self.len().div_ceil(most).max(1);
         let mut i = 0;
         self.filter(|_| {
             i += 1;
@@ -194,8 +197,13 @@ const PLAIN: [u8; 3] = [150, 150, 150];
 /// Which cube of a grid a point is in.
 type Cell = [i64; 3];
 
-fn cell(p: DVec3, size: f64) -> Cell {
-    (p / size).floor().to_array().map(|v| v as i64)
+/// Largest grid index we allow, well below `i64::MAX` and within `f64` integer precision, so
+/// neighbour lookups (`x ± 1`) never overflow.
+pub(super) const MAX_CELL: f64 = 1e15;
+
+fn cell(p: DVec3, origin: DVec3, size: f64) -> Option<Cell> {
+    let q = ((p - origin) / size).floor();
+    (q.is_finite() && q.abs().max_element() <= MAX_CELL).then(|| q.to_array().map(|v| v as i64))
 }
 
 /// A quick hash for cells. Nothing depends on the order of a map that uses it.
@@ -235,6 +243,7 @@ type CellSet<K> = HashSet<K, BuildHasherDefault<CellHasher>>;
 /// Lets through the first point in each cube of a grid.
 struct Thinner {
     size: f64,
+    origin: Option<DVec3>,
     taken: CellSet<Cell>,
 }
 
@@ -242,12 +251,23 @@ impl Thinner {
     fn new(size: f64) -> Self {
         Self {
             size,
+            origin: None,
             taken: CellSet::default(),
         }
     }
 
     fn keep(&mut self, p: DVec3) -> bool {
-        self.size <= 0.0 || self.taken.insert(cell(p, self.size))
+        if !self.size.is_finite() || self.size <= 0.0 {
+            return true;
+        }
+        let origin = *self.origin.get_or_insert_with(|| {
+            if (p / self.size).abs().max_element() <= 1e14 {
+                DVec3::ZERO
+            } else {
+                p
+            }
+        });
+        cell(p, origin, self.size).is_none_or(|c| self.taken.insert(c))
     }
 }
 
@@ -350,11 +370,11 @@ fn greys(intensity: &[f32]) -> Vec<[u8; 3]> {
             .copied()
             .unwrap_or(0.0)
     };
-    let (lo, hi) = (at(0.01), at(0.99));
+    let (lo, hi) = (f64::from(at(0.01)), f64::from(at(0.99)));
     let range = if hi > lo { hi - lo } else { 1.0 };
     let grey = |v: &f32| {
         let t = if v.is_finite() {
-            ((v - lo) / range).clamp(0.0, 1.0)
+            ((f64::from(*v) - lo) / range).clamp(0.0, 1.0)
         } else {
             0.5
         };

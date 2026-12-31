@@ -770,3 +770,114 @@ fn a_surface_is_covered_with_points_for_its_picture() {
     let image = crate::drawing::Image::read("a.png", shown.png).unwrap();
     assert!(!image.is_transparent());
 }
+
+#[test]
+fn multiple_vertex_sections_and_unusual_colours_stay_safe() {
+    // Two vertex elements (only the second has colours) and two face elements (only the second has
+    // face colours): neither indexing nor face-colour counts may go out of step.
+    let ply = "\
+ply
+format ascii 1.0
+element vertex 3
+property float x
+property float y
+property float z
+element vertex 1
+property float x
+property float y
+property float z
+property int red
+property int green
+property int blue
+element face 1
+property list uchar int vertex_indices
+element face 1
+property list uchar int vertex_indices
+property uchar red
+property uchar green
+property uchar blue
+end_header
+0 0 0
+1 0 0
+0 1 0
+1 1 0 200 100 50
+3 0 1 2
+3 1 3 2 10 20 30
+";
+    let file = read(ply.as_bytes());
+    assert_eq!(file.cloud.len(), 4);
+    assert_eq!(file.cloud.colors().unwrap()[3], [200, 100, 50]);
+    let mesh = file.mesh.unwrap();
+    assert_eq!(mesh.faces().len(), 2);
+    assert_eq!(mesh.face_colors().unwrap()[1], [10, 20, 30]);
+
+    // All-NaN intensity is not turned into grey colours.
+    let nan_intensity = "\
+ply
+format ascii 1.0
+element vertex 2
+property float x
+property float y
+property float z
+property float intensity
+end_header
+0 0 0 nan
+1 0 0 nan
+";
+    let file = read(nan_intensity.as_bytes());
+    assert!(file.cloud.colors().is_none());
+    assert!(file.notes.is_empty());
+
+    // Extreme finite intensities must not overflow f32 when stretching to greys.
+    let wide = super::greys(&[-1e38f32, 0.0, 1e38f32]);
+    assert!(wide[0][0] < wide[1][0] && wide[1][0] < wide[2][0], "{wide:?}");
+}
+
+#[test]
+fn extreme_coordinates_nan_thinning_and_zero_cap_stay_safe() {
+    let far = PointCloud::new(
+        vec![DVec3::new(1e12, 0.0, 0.0), DVec3::new(1e12 + 1.0, 0.0, 0.0)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(far.thinned(f64::NAN).len(), 2);
+    assert_eq!(far.at_most(0).len(), 0);
+    let cut = slice(
+        &[&far],
+        &[],
+        &SliceSpec {
+            origin: DVec3::new(1e12, 0.0, 0.0),
+            dot: 1e-7,
+            ..plan(1.0)
+        },
+    )
+    .unwrap();
+    assert_eq!(cut.cloud.len(), 2);
+    assert!(
+        slice(
+            &[&far],
+            &[],
+            &SliceSpec {
+                origin: DVec3::NAN,
+                ..plan(1.0)
+            }
+        )
+        .is_err()
+    );
+    assert!(measure(far.points(), DVec3::NAN, DVec3::ZERO, 0.0).is_err());
+
+    // Rendering a point cloud alone works across views.
+    let mut png = Vec::new();
+    crate::render::render_scene_png(
+        &Mesh::empty(),
+        &[&far],
+        crate::render::RenderOptions {
+            width: 64,
+            height: 64,
+            ..Default::default()
+        },
+        &mut png,
+    )
+    .unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+}

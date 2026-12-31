@@ -57,11 +57,34 @@ const MOST_PLACES: usize = 400_000;
 
 type Square = [i64; 2];
 
-fn square(p: DVec2, size: f64) -> Square {
-    (p / size).floor().to_array().map(|v| v as i64)
+fn square(p: DVec2, origin: DVec2, size: f64) -> Option<Square> {
+    let q = ((p - origin) / size).floor();
+    (q.is_finite() && q.abs().max_element() <= super::MAX_CELL)
+        .then(|| q.to_array().map(|v| v as i64))
+}
+
+fn grid_origin(first: DVec2, size: f64) -> DVec2 {
+    if (first / size).abs().max_element() <= 1e14 {
+        DVec2::ZERO
+    } else {
+        first - DVec2::splat(0.5 * size)
+    }
+}
+
+fn span_2d(points: &[DVec2]) -> f64 {
+    let Some(&first) = points.first() else {
+        return 0.0;
+    };
+    let (lo, hi) = points
+        .iter()
+        .fold((first, first), |(a, b), &p| (a.min(p), b.max(p)));
+    (hi - lo).max_element()
 }
 
 pub fn slice(clouds: &[&PointCloud], meshes: &[&Mesh], spec: &SliceSpec) -> Result<Slice> {
+    if !spec.origin.is_finite() {
+        return Err(bad("origin must have finite coordinates"));
+    }
     for (v, name) in [
         (spec.thickness, "thickness"),
         (spec.tolerance, "tolerance"),
@@ -91,16 +114,31 @@ pub fn slice(clouds: &[&PointCloud], meshes: &[&Mesh], spec: &SliceSpec) -> Resu
     }
     let cloud = PointCloud::merged(&parts.iter().collect::<Vec<_>>())?;
     let flat: Vec<DVec2> = cloud.points().iter().map(|&p| spec.frame.flat(p)).collect();
+    if flat.is_empty() {
+        return Ok(Slice {
+            cloud,
+            marks: Vec::new(),
+            dot: spec.dot,
+            lines: Vec::new(),
+            off: 0.0,
+            on_lines: 0.0,
+        });
+    }
 
-    let mut dot = spec.dot;
-    let squares = loop {
-        let squares: CellSet<Square> = flat.iter().map(|&p| square(p, dot)).collect();
+    let span = span_2d(&flat);
+    let mut dot = spec.dot.max(span / 1e14);
+    let (origin, squares) = loop {
+        let origin = grid_origin(flat[0], dot);
+        let squares: CellSet<Square> = flat
+            .iter()
+            .filter_map(|&p| square(p, origin, dot))
+            .collect();
         if squares.len() <= MOST_MARKS {
-            break squares;
+            break (origin, squares);
         }
         dot *= 1.5;
     };
-    let marks = outlines(&squares, dot);
+    let marks = outlines(&squares, origin, dot);
     let found = lines(&flat, spec);
     Ok(Slice {
         cloud,
@@ -150,7 +188,7 @@ fn mesh_cut(mesh: &Mesh, spec: &SliceSpec, step: f64) -> Result<PointCloud> {
 // ------------------------------------------------------------------------------------------------
 
 /// The outlines of squares that hang together, each region with its holes.
-fn outlines(squares: &CellSet<Square>, size: f64) -> Vec<Vec<Vec<DVec2>>> {
+fn outlines(squares: &CellSet<Square>, origin: DVec2, size: f64) -> Vec<Vec<Vec<DVec2>>> {
     let mut order: Vec<Square> = squares.iter().copied().collect();
     order.sort_unstable();
     let mut left = squares.clone();
@@ -170,13 +208,18 @@ fn outlines(squares: &CellSet<Square>, size: f64) -> Vec<Vec<Vec<DVec2>>> {
                     .filter(|s| left.remove(s)),
             );
         }
-        regions.push(outline(&region, squares, size));
+        regions.push(outline(&region, squares, origin, size));
     }
     regions
 }
 
 /// The outline of one region, with it on the left, and those of its holes.
-fn outline(region: &[Square], squares: &CellSet<Square>, size: f64) -> Vec<Vec<DVec2>> {
+fn outline(
+    region: &[Square],
+    squares: &CellSet<Square>,
+    origin: DVec2,
+    size: f64,
+) -> Vec<Vec<DVec2>> {
     // Sides without a neighbour, by the corner they start from.
     let mut sides: BTreeMap<Square, Vec<Square>> = BTreeMap::new();
     for &[x, y] in region {
@@ -219,7 +262,7 @@ fn outline(region: &[Square], squares: &CellSet<Square>, size: f64) -> Vec<Vec<D
         loops.push(
             corners
                 .into_iter()
-                .map(|[x, y]| DVec2::new(x as f64, y as f64) * size)
+                .map(|[x, y]| origin + DVec2::new(x as f64, y as f64) * size)
                 .collect(),
         );
     }
@@ -241,18 +284,26 @@ fn outline(region: &[Square], squares: &CellSet<Square>, size: f64) -> Vec<Vec<D
 /// Points in squares, for finding those near a place or along a line.
 struct Field {
     places: Vec<DVec2>,
+    origin: DVec2,
     size: f64,
     squares: CellMap<Square, Vec<u32>>,
 }
 
 impl Field {
     fn new(places: Vec<DVec2>, size: f64) -> Self {
+        let origin = places
+            .first()
+            .copied()
+            .map_or(DVec2::ZERO, |p| grid_origin(p, size));
         let mut squares: CellMap<Square, Vec<u32>> = CellMap::default();
         for (i, &p) in places.iter().enumerate() {
-            squares.entry(square(p, size)).or_default().push(i as u32);
+            if let Some(s) = square(p, origin, size) {
+                squares.entry(s).or_default().push(i as u32);
+            }
         }
         Self {
             places,
+            origin,
             size,
             squares,
         }
@@ -264,7 +315,9 @@ impl Field {
 
     /// The places within `size` of `p`.
     fn around(&self, p: DVec2) -> impl Iterator<Item = u32> + Clone + '_ {
-        let [x, y] = square(p, self.size);
+        let Some([x, y]) = square(p, self.origin, self.size) else {
+            return Vec::new().into_iter();
+        };
         let ids: Vec<u32> = (-1..=1)
             .flat_map(|i| (-1..=1).map(move |j| [x + i, y + j]))
             .flat_map(|s| self.in_square(s))
@@ -277,13 +330,16 @@ impl Field {
     /// `hi` from there, with how far along it they are, in order.
     fn along(&self, at: DVec2, dir: DVec2, [lo, hi]: [f64; 2], wide: f64) -> Vec<(f64, u32)> {
         let mut squares: Vec<Square> = Vec::new();
-        let steps = (2.0 * (hi - lo) / self.size).ceil() as usize;
-        let rim = (wide / self.size).ceil() as i64;
+        let steps = (2.0 * (hi - lo) / self.size).ceil().clamp(0.0, 1e6) as usize;
+        let rim = (wide / self.size).ceil().clamp(0.0, 1e4) as i64;
         for k in 0..=steps {
-            let [x, y] = square(
+            let Some([x, y]) = square(
                 at + dir * (lo + (hi - lo) * k as f64 / steps.max(1) as f64),
+                self.origin,
                 self.size,
-            );
+            ) else {
+                continue;
+            };
             squares.extend((-rim..=rim).flat_map(|i| (-rim..=rim).map(move |j| [x + i, y + j])));
         }
         squares.sort_unstable();
@@ -345,13 +401,25 @@ struct Line {
 }
 
 fn lines(points: &[DVec2], spec: &SliceSpec) -> Found {
+    if points.is_empty() {
+        return Found {
+            lines: Vec::new(),
+            off: 0.0,
+            share: 0.0,
+        };
+    }
+    let span = span_2d(points);
     // One place for each small square, in the middle of its points, so that a wall near the scanner
     // counts no more than one far away.
-    let mut small = 0.5 * spec.tolerance;
+    let mut small = (0.5 * spec.tolerance).max(span / 1e14);
     let places = loop {
+        let origin = grid_origin(points[0], small);
         let mut sums: CellMap<Square, (DVec2, f64)> = CellMap::default();
         for &p in points {
-            let s = sums.entry(square(p, small)).or_insert((DVec2::ZERO, 0.0));
+            let Some(k) = square(p, origin, small) else {
+                continue;
+            };
+            let s = sums.entry(k).or_insert((DVec2::ZERO, 0.0));
             // From the first point, so that coordinates of millions keep their digits.
             *s = (s.0 + (p - points[0]), s.1 + 1.0);
         }
@@ -367,7 +435,10 @@ fn lines(points: &[DVec2], spec: &SliceSpec) -> Found {
     };
     let count = places.len();
     // What is seen around a point has to be longer than the noise is wide.
-    let field = Field::new(places, (6.0 * spec.tolerance).max(0.6 * spec.gap));
+    let field = Field::new(
+        places,
+        (6.0 * spec.tolerance).max(0.6 * spec.gap).max(span / 1e14),
+    );
     let places = &field.places;
     let seen: Vec<Option<(DVec2, f64)>> = places
         .iter()
