@@ -6,7 +6,7 @@
 
 An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP server written in pure Rust.
 
-> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 212-operator reference, and MCP workflow.
+> **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 213-operator reference, and MCP workflow.
 
 ## Highlights
 
@@ -39,6 +39,7 @@ An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP ser
 - **Structural Analysis**: `truss_analysis` runs a linear-elastic direct-stiffness analysis of pin-jointed 3D trusses: supports, point loads and self-weight, per-member sections and materials, Euler buckling check, and outputs of axial forces, stresses, utilization, displacements, reactions, the deformed shape and a utilization-coloured mesh. `frame_analysis` does the same for frames with rigid joints: every member is a 3D beam (six degrees of freedom per node) carrying axial force, shear, torsion and bending about both axes, with fixed or pinned supports, hinges at member ends, point forces and moments, line loads along members and self-weight; it outputs moments, shears and torsion per member, displacements and rotations, reactions and their moments, the bent shape, moment diagrams and the utilization-coloured mesh. `frame_section` gives the area, bending and torsion properties of tubes, round bars, rectangles, box sections and I-beams to wire into it.
 - **Load Combinations**: give a frame its dead, live, wind and other loads as named `load_case` nodes, write combinations as text (`1.2 dead + 1.6 live`), and one `frame_analysis` returns the worst result for each member and the name of the combination that caused it, with separate service combinations for deflection and the reactions of every combination. The factors are yours to take from your design code; Montana has none built in.
 - **BIM Export**: `building_frame` turns the same centre lines and sections into columns, beams and braces on storeys, `building_walls` turns lines into walls with doors and windows, `building_slabs` turns outlines into floors and roofs with stair openings, `building_stairs` works out flights and landings from the height between two floors, `building_rooms` finds the rooms between the walls, and `building_equipment` adds loudspeakers, lights, ducts, pipes, furniture and other parts of any shape, from Montana or from makers' files; `--out building.ifc` writes them together as **IFC4**, the format BIM programs share. Walls join at corners, stop at the walls they meet and are cut off under a pitched roof, which makes gables, and openings stay openings that the BIM program cuts and can move, with real door and window objects in them that it can list and count (left, right or double doors, one to three panes, with frame and glass). Rooms come with name, number, floor area and volume. Equipment comes with name, kind and product on its storey, and a hundred copies of one part take little more room than one. Each member keeps its section as a real profile (not a mesh), its material, length, area, volume and weight, and an id that stays the same when the design changes, so a frame checked with `frame_analysis` or sized with `montana optimize` goes on to BIM as the same frame.
+- **Walls From a Plan**: `plan_walls` reads an architect's DXF plan, or a level cut through a scan, and finds the walls with their thickness, the doors with their hinges and the side they open to, the windows and the plain openings, however they are drawn: loose lines, outlines, hatches or blocks, on layers named in many languages. `building_walls` makes real IFC walls of them. What a plan can't tell is listed and numbered on the drawing instead of being made up, and you correct it with a line of text such as `Door 2: other side`.
 - **Building Schedules**: the lists that go with a building, made from the same model as its IFC file. `building_schedules` lists doors, windows, rooms, walls, slabs and equipment one by one, counts alike ones together and adds up each storey, with sizes, areas, volumes, weights, materials, the room each door leads to and the room each piece of equipment is in. Export them as **CSV** for a spreadsheet or put them on a drawing sheet with `drawing_table`, with the columns and headings you want. Change the model and the lists follow.
 - **Form-Finding**: `form_find` relaxes curves and meshes with springs, cables, bending, joint angles, flat panels, pressure, target volumes, collisions, obstacles, anchors, loads and points pulled to a new place into funicular shells, hanging nets, bending-active forms, flat-panel glass vaults, air cushions and draped cloth; `mesh_plane` and `mesh_boundary_points` set up a starting grid and its anchors, and the relaxed `edges` wire straight into `truss_analysis`.
 - **Climate & Energy Analysis**: read EPW weather files (`weather_data`) or make a clear-sky weather year for any site (`weather_clear_sky`); `sun_position` and `sun_path` diagrams; `solar_radiation` (yearly or seasonal kWh/m² on every face from a cumulative sky, with shadows from context) and `sun_hours` (direct sun hours per face) with legend-coloured meshes; and `energy_balance`, a quick hourly heating and cooling model of a zone (ISO 13790 5R1C) with window solar gains shaded by context. All pure Rust, no EnergyPlus needed; pass a weather file in with `--text NODE.PORT=site.epw`.
@@ -123,7 +124,7 @@ The app is a program of its own, `montana-app`. AI tools reach its windows throu
 ## Quick Start
 
 ```bash
-# Discover all 212 operators as JSON
+# Discover all 213 operators as JSON
 montana catalog --json
 
 # Validate a parametric graph (supports '-' for stdin)
@@ -208,6 +209,9 @@ montana eval examples/import_ifc_speaker.json --file part.file=examples/files/wa
 # Turn a 3D scan of a room into a plan to draw over
 montana eval examples/scan_room_plan.json --file scan.file=examples/files/studio_scan.ply --out out/studio.dxf
 
+# Turn a DXF floor plan into IFC walls with their doors and windows
+montana eval examples/plan_to_walls_ifc.json --file plan.file=examples/files/guest_house.dxf --out out/guest_house.ifc
+
 # Look over and edit a graph in your browser (live 3D view, sliders, Save writes the file back)
 montana preview examples/twisted_tower.json
 
@@ -251,7 +255,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
 ## Workspace Layout
 
 - `crates/algo-core`: Pure geometry (`Polyline`, `Mesh`, `Brep`, `BBox`, `MeshStats`), `DataTree<T>`, BSP-tree CSG, MultiPipe SDF Surface Nets, OBJ/STL/GLB/STEP exporters, 2D drawings (sheets with viewports, blocks, title blocks) with DXF/SVG/PDF writers, buildings (frames, walls, slabs, stairs, rooms, equipment) with an IFC writer and schedules, parts lists and nested cutting sheets, OBJ/STL/STEP/IFC/Revit family/DXF readers, and headless PNG renderer.
-- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 212 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), building schedules (`schedules.rs`), the clash check (`clash.rs`), 3D scans (`scan.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
+- `crates/algo-graph`: Declarative JSON DAG schema, static validator, 213 built-in operators, deterministic topological evaluator with `loop_start` / `loop_end` loops (`loops.rs`), node groups (`groups.rs`), Rhai scripting nodes (`script.rs`), surface panelling (`panel.rs`), parts lists and cutting sheets (`fabrication.rs`), building schedules (`schedules.rs`), the clash check (`clash.rs`), 3D scans (`scan.rs`), walls from a plan (`plan_walls.rs`), and the optimizer (`optimize.rs`, with the Pareto solver in `optimize/pareto.rs`).
 - `crates/algo-cli`: Command-line interface (`montana`) and stdio MCP server, and the preview server as a library.
 - `crates/algo-app`: Desktop app (`montana-app`) around the preview, with its icon and the packaging for each system.
 - `docs/AI_GUIDE.md`: Complete parametric design manual for AI agents.
@@ -294,6 +298,7 @@ Run `montana preview graph.json`, or open the graph in the [desktop app](#deskto
   - `braced_frame_ifc.json` — Braced two-storey steel frame checked by `frame_analysis` and written as columns, beams and braces with `building_frame` (→ `.ifc`)
   - `small_building_ifc.json` — Two-storey building with a steel frame, slabs with a stair opening, mitred brick walls with doors and windows (`opening_kind`), and partitions, put together with `building_join` (→ `.ifc`)
   - `gabled_house_ifc.json` — House with a pitched roof: gable walls and partitions cut off under the roof (`building_walls` with `roofs`), a half turn stair with its hole in the floor (`building_stairs`), and rooms found from the walls (`building_rooms`) (→ `.ifc`)
+  - `plan_to_walls_ifc.json` — A made-up guest house from its DXF floor plan: `plan_walls` finds walls, doors, windows and passages, one correction by hand makes a door of a plain gap, then `building_walls`, a floor and named rooms, and the plan with everything found marked on it (→ `.ifc`, `.dxf`); run with `--file plan.file=examples/files/guest_house.dxf`
   - `office_equipment_ifc.json` — Two-storey office with ceiling loudspeakers and lights on the grids of `device_layout`, ducts, a pipe, a wall display, a table with chairs and a roof unit as named objects (`building_equipment`), held against the building with `clash_check` (→ `.ifc`)
   - `building_schedules.json` — Schedules of a small two-storey office as one CSV file and, five of them, on an A3 sheet with its plans (`building_schedules` + `drawing_table` → `.csv`, `.pdf` / `.dxf`, `.ifc`)
   - `clash_plant_room.json` — Equipment, ducts and pipes of a plant room checked against its frame, walls and floor (`clash_check`, → `.csv` / `.png`)
