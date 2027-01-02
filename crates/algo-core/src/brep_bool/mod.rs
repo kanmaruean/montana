@@ -27,6 +27,7 @@ use truck_topology::{EdgeID, Face, Shell};
 
 use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shell, weld_meshed_shells};
 use crate::error::{CoreError, Result};
+use crate::seal::surely_closes;
 use crate::stop::{self, catch_failure};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
@@ -625,8 +626,10 @@ pub(crate) fn boolean_checked(a: &Solid, b: &Solid, op: BoolOp, tol: f64) -> Res
 }
 
 /// A boolean of two solids inside a larger operation, such as merging a pipe network or
-/// [`union_all`]. The result of the first meshing is trusted as it is: checking it means meshing
-/// the whole result, which on a growing union costs more than the booleans themselves.
+/// [`union_all`]. The result of the first meshing isn't meshed to see that it closes, which on a
+/// growing union costs more than the booleans themselves. It is only looked at for outlines that
+/// cross themselves: that takes next to no time, and a later union at that place would fail in
+/// every way there is, which on a large joint takes minutes.
 pub(crate) fn boolean(a: &Solid, b: &Solid, op: BoolOp, tol: f64) -> Result<Found> {
     boolean_with(a, b, op, tol, false)
 }
@@ -796,8 +799,9 @@ fn boolean_at_scale(
     rough.map(Found::exact).ok_or(first_error)
 }
 
-/// Runs the meshing attempts in order and returns the first sound result. The first attempt's
-/// result is checked only with `check_first`; when it fails the check, it is kept in `rough`.
+/// Runs the meshing attempts in order and returns the first sound result. Of the first attempt's
+/// result only the outlines are checked without `check_first`; when it fails the check, it is kept
+/// in `rough`.
 ///
 /// Once a meshing has failed (here, or in an earlier pass when `after_failure` is set), an
 /// attempt that finds no crossing at all, an uncut result or an empty one, is taken only when
@@ -819,6 +823,13 @@ fn boolean_with_meshes(
     for (index, &attempt) in attempts.iter().enumerate() {
         let suspect = after_failure || first_error.is_some();
         let check = index > 0 || check_first;
+        let is_good = |solid: &Solid| {
+            if check {
+                result_is_sound(solid, tol)
+            } else {
+                !outline::crosses_itself(solid, outline_clear(tol))
+            }
+        };
         // truck panics on some of what badly lined up meshes give it. Other meshes don't.
         let tried = catch_failure(|| boolean_attempt(a, b, op, tol, attempt, check));
         match tried.unwrap_or_else(|_| {
@@ -827,7 +838,7 @@ fn boolean_with_meshes(
         }) {
             // Mesh alignments can also leave a solid that passes the topology checks but has
             // gaps, or a sliver face that meshes as the rest of its surface.
-            Ok(solid) if check && !result_is_sound(&solid, tol) => {
+            Ok(solid) if !is_good(&solid) => {
                 if index == 0 {
                     *rough = Some(solid);
                 }
@@ -1083,6 +1094,11 @@ fn boolean_at_finer_tolerance(
 /// far as the curves a boolean writes are off the exact ones.
 const OUTLINE_CLEAR: f64 = 0.03;
 
+/// How far the outline of a face may run past itself in the result of a boolean at a tolerance.
+fn outline_clear(tol: f64) -> f64 {
+    (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0)
+}
+
 /// Whether the solid meshes the way export and preview will see it: closed, with every face's
 /// mesh near the face's own boundary, and no face's outline crosses itself.
 fn result_is_sound(solid: &Solid, tol: f64) -> bool {
@@ -1091,18 +1107,22 @@ fn result_is_sound(solid: &Solid, tol: f64) -> bool {
     // finer one: gaps along a short or grazing edge often show at one tolerance only.
     let tolerance = tol.min((hi - lo).length() * 2e-3).max(TOLERANCE * 10.0);
     let fine = (tolerance * 0.2).max(TOLERANCE * 10.0);
-    let clear = (OUTLINE_CLEAR * tol).max(TOLERANCE * 10.0);
+    let clear = outline_clear(tol);
     if outline::crosses_itself(solid, clear) {
         return false;
     }
-    let meshed = mesh_faces(solid, tolerance);
-    meshed
-        .iter()
-        .all(|shell| faces_mesh_within_bounds(shell, tolerance))
-        && closes(solid, &meshed, tolerance, clear)
+    // Where the faces' rims don't tell, the whole mesh does.
+    let sound = surely_closes(solid, tolerance) || {
+        let meshed = mesh_faces(solid, tolerance);
+        meshed.iter().all(|shell| faces_mesh_within_bounds(shell, tolerance))
+            && closes(solid, &meshed, tolerance, clear)
+    };
+    sound
         // At fine tolerances both meshings stop at the same floor, and the second would only
         // repeat the first: on a solid a unit across at 1e-5 that costs some ten seconds.
-        && (fine > tolerance * (1.0 - 1e-9) || closes(solid, &mesh_faces(solid, fine), fine, clear))
+        && (fine > tolerance * (1.0 - 1e-9)
+            || surely_closes(solid, fine)
+            || closes(solid, &mesh_faces(solid, fine), fine, clear))
 }
 
 /// Whether the faces' meshes make one without gaps. If they don't, that can be the mesher's fault,
@@ -1137,7 +1157,7 @@ fn closes(solid: &Solid, meshed: &[MeshedShell], tolerance: f64, clear: f64) -> 
     mended(meshed) || whole() || apart().is_some_and(|meshed| mended(&meshed))
 }
 
-type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
+pub(crate) type MeshedFace = Face<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
 
 /// Whether every face's mesh stays near the face's own boundary.
 fn faces_mesh_within_bounds(shell: &MeshedShell, tolerance: f64) -> bool {
@@ -1148,7 +1168,7 @@ fn faces_mesh_within_bounds(shell: &MeshedShell, tolerance: f64) -> bool {
 ///
 /// A sliver face (two edges a hair apart along a seam) can be meshed as the rest of its surface
 /// instead of the sliver, which closes up but adds a whole surface's worth of volume.
-fn face_mesh_within_bounds(face: &MeshedFace, tolerance: f64) -> bool {
+pub(crate) fn face_mesh_within_bounds(face: &MeshedFace, tolerance: f64) -> bool {
     let Some(mesh) = face.surface() else {
         return true;
     };

@@ -16,12 +16,13 @@ use truck_topology::compress::{CompressedEdge, CompressedEdgeIndex, CompressedFa
 
 use crate::error::{CoreError, Result};
 use crate::export::STEP_SCHEMA;
-use crate::geometry::{Mesh, Polyline};
+use crate::geometry::{EdgeUse, Mesh, Polyline, edge_uses, sides_of};
 use crate::plane::RigidMove;
 use crate::ruled_face::{Parting, part_shared_sides};
 use crate::step_revolution::{balls_as_spheres, turn_over, unstretched};
 use crate::stop;
-use crate::surface_search::{Searched, mesh_by_truck};
+use crate::surface_search::{Searched, comes_to_a_point, mesh_by};
+use crate::welding::Welding;
 
 pub(crate) fn to_pt3(v: DVec3) -> Point3 {
     Point3::new(v.x, v.y, v.z)
@@ -1129,9 +1130,16 @@ pub(crate) fn mesh_faces(solid: &Solid, tolerance: f64) -> Vec<MeshedShell> {
 /// Each face of a shell meshed on its own by [`triangulate_shell_robust`], with cut cylinders,
 /// cones and twisted patches brought within the tolerance.
 pub(crate) fn mesh_shell(shell: &Shell, tolerance: f64) -> MeshedShell {
-    let meshed = triangulate_shell_robust(shell, tolerance);
+    mesh_shell_by(shell, tolerance, comes_to_a_point(shell)).0
+}
+
+/// [`mesh_shell`] with the searches of [`mesh_by`], for some of the faces of a shell. Also says
+/// whether the meshes depend on nothing but the faces' surfaces, the points along their outlines
+/// and the tolerance.
+pub(crate) fn mesh_shell_by(shell: &Shell, tolerance: f64, searched: bool) -> (MeshedShell, bool) {
+    let (meshed, by_points) = triangulate_robust(shell, tolerance, searched);
     crate::ruled_face::mesh_ruled_faces(shell, &meshed, tolerance);
-    meshed
+    (meshed, by_points)
 }
 
 /// What to do about faces whose mesh misses a part of their outline.
@@ -1169,9 +1177,10 @@ pub(crate) fn mesh_faces_apart(solid: &Solid, tolerance: f64, outlines: Outlines
         return None;
     }
     let mesh = |(shell, parted): (&Shell, &Option<_>)| {
+        let searched = comes_to_a_point(shell);
         let meshed = match parted {
-            Some(parted) => triangulate_faces(parted, tolerance),
-            None => triangulate_faces(shell, tolerance),
+            Some(parted) => triangulate_faces(parted, tolerance, searched),
+            None => triangulate_faces(shell, tolerance, searched),
         };
         crate::thin_face::mesh_thin_faces(shell, &meshed, tolerance);
         if outlines == Outlines::Whole {
@@ -1406,8 +1415,17 @@ pub(crate) fn weld_meshed_shells(
     weld_and_patch(solid, meshed).map(|(vertices, faces, _)| (vertices, faces))
 }
 
+/// How far apart points of faces' meshes may be to be one vertex of a solid `diag` across.
+pub(crate) fn weld_tolerance(diag: f64) -> f64 {
+    if diag.is_finite() && diag > 0.0 {
+        3.0e-6_f64.min((diag * 1e-4).max(1e-9))
+    } else {
+        3.0e-6
+    }
+}
+
 /// [`weld_meshed_shells`], and whether gaps were closed by triangles laid over others.
-fn weld_and_patch(solid: &Solid, meshed: &[MeshedShell]) -> Result<(Vec<DVec3>, Vec<[u32; 3]>, bool)> {
+pub(crate) fn weld_and_patch(solid: &Solid, meshed: &[MeshedShell]) -> Result<(Vec<DVec3>, Vec<[u32; 3]>, bool)> {
     let mut poly = truck_meshalgo::prelude::PolygonMesh::default();
     // Merge the faces' meshes one by one, noting which face each position came from.
     let mut position_face: Vec<usize> = Vec::new();
@@ -1427,13 +1445,13 @@ fn weld_and_patch(solid: &Solid, meshed: &[MeshedShell]) -> Result<(Vec<DVec3>, 
     let interior = interior_positions(&poly);
     let (lo, hi) = vertex_bounds(solid);
     let diag = (hi - lo).length();
-    let weld_tol = if diag.is_finite() && diag > 0.0 {
-        3.0e-6_f64.min((diag * 1e-4).max(1e-9))
-    } else {
-        3.0e-6
-    };
+    let weld_tol = weld_tolerance(diag);
     let (mut vertices, mut faces) = weld_positions(&poly, &interior, &position_face, weld_tol)?;
     stop::check();
+    // Nothing below has anything to do then.
+    if edge_uses(vertices.len(), || sides_of(&faces)).iter().all(EdgeUse::is_paired) {
+        return Ok((vertices, faces, false));
+    }
     let open = open_sides(&faces);
     if open > 0 && move_onto_edges(&mut poly, meshed, &interior, &position_face, weld_tol, diag * LOOSEST_EDGE) {
         let (moved, joined) = weld_positions(&poly, &interior, &position_face, weld_tol)?;
@@ -1514,65 +1532,15 @@ fn weld_positions(
     position_face: &[usize],
     weld_tol: f64,
 ) -> Result<(Vec<DVec3>, Vec<[u32; 3]>)> {
+    // Weld vertices shared along B-Rep face seams, including curved seam evaluations within truck's
+    // 1e-6 tolerance.
     let positions = poly.positions();
-
-    // Weld vertices shared along B-Rep face seams (including curved seam evaluations within
-    // truck's 1e-6 tolerance) using 27-neighbor spatial hashing so boundary cells never split seams.
-    let weld_tol2 = weld_tol * weld_tol;
-    let quant = |x: f64| -> i64 {
-        let scaled = (x / weld_tol).floor();
-        if scaled.is_finite() {
-            scaled.clamp(i64::MIN as f64 + 2.0, i64::MAX as f64 - 2.0) as i64
-        } else {
-            0
-        }
-    };
-    let mut vertices: Vec<DVec3> = Vec::with_capacity(positions.len());
-    let mut weld_map: HashMap<(i64, i64, i64), Vec<u32>> =
-        HashMap::with_capacity(positions.len());
+    let mut welding = Welding::new(weld_tol, positions.len());
     let mut remap = Vec::with_capacity(positions.len());
-    // For each welded vertex: the face it came from if all its positions so far lie inside
-    // that face's mesh. Two such vertices from different faces are never welded: a face's grid
-    // point that happens to land exactly on a seam would otherwise fold the faces together.
-    let mut inside_face: Vec<Option<usize>> = Vec::with_capacity(positions.len());
     for (pi, p) in positions.iter().enumerate() {
         stop::check();
-        let v = DVec3::new(p.x, p.y, p.z);
         let own_inside = interior[pi].then_some(position_face[pi]);
-        let key = (quant(v.x), quant(v.y), quant(v.z));
-        let mut found: Option<(f64, u32)> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(bucket) = weld_map.get(&(key.0 + dx, key.1 + dy, key.2 + dz)) {
-                        for &cand in bucket {
-                            if let (Some(a), Some(b)) = (own_inside, inside_face[cand as usize])
-                                && a != b
-                            {
-                                continue;
-                            }
-                            let d2 = v.distance_squared(vertices[cand as usize]);
-                            if d2 <= weld_tol2 && found.is_none_or(|(best_d2, _)| d2 < best_d2) {
-                                found = Some((d2, cand));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let idx = if let Some((_, existing)) = found {
-            if inside_face[existing as usize] != own_inside {
-                inside_face[existing as usize] = None;
-            }
-            existing
-        } else {
-            let next = u32::try_from(vertices.len()).map_err(|_| CoreError::VertexOverflow)?;
-            vertices.push(v);
-            inside_face.push(own_inside);
-            weld_map.entry(key).or_default().push(next);
-            next
-        };
-        remap.push(idx);
+        remap.push(welding.add(DVec3::new(p.x, p.y, p.z), own_inside)?);
     }
 
     let mut faces: Vec<[u32; 3]> = Vec::new();
@@ -1604,34 +1572,20 @@ fn weld_positions(
         }
     }
 
-    Ok((vertices, faces))
+    Ok((welding.into_vertices(), faces))
 }
 
 /// Whether each position of `poly` lies inside the mesh: every edge around it is shared by two
 /// of its faces, one each way.
-fn interior_positions(poly: &truck_meshalgo::prelude::PolygonMesh) -> Vec<bool> {
-    let mut half_edges: std::collections::HashSet<(usize, usize)> =
-        std::collections::HashSet::new();
-    for face in poly.faces().face_iter() {
-        let len = face.len();
-        for i in 0..len {
-            half_edges.insert((face[i].pos, face[(i + 1) % len].pos));
-        }
-    }
-    let mut interior = vec![true; poly.positions().len()];
-    let mut used = vec![false; poly.positions().len()];
-    for &(u, v) in &half_edges {
-        used[u] = true;
-        used[v] = true;
-        if !half_edges.contains(&(v, u)) {
-            interior[u] = false;
-            interior[v] = false;
-        }
-    }
-    for (inside, used) in interior.iter_mut().zip(used) {
-        *inside &= used;
-    }
-    interior
+fn interior_positions(poly: &PolygonMesh) -> Vec<bool> {
+    let n = poly.positions().len();
+    let sides = || {
+        poly.faces().face_iter().flat_map(|face| {
+            let ends = move |i: usize| (face[i].pos as u32, face[(i + 1) % face.len()].pos as u32);
+            (0..face.len()).map(ends)
+        })
+    };
+    crate::seal::inside(n, &edge_uses(n, sides))
 }
 
 fn snap_robust_face_boundaries<C: PolylineableCurve>(
@@ -1716,21 +1670,26 @@ fn has_tip(surface: &Surface) -> bool {
 }
 
 pub(crate) fn triangulate_shell_robust(shell: &Shell, tol: f64) -> MeshedShell {
+    triangulate_robust(shell, tol, comes_to_a_point(shell)).0
+}
+
+fn triangulate_robust(shell: &Shell, tol: f64, searched: bool) -> (MeshedShell, bool) {
     stop::check();
     // Internal callers mesh at fractions of a fine tolerance (boolean retries, closing retries);
     // truck panics below its floor, so they get the floor instead.
     let tol = tol.max(Brep::MIN_TESSELLATION_TOL);
-    let meshed = triangulate_faces(shell, tol);
-    crate::thin_face::mesh_thin_faces(shell, &meshed, tol);
-    meshed
+    let meshed = triangulate_faces(shell, tol, searched);
+    let by_points = crate::thin_face::mesh_thin_faces(shell, &meshed, tol);
+    (meshed, by_points)
 }
 
 /// Each face of `shell` meshed by truck, a second way where the first fails.
 fn triangulate_faces<C: PolylineableCurve>(
     shell: &truck_topology::Shell<Point3, C, Surface>,
     tol: f64,
+    searched: bool,
 ) -> MeshedShell {
-    let meshed = mesh_by_truck(shell, tol);
+    let meshed = mesh_by(shell, tol, searched);
     for (dst, orig) in meshed.face_iter().zip(shell.face_iter()) {
         stop::check();
         // Near a tip truck finds no parameters for a point, or those of a point on the far side of
@@ -5733,6 +5692,36 @@ mod tests {
         assert_eq!(grid_merged.len(), 1);
         assert_eq!(grid_merged[0].stats().shell_count, 1);
         assert_valid_brep_result("2x2 cubic grid merged", &grid_merged[0], 5.0, 25.0);
+    }
+
+    /// Joints are shared out to all cores, and a stop reaches them there.
+    #[test]
+    fn pipe_joints_are_the_same_on_any_number_of_cores() {
+        let corners = [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z].map(|p| p * 4.0);
+        let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (2, 3)];
+        let curves = pairs.map(|(a, b)| Polyline::new(vec![corners[a], corners[b]], false).unwrap());
+        let merged = || {
+            let merged = Brep::pipe_network_merged(&curves, 0.3, 0.42, 0.01).unwrap();
+            let mut step = Vec::new();
+            write_step(&merged.iter().collect::<Vec<_>>(), &mut step).unwrap();
+            let step = String::from_utf8(step).unwrap();
+            let lines = step.lines().filter(|line| !line.contains("FILE_NAME"));
+            lines.map(String::from).collect::<Vec<_>>()
+        };
+        let on_one = crate::parallel::with_cores(1, merged);
+        assert!(on_one.len() > 1000);
+        crate::parallel::with_cores(3, || {
+            let sign = crate::stop::StopSign::new();
+            let stopped = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    sign.raise();
+                });
+                sign.watched(merged)
+            });
+            assert!(stopped.is_none());
+            assert!(merged() == on_one);
+        });
     }
 
     #[test]

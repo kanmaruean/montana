@@ -344,3 +344,37 @@ fn a_result_with_a_solid_moved_says_so() {
     let off: Vec<f64> = all.iter().map(Brep::moved_by).collect();
     assert_eq!(off, [0.0, moved_by]);
 }
+
+/// The outline of a face of the first two rods crosses itself by a hair, which used to go unseen
+/// in unions of many solids: the third left a gap, and the next cut through that place failed.
+#[test]
+fn a_flaw_in_a_union_of_many_is_solved_again() {
+    let rod = |radius: f64, length: f64| turned((radius, radius), (0.0, length));
+    let rods = [
+        placed(
+            rod(0.9289269352779679, 2.246452305438231),
+            [-0.31116694741900597, 0.15177211618115916, -0.9689177119643508],
+            239.92408074605606,
+            [0.10530729472270783, -0.49593477540562114, -0.9787915694579856],
+        ),
+        placed(
+            rod(0.743060013286841, 1.0464043526733127),
+            [-0.8411988684479097, 0.19296858865364408, 0.05602678994712229],
+            78.45060328195075,
+            [-0.9455951921736501, -0.68307590950994, 1.1240235971735537],
+        ),
+        placed(
+            rod(0.7087131327512242, 2.845450509422081),
+            [0.9139699864329816, -0.8609773845397783, 0.6318028055473601],
+            53.035305843458,
+            [1.2823799631168888, 0.12266137292625778, 0.43473905766245324],
+        ),
+    ];
+    let all = Brep::union_all(&rods.iter().collect::<Vec<_>>(), 0.05).unwrap();
+    assert_eq!(all.len(), 1);
+    assert!((volume(&all[0]) - 11.870149).abs() < 1e-5, "{}", volume(&all[0]));
+    for tolerance in [0.05, 0.02, 0.01, 0.005, 0.002, 0.001] {
+        let mesh = all[0].to_mesh(tolerance).unwrap();
+        assert!(mesh.stats().is_watertight, "at {tolerance}");
+    }
+}

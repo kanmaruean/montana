@@ -16,7 +16,7 @@
 
 use std::f64::consts::TAU;
 
-use truck_meshalgo::prelude::{MeshableShape, PolygonMesh, PolylineableCurve};
+use truck_meshalgo::prelude::{PolygonMesh, PolylineableCurve};
 use truck_modeling::{
     BoundedCurve, Curve, D2, Homogeneous, InnerSpace, KnotVec, Matrix4, MetricSpace,
     ParameterDivision2D, ParameterRange, ParametricCurve, ParametricSurface, ParametricSurface3D,
@@ -26,6 +26,7 @@ use truck_modeling::{
 use truck_topology::Shell;
 
 use crate::brep::MeshedShell;
+use crate::meshed_before;
 use crate::stop::{self, StopSign};
 
 /// How far past the rim of a spline surface a point may be, as a part of the surface. Its formula
@@ -539,32 +540,31 @@ pub(crate) fn comes_to_a_point<C>(shell: &Shell<Point3, C, Surface>) -> bool {
 
 /// truck's mesh of a shell. Where a spline surface comes to a point, truck's own search gives
 /// parameters far off the surface, and its mesher then divides all that lies between, so shells
-/// with such a face are meshed by the searches here. Truck shares the faces out to threads of its
-/// own, which only see a [`stop`] through the surfaces.
+/// with such a face are meshed by the searches here.
 pub(crate) fn mesh_by_truck<C>(shell: &Shell<Point3, C, Surface>, tol: f64) -> MeshedShell
 where
     C: PolylineableCurve,
 {
-    if comes_to_a_point(shell) {
-        shell
-            .mapped(|p| *p, C::clone, |s| Searched::here(s.clone()))
-            .triangulation(tol)
-    } else if stop::current().is_some() {
-        shell
-            .mapped(|p| *p, C::clone, |s| Searched::by_truck(s.clone()))
-            .triangulation(tol)
+    mesh_by(shell, tol, comes_to_a_point(shell))
+}
+
+/// [`mesh_by_truck`] by the searches here (`searched`) or by truck's own.
+pub(crate) fn mesh_by<C>(shell: &Shell<Point3, C, Surface>, tol: f64, searched: bool) -> MeshedShell
+where
+    C: PolylineableCurve,
+{
+    if searched {
+        meshed_before::triangulation(shell, tol, searched, |s| Searched::here(s.clone()))
     } else {
-        shell.triangulation(tol)
+        meshed_before::triangulation(shell, tol, searched, Surface::clone)
     }
 }
 
-/// A surface for truck's mesher.
+/// A surface for truck's mesher, searched by [`search_parameter`] and
+/// [`search_nearest_parameter`] here.
 #[derive(Clone)]
 pub(crate) struct Searched {
     surface: Surface,
-    /// It is searched by [`search_parameter`] and [`search_nearest_parameter`] here, and otherwise
-    /// as truck does.
-    here: bool,
     sign: Option<StopSign>,
 }
 
@@ -572,15 +572,7 @@ impl Searched {
     pub(crate) fn here(surface: Surface) -> Self {
         Self {
             surface,
-            here: true,
             sign: stop::current(),
-        }
-    }
-
-    fn by_truck(surface: Surface) -> Self {
-        Self {
-            here: false,
-            ..Self::here(surface)
         }
     }
 
@@ -667,9 +659,6 @@ impl SearchParameter<D2> for Searched {
         trials: usize,
     ) -> Option<(f64, f64)> {
         self.check();
-        if !self.here {
-            return self.surface.search_parameter(point, hint, trials);
-        }
         search_parameter(&self.surface, point, as_pair(hint.into()), trials)
     }
 }
@@ -684,9 +673,6 @@ impl SearchNearestParameter<D2> for Searched {
         trials: usize,
     ) -> Option<(f64, f64)> {
         self.check();
-        if !self.here {
-            return self.surface.search_nearest_parameter(point, hint, trials);
-        }
         search_nearest_parameter(&self.surface, point, as_pair(hint.into()), trials)
     }
 }
