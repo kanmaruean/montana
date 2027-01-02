@@ -32,23 +32,24 @@
 //! - **Pull**: holds a particle at a place of its own, away from where the model has it. Rest
 //!   lengths, angles and volumes still come from the model, so the rest of the shape follows.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+mod relax;
 
-use glam::{DQuat, DVec3};
+use std::collections::{BTreeMap, HashMap};
+
+use glam::DVec3;
 
 use crate::collision::Obstacle;
 use crate::error::{CoreError, Result};
 use crate::fea::NodeIndex;
 use crate::geometry::Mesh;
-use crate::stop;
 
 /// Largest number of particles accepted.
 pub const MAX_PARTICLES: usize = 200_000;
 /// Largest number of solver iterations accepted.
 pub const MAX_ITERATIONS: usize = 1_000_000;
 /// Default work budget, in iterations x (goals + particles): about 2 seconds on one core in a
-/// release build (measured at roughly 250 million per second).
+/// release build (measured at roughly 250 million per second), and less on more. Time never
+/// decides, so a model that runs on one computer runs on every other.
 pub const DEFAULT_WORK_BUDGET: u64 = 500_000_000;
 /// Iterations in a row with no particle moving more than the tolerance before the solver stops.
 pub const CALM_ITERATIONS: usize = 10;
@@ -479,30 +480,6 @@ pub fn mesh_boundary_points(meshes: &[&crate::geometry::Mesh], tolerance: f64) -
     Ok(index.nodes.iter().zip(on_boundary).filter(|(_, b)| *b).map(|(&p, _)| p).collect())
 }
 
-/// Fast hash for integer grid cells (FxHash's multiply-rotate); cells come from particle
-/// positions, not from untrusted keys, so a fast hash is fine.
-#[derive(Default)]
-struct CellHasher(u64);
-
-impl Hasher for CellHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            self.write_u64(u64::from_le_bytes(word));
-        }
-    }
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-    fn write_i64(&mut self, i: i64) {
-        self.write_u64(i as u64);
-    }
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
 /// Union-find root with path halving.
 fn root(parent: &mut [usize], mut i: usize) -> usize {
     while parent[i] != i {
@@ -512,8 +489,17 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// Relax a network of springs, bending goals, loads and anchors to equilibrium.
+/// Relax a network of springs, bending goals, loads and anchors to equilibrium, on all cores. What
+/// comes out doesn't depend on how many there are.
 pub fn form_find(input: &FormFindInput) -> Result<FormFindResult> {
+    form_find_by(input, relax::relax)
+}
+
+/// [`form_find`] with the solver `relax`.
+fn form_find_by(
+    input: &FormFindInput,
+    relax: impl Fn(&relax::Model, Vec<DVec3>) -> Result<relax::Settled>,
+) -> Result<FormFindResult> {
     let tol = input.merge_tolerance;
     if !(tol.is_finite() && tol > 0.0) {
         return Err(invalid(format!("tolerance must be > 0, got {tol}")));
@@ -943,37 +929,6 @@ pub fn form_find(input: &FormFindInput) -> Result<FormFindResult> {
             }
         }
     }
-    let any_load = load.iter().any(|f| *f != DVec3::ZERO);
-    let mut pressured = vec![false; n];
-    for g in shapes.iter().filter(|g| g.pressure != 0.0) {
-        for &i in &g.particles {
-            pressured[i] = true;
-        }
-    }
-    let any_pressure = pressured.iter().any(|&p| p);
-    // Pairs a spring joins directly never collide.
-    let joined: HashSet<(usize, usize)> = edges.iter().map(|e| (e[0], e[1])).collect();
-    let radius = input.collision_radius;
-    let cell_size = 2.0 * radius;
-    let cell_of = |p: DVec3| {
-        let s = p / cell_size;
-        [s.x.floor() as i64, s.y.floor() as i64, s.z.floor() as i64]
-    };
-    let mut grid: HashMap<[i64; 3], Vec<usize>, BuildHasherDefault<CellHasher>> = HashMap::default();
-    let mut gradient = vec![DVec3::ZERO; n];
-    let mut force = vec![DVec3::ZERO; n];
-    let mut work: u64 = 0;
-    let mut contact = vec![false; n];
-    let mut obstacle_slack = vec![0.0f64; obstacles.len() * n];
-    let mut damped = vec![false; n];
-    for g in &angles {
-        damped[g.a] = true;
-        damped[g.b] = true;
-        damped[g.c] = true;
-    }
-    for &i in planars.iter().flat_map(|g| &g.points).chain(shapes.iter().flat_map(|g| &g.particles)) {
-        damped[i] = true;
-    }
 
     // Solve.
     let mut pos = start.clone();
@@ -989,229 +944,23 @@ pub fn form_find(input: &FormFindInput) -> Result<FormFindResult> {
     for (&i, &target) in &pulled {
         pos[i] = target;
     }
-    let mut vel = vec![DVec3::ZERO; n];
-    let mut move_sum = vec![DVec3::ZERO; n];
-    let mut weight_sum = vec![0.0f64; n];
-    let mut iterations = 0;
-    let mut max_move = f64::INFINITY;
-    let mut calm = 0;
-    let mut converged = false;
-    while iterations < input.max_iterations {
-        stop::check();
-        iterations += 1;
-        move_sum.iter_mut().for_each(|m| *m = DVec3::ZERO);
-        weight_sum.iter_mut().for_each(|w| *w = 0.0);
-        for s in &springs {
-            let d = pos[s.b] - pos[s.a];
-            let len = d.length();
-            if s.tension_only && len <= s.rest_length {
-                continue;
-            }
-            let half = if len > 1e-300 { d * (0.5 * (len - s.rest_length) / len) } else { DVec3::ZERO };
-            move_sum[s.a] += half * s.strength;
-            move_sum[s.b] -= half * s.strength;
-            weight_sum[s.a] += s.strength;
-            weight_sum[s.b] += s.strength;
-        }
-        for g in &straightens {
-            let d = (pos[g.a] + pos[g.c]) * 0.5 - pos[g.b];
-            move_sum[g.b] += d * (2.0 / 3.0 * g.strength);
-            move_sum[g.a] -= d * (1.0 / 3.0 * g.strength);
-            move_sum[g.c] -= d * (1.0 / 3.0 * g.strength);
-            weight_sum[g.a] += g.strength;
-            weight_sum[g.b] += g.strength;
-            weight_sum[g.c] += g.strength;
-        }
-        for g in &angles {
-            let (a, b, c) = (pos[g.a], pos[g.b], pos[g.c]);
-            let (u, v) = (a - b, c - b);
-            let (lu, lv) = (u.length(), v.length());
-            if lu > 1e-300 && lv > 1e-300 {
-                let delta = g.target - u.angle_between(v);
-                if delta != 0.0 {
-                    let cross = u.cross(v);
-                    let axis = if cross.length() > 1e-12 * lu * lv {
-                        cross.normalize()
-                    } else {
-                        // Straight or folded back: bend in any plane through the segments.
-                        (u / lu).any_orthonormal_vector()
-                    };
-                    let na = b + DQuat::from_axis_angle(axis, -0.5 * delta) * u;
-                    let nc = b + DQuat::from_axis_angle(axis, 0.5 * delta) * v;
-                    // Keep the joint's centre of mass where it is.
-                    let shift = (a + c - na - nc) / 3.0;
-                    move_sum[g.a] += (na + shift - a) * g.strength;
-                    move_sum[g.b] += shift * g.strength;
-                    move_sum[g.c] += (nc + shift - c) * g.strength;
-                }
-            }
-            weight_sum[g.a] += g.strength;
-            weight_sum[g.b] += g.strength;
-            weight_sum[g.c] += g.strength;
-        }
-        for g in &planars {
-            let (c, normal) = best_fit_plane(g.points.iter().map(|&i| pos[i]));
-            for &i in &g.points {
-                move_sum[i] -= normal * ((pos[i] - c).dot(normal) * g.strength);
-                weight_sum[i] += g.strength;
-            }
-        }
-        for g in &shapes {
-            if let Some((target, strength)) = g.volume {
-                // Relative to the mesh's own centre, so it stays exact far from the origin;
-                // the gradient of a closed mesh's volume does not depend on the point used.
-                let c = corner_centre(&g.faces, &pos);
-                let mut volume = 0.0;
-                for f in &g.faces {
-                    let (p0, p1, p2) = (pos[f[0]] - c, pos[f[1]] - c, pos[f[2]] - c);
-                    volume += p0.dot(p1.cross(p2));
-                    gradient[f[0]] += p1.cross(p2);
-                    gradient[f[1]] += p2.cross(p0);
-                    gradient[f[2]] += p0.cross(p1);
-                }
-                volume /= 6.0;
-                let norm: f64 = g.particles.iter().map(|&i| (gradient[i] / 6.0).length_squared()).sum();
-                let lambda = if norm > 0.0 { (target - volume) / norm } else { 0.0 };
-                for &i in &g.particles {
-                    move_sum[i] += gradient[i] / 6.0 * (lambda * strength);
-                    weight_sum[i] += strength;
-                    gradient[i] = DVec3::ZERO;
-                }
-            }
-        }
-        if any_pressure {
-            for g in shapes.iter().filter(|g| g.pressure != 0.0) {
-                pressure_force(g, &pos, &mut force);
-            }
-            for i in 0..n {
-                if pressured[i] {
-                    move_sum[i] += force[i];
-                    weight_sum[i] += 1.0;
-                    force[i] = DVec3::ZERO;
-                }
-            }
-        }
-        if radius > 0.0 {
-            grid.clear();
-            for (i, &p) in pos.iter().enumerate() {
-                grid.entry(cell_of(p)).or_default().push(i);
-            }
-            let reach = 2.0 * radius;
-            for i in 0..n {
-                let c = cell_of(pos[i]);
-                for dx in -1..=1i64 {
-                    for dy in -1..=1i64 {
-                        for dz in -1..=1i64 {
-                            let key = [c[0].saturating_add(dx), c[1].saturating_add(dy), c[2].saturating_add(dz)];
-                            let Some(list) = grid.get(&key) else { continue };
-                            for &j in list {
-                                if j <= i {
-                                    continue;
-                                }
-                                work += 1;
-                                let d = pos[j] - pos[i];
-                                let len = d.length();
-                                if len >= reach || len <= 0.0 || joined.contains(&(i, j)) {
-                                    continue;
-                                }
-                                let push = d * (0.5 * (reach - len) / len);
-                                contact[i] = true;
-                                contact[j] = true;
-                                move_sum[i] -= push * input.collision_strength;
-                                move_sum[j] += push * input.collision_strength;
-                                weight_sum[i] += input.collision_strength;
-                                weight_sum[j] += input.collision_strength;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for (k, o) in obstacles.iter().enumerate() {
-            for i in 0..n {
-                // A particle known to be farther out than it has moved since needs no check.
-                let slack = &mut obstacle_slack[k * n + i];
-                if *slack > 0.0 {
-                    continue;
-                }
-                let (target, w, free) = o.push_out(pos[i], input.obstacle_clearance);
-                *slack = free;
-                work += w.saturating_sub(1);
-                if let Some(t) = target {
-                    contact[i] = true;
-                    move_sum[i] += (t - pos[i]) * input.collision_strength;
-                    weight_sum[i] += input.collision_strength;
-                }
-            }
-        }
-        if any_load {
-            for i in 0..n {
-                if load[i] != DVec3::ZERO {
-                    move_sum[i] += load[i];
-                    weight_sum[i] += 1.0;
-                }
-            }
-        }
-        max_move = 0.0;
-        let mut max_step = 0.0f64;
-        for i in 0..n {
-            let mut step = if weight_sum[i] > 0.0 { move_sum[i] / weight_sum[i] } else { DVec3::ZERO };
-            for a in 0..3 {
-                if fixed[i][a] {
-                    step[a] = 0.0;
-                }
-            }
-            // Particles of the stiffer goals (angles, panels, pressure, volume) drop their
-            // momentum when the goals turn them back, and particles in contact drop it entirely,
-            // so they settle instead of swinging (or passing through each other).
-            let mut v = if contact[i] {
-                step
-            } else if damped[i] && vel[i].dot(step) < 0.0 {
-                let s2 = step.length_squared();
-                let kept = if s2 > 0.0 { vel[i] - step * (vel[i].dot(step) / s2) } else { vel[i] };
-                kept * input.momentum + step
-            } else {
-                vel[i] * input.momentum + step
-            };
-            contact[i] = false;
-            for a in 0..3 {
-                if fixed[i][a] {
-                    v[a] = 0.0;
-                }
-            }
-            if !v.is_finite() {
-                return Err(invalid(
-                    "the solver diverged (a non-finite position); lower momentum or the load/strength ratio",
-                ));
-            }
-            vel[i] = v;
-            pos[i] += v;
-            if !obstacles.is_empty() {
-                let moved = v.length();
-                for k in 0..obstacles.len() {
-                    obstacle_slack[k * n + i] -= moved;
-                }
-            }
-            max_move = max_move.max(v.length());
-            max_step = max_step.max(step.length());
-        }
-        work = work.saturating_add(per_iteration);
-        if work > input.work_budget {
-            return Err(invalid(format!(
-                "collision checks used up the remaining work budget ({}, shared by all branches) after {iterations} iterations; use a smaller collision_radius, a coarser model or a lower max_iterations",
-                input.work_budget
-            )));
-        }
-        if max_move < input.converge_tolerance && max_step < input.converge_tolerance {
-            calm += 1;
-            if calm >= CALM_ITERATIONS {
-                converged = true;
-                break;
-            }
-        } else {
-            calm = 0;
-        }
-    }
+    let settled = relax(
+        &relax::Model {
+            springs: &springs,
+            straightens: &straightens,
+            angles: &angles,
+            planars: &planars,
+            shapes: &shapes,
+            obstacles: &obstacles,
+            edges: &edges,
+            fixed: &fixed,
+            load: &load,
+            per_iteration,
+            input,
+        },
+        pos,
+    )?;
+    let pos = settled.particles;
 
     let planarity = planars.iter().map(|g| plane_deviation(g.points.iter().map(|&i| pos[i]))).collect();
     let volumes = particle_faces
@@ -1228,10 +977,10 @@ pub fn form_find(input: &FormFindInput) -> Result<FormFindResult> {
         edges,
         planarity,
         volumes,
-        iterations,
-        converged,
-        max_move,
-        work,
+        iterations: settled.iterations,
+        converged: settled.converged,
+        max_move: settled.max_move,
+        work: settled.work,
     })
 }
 
@@ -1805,5 +1554,151 @@ mod tests {
         // An open mesh is not a valid obstacle.
         input.obstacles = vec![Mesh::plane(DVec3::ZERO, 1.0, 1.0, 1, 1).unwrap()];
         assert!(form_find(&input).unwrap_err().to_string().contains("obstacle 0"));
+    }
+
+    fn bits(r: &FormFindResult) -> Vec<u64> {
+        r.particles.iter().flat_map(|p| p.to_array()).chain([r.max_move]).chain(r.volumes.iter().copied()).map(f64::to_bits).collect()
+    }
+
+    /// The same model divided for 1 to 7 threads, however small it is.
+    fn assert_the_same_on_any_cores(input: &FormFindInput) -> FormFindResult {
+        let on = |threads| {
+            form_find_by(input, |model, pos| relax::relax_on(model, pos, 20 * model.per_iteration, |_| threads)).unwrap()
+        };
+        let one = on(1);
+        for threads in [2, 3, 7] {
+            let more = on(threads);
+            assert_eq!(bits(&more), bits(&one), "{threads} threads");
+            assert_eq!((more.iterations, more.converged, more.work), (one.iterations, one.converged, one.work));
+        }
+        one
+    }
+
+    #[test]
+    fn shapes_are_the_same_to_the_last_bit_on_any_number_of_cores() {
+        // A bent gridshell of cables and rods, with a panel and a sheet under pressure on it.
+        let at = |a: usize, b: usize| DVec3::new(a as f64, b as f64, 0.1 * (a * b) as f64 / 9.0);
+        let mut input = base(Vec::new());
+        for a in 0..10 {
+            let rod = EdgeGoals { bending_strength: 20.0, angle_strength: 5.0, angle: None, ..goals(1.02, 100.0) };
+            let cable = EdgeGoals::springs(0.97, 80.0, true);
+            input.curves.push(FormCurve { points: (0..10).map(|b| at(a, b)).collect(), closed: false, goals: rod });
+            input.curves.push(FormCurve { points: (0..10).map(|b| at(b, a)).collect(), closed: false, goals: cable });
+        }
+        input.meshes.push(FormMesh {
+            vertices: (0..36).map(|k| at(k % 6, k / 6)).collect(),
+            faces: (0..25u32).flat_map(|k| {
+                let i = k / 5 * 6 + k % 5;
+                [[i, i + 1, i + 7], [i, i + 7, i + 6]]
+            }).collect(),
+            goals: goals(1.0, 30.0),
+            shape: MeshGoals { pressure: 0.5, planar_quad_strength: 40.0, ..MeshGoals::default() },
+        });
+        input.planar_faces = vec![vec![at(7, 7), at(8, 7), at(8, 8), at(7, 8)]];
+        input.anchors = [(0, 0), (9, 0), (9, 9), (0, 9)].map(|(a, b)| (at(a, b), [true; 3])).to_vec();
+        input.uniform_load = DVec3::new(0.0, 0.0, 0.3);
+        input.point_loads = vec![(at(4, 5), DVec3::new(1.0, 0.0, 2.0))];
+        input.max_iterations = 300;
+        assert_the_same_on_any_cores(&input);
+
+        // Two balls blown up against each other on a third.
+        let mut input = base(Vec::new());
+        input.meshes = vec![
+            sphere_mesh(goals(1.0, 50.0), MeshGoals { volume_factor: 2.0, volume_strength: 500.0, ..MeshGoals::default() }),
+            sphere_mesh(goals(0.8, 50.0), MeshGoals { pressure: 2.0, volume_factor: 1.5, volume_strength: 300.0, ..MeshGoals::default() }),
+        ];
+        for p in &mut input.meshes[1].vertices {
+            p.x += 2.5;
+        }
+        input.obstacles = vec![Mesh::sphere(DVec3::new(1.2, 0.0, -2.2), 1.5, 16, 8).unwrap()];
+        input.obstacle_clearance = 0.05;
+        input.collision_radius = 0.15;
+        input.uniform_load = DVec3::new(0.0, 0.0, -0.4);
+        input.max_iterations = 400;
+        let r = assert_the_same_on_any_cores(&input);
+        assert!(r.volumes[0] > 6.0, "{:?}", r.volumes);
+    }
+
+    /// Springs, collisions, obstacles and loads in the plainest way: one after the other, with each
+    /// particle held against all others.
+    fn relax_plainly(model: &relax::Model, mut pos: Vec<DVec3>) -> Result<relax::Settled> {
+        let input = model.input;
+        let (n, reach, strength) = (pos.len(), 2.0 * input.collision_radius, input.collision_strength);
+        let cell = |p: DVec3| (p / reach).floor().to_array().map(|x| x as i64);
+        let mut vel = vec![DVec3::ZERO; n];
+        let mut max_move = 0.0;
+        for _ in 0..input.max_iterations {
+            let mut sum = vec![(DVec3::ZERO, 0.0); n];
+            let mut contact = vec![false; n];
+            let mut add = |i: usize, by: DVec3, weight: f64| {
+                sum[i].0 += by;
+                sum[i].1 += weight;
+            };
+            for s in model.springs {
+                let d = pos[s.b] - pos[s.a];
+                let pull = d * (0.5 * (d.length() - s.rest_length) / d.length()) * s.strength;
+                add(s.a, pull, s.strength);
+                add(s.b, -pull, s.strength);
+            }
+            for i in 0..n {
+                let mut others: Vec<usize> = (i + 1..n).filter(|&j| !model.edges.contains(&[i, j])).collect();
+                others.sort_by_key(|&j| cell(pos[j]));
+                for j in others {
+                    let d = pos[j] - pos[i];
+                    let len = d.length();
+                    if len < reach {
+                        let push = d * (0.5 * (reach - len) / len) * strength;
+                        add(i, -push, strength);
+                        add(j, push, strength);
+                        (contact[i], contact[j]) = (true, true);
+                    }
+                }
+            }
+            for o in model.obstacles {
+                for i in 0..n {
+                    let seen = &mut crate::collision::Seen::default();
+                    if let (Some(to), ..) = o.push_out(pos[i], input.obstacle_clearance, seen) {
+                        add(i, (to - pos[i]) * strength, strength);
+                        contact[i] = true;
+                    }
+                }
+            }
+            max_move = 0.0;
+            for i in 0..n {
+                if model.load[i] != DVec3::ZERO {
+                    sum[i].0 += model.load[i];
+                    sum[i].1 += 1.0;
+                }
+                let step = if model.fixed[i][0] { DVec3::ZERO } else { sum[i].0 / sum[i].1 };
+                vel[i] = if contact[i] { step } else { vel[i] * input.momentum + step };
+                pos[i] += vel[i];
+                max_move = f64::max(max_move, vel[i].length());
+            }
+        }
+        Ok(relax::Settled { particles: pos, iterations: input.max_iterations, converged: false, max_move, work: 0 })
+    }
+
+    #[test]
+    fn contacts_come_out_as_with_every_pair_looked_at() {
+        // Strings falling across each other onto a ball, fast at first and then at rest.
+        let strings = (0..8).map(|k| {
+            let (s, c) = (k as f64 * 0.7).sin_cos();
+            let along = DVec3::new(c, s, 0.0);
+            FormCurve {
+                points: (-6..=6).map(|i| along * (i as f64 * 0.2) + DVec3::new(0.0, 0.0, 1.3 + 0.2 * k as f64)).collect(),
+                closed: false,
+                goals: goals(1.0, 100.0),
+            }
+        });
+        let mut input = base(strings.collect());
+        input.obstacles = vec![Mesh::sphere(DVec3::ZERO, 1.0, 24, 12).unwrap()];
+        input.obstacle_clearance = 0.05;
+        input.collision_radius = 0.06;
+        input.uniform_load = DVec3::new(0.001, 0.0, -0.3);
+        input.anchors = vec![(input.curves[7].points[0], [true; 3])];
+        input.max_iterations = 600;
+        let r = assert_the_same_on_any_cores(&input);
+        assert_eq!(bits(&r), bits(&form_find_by(&input, relax_plainly).unwrap()));
+        assert_eq!(bits(&r), bits(&form_find(&input).unwrap()));
     }
 }
