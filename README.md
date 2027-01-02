@@ -4,7 +4,22 @@
 
 # montana
 
+**Design 3D models, structures and drawings by connecting nodes, or by asking an AI.**
+
 An AI-first, Grasshopper-inspired algorithmic 3D design engine, CLI, and MCP server written in pure Rust.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/lattice-ball.png" alt="Smooth lattice ball made of joined struts"><br>Lattices and smooth meshes (<a href="examples/voronoi_lattice_ball.json">graph</a>)</td>
+    <td width="50%"><img src="docs/images/truss-analysis.png" alt="Truss tower with its members coloured by structural analysis"><br>Structural analysis, members coloured by result (<a href="examples/pipe_truss_tower_analysis.json">graph</a>)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/office-building.png" alt="Two-storey brick office building with windows and a door"><br>Buildings for BIM programs, as IFC (<a href="examples/office_equipment_ifc.json">graph</a>)</td>
+    <td width="50%"><img src="docs/images/house-drawing.png" alt="A3 sheet with the dimensioned plan, section and elevation of a small house"><br>Dimensioned drawings, as DXF, SVG and PDF (<a href="examples/drawing_house.json">graph</a>)</td>
+  </tr>
+</table>
+
+Each picture was made by `montana render` from the graph linked under it. To try it, see [Installation](#installation) and [Quick Start](#quick-start).
 
 > **AI Agents**: Read [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (or [llms.txt](llms.txt) / [AGENTS.md](AGENTS.md)) for the full JSON graph spec, DataTree semantics, 213-operator reference, and MCP workflow.
 
