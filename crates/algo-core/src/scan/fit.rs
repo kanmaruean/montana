@@ -5,6 +5,7 @@ use glam::DVec3;
 use super::{Cell, CellMap, cell};
 use crate::fea::symmetric_eigen3;
 use crate::random::Rng;
+use crate::stop;
 
 /// The plane that lies closest to some points.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +39,7 @@ pub(super) fn plane(points: impl Iterator<Item = DVec3> + Clone) -> Option<Plane
     let middle = sum / n as f64;
     let mut m = [[0.0; 3]; 3];
     for p in points {
+        stop::check();
         let d = (p - first - middle).to_array();
         for (r, row) in m.iter_mut().enumerate() {
             for (c, v) in row.iter_mut().enumerate() {
@@ -96,6 +98,7 @@ pub(super) fn plane_of_most(points: &[DVec3]) -> Option<PlaneFit> {
     let on = some.len() * 4 / 10;
     let mut best: Option<(f64, PlaneFit)> = None;
     for _ in 0..400 {
+        stop::check();
         let three = [0; 3].map(|_| some[rng.below(some.len() as u64) as usize]);
         let Some(normal) = (three[1] - three[0])
             .cross(three[2] - three[0])
@@ -155,6 +158,7 @@ impl<'a> Near<'a> {
         };
         let mut cells: CellMap<Cell, Vec<u32>> = CellMap::default();
         for (i, &p) in points.iter().enumerate() {
+            stop::check();
             if let Some(c) = cell(p, origin, size) {
                 cells.entry(c).or_default().push(i as u32);
             }
@@ -199,6 +203,7 @@ pub(super) fn normals(points: &[DVec3], radius: f64) -> Vec<Option<DVec3>> {
         let mut around = Vec::new();
         some.iter()
             .map(|&p| {
+                stop::check();
                 near.around(p, &mut around);
                 let fit = plane(around.iter().copied()).filter(|_| around.len() >= 6)?;
                 // Thin like a sheet, and not a single line of points.
@@ -211,11 +216,14 @@ pub(super) fn normals(points: &[DVec3], radius: f64) -> Vec<Option<DVec3>> {
     std::thread::scope(|s| {
         let parts: Vec<_> = points
             .chunks(part)
-            .map(|some| s.spawn(|| of(some)))
+            .map(|some| {
+                let (sign, of) = (stop::current(), &of);
+                s.spawn(move || stop::with(sign, || of(some)))
+            })
             .collect();
         parts
             .into_iter()
-            .flat_map(|t| t.join().expect("no panic in a fit"))
+            .flat_map(|t| stop::joined(t.join()))
             .collect()
     })
 }

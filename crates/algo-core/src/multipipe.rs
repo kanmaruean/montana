@@ -9,6 +9,7 @@ use crate::error::{CoreError, Result};
 use crate::geometry::{Mesh, Polyline};
 use crate::lattice::Welder;
 use crate::parallel::{fill, map, parts, threads_for};
+use crate::stop;
 
 const MAX_GRID_CELLS: usize = 12_000_000;
 /// Nodes of a grid that are worth a thread of their own.
@@ -370,6 +371,7 @@ fn capsule_layers(
     let below = layers.start * grid.layer();
     let mut nearest = vec![(f32::INFINITY, 0u32); sdf.len()];
     for (i, &seg) in segs.iter().enumerate() {
+        stop::check();
         near_capsule(grid, &layers, seg, margin, |node, d| {
             let nearest = &mut nearest[node - below];
             if d < nearest.0 {
@@ -389,6 +391,7 @@ fn capsule_layers(
     // How far the capsule at hand blends into each of the others.
     let mut blends = vec![blend as f32; segs.len()];
     for (i, &seg) in segs.iter().enumerate() {
+        stop::check();
         if !grid.reaches(&layers, seg, margin) {
             continue;
         }
@@ -533,6 +536,7 @@ fn extract_surface_nets(
     let found = map(&parts(cz_n, threads), threads, |layers| {
         let mut cells: Vec<SurfaceCell> = Vec::new();
         for z in layers.clone() {
+            stop::check();
             for y in 0..cy_n {
                 for x in 0..cx_n {
                     let corners = CORNERS.map(|[dx, dy, dz]| sdf[node_idx(x + dx, y + dy, z + dz)]);
@@ -650,6 +654,7 @@ fn extract_surface_nets(
         let first = [0, 1, 2].map(|k| usize::from(k != *axis));
         let step = [1, nx, nx * ny][*axis];
         for z in layers.start.max(first[2])..layers.end {
+            stop::check();
             for y in first[1]..cy_n {
                 for x in first[0]..cx_n {
                     let node = node_idx(x, y, z);

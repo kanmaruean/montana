@@ -10,6 +10,7 @@ use truck_modeling::{
 use truck_topology::{Edge, EdgeID, Face, FaceID, Shell, Wire};
 
 use crate::error::{CoreError, Result};
+use crate::stop;
 use crate::surface_search::{search_nearest_parameter, search_parameter};
 
 use super::analytic::{build_analytic_curve_for_polyline, exact_path};
@@ -803,6 +804,7 @@ pub(crate) fn divide_faces(
 ) -> Result<FacesClassification<Point3, Curve, Surface>> {
     let mut res = FacesClassification::<Point3, Curve, Surface>::default();
     for (face_idx, (face, loops)) in shell.iter().zip(loops_store).enumerate() {
+        stop::check();
         let is_coplanar = coplanar_involved.get(face_idx).copied().unwrap_or(false);
         if !is_coplanar
             && loops

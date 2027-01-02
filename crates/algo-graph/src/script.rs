@@ -484,7 +484,10 @@ fn build_engine(max_operations: u64, log: Rc<RefCell<ScriptLog>>, budget: Rc<Nod
         .set_max_map_size(MAX_MAP_ENTRIES)
         .set_strict_variables(true)
         .disable_symbol("eval");
-    engine.on_progress(move |ops| budget.progress(ops).err().map(Dynamic::from));
+    engine.on_progress(move |ops| {
+        algo_core::stop::check();
+        budget.progress(ops).err().map(Dynamic::from)
+    });
     engine.register_type_with_name::<Unset>("unset");
 
     // Never let print() reach stdout: the MCP server speaks JSON-RPC there.

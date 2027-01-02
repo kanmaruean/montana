@@ -19,6 +19,7 @@ use truck_modeling::{
 
 use crate::brep::{Brep, vertex_bounds};
 use crate::error::{CoreError, Result};
+use crate::stop;
 use crate::surface_search::{nearest_within_rim, search_nearest_parameter};
 
 use super::model::{dv, dvec};
@@ -423,6 +424,7 @@ impl<'a> Sheet<'a> {
         let close = self.scale.close / width.max(1e-12);
         let mut stops = Vec::new();
         while let Some((a, b, halvings)) = waiting.pop() {
+            stop::check();
             let middle = 0.5 * (a + b);
             let settled = halvings == 0
                 || (0..TRIES).all(|i| {

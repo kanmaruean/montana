@@ -16,7 +16,6 @@ mod tips;
 mod turn;
 
 use std::collections::{HashMap, HashSet};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape};
 use truck_modeling::{
     BoundedCurve, Curve, InnerSpace, Matrix4, ParameterDivision1D, ParametricCurve,
@@ -28,6 +27,7 @@ use truck_topology::{EdgeID, Face, Shell};
 
 use crate::brep::{MeshedShell, Outlines, mesh_faces, mesh_faces_apart, mesh_shell, weld_meshed_shells};
 use crate::error::{CoreError, Result};
+use crate::stop::{self, catch_failure};
 use crate::surface_search::{mesh_by_truck, search_nearest_parameter};
 
 use analytic::{AnalyticSurface, recognize_surface};
@@ -333,6 +333,7 @@ fn triangles(mesh: &PolygonMesh) -> impl Iterator<Item = [Point3; 3]> + '_ {
 
 /// How far a point is from a surface given as triangles, or nothing when that is `floor` or less.
 fn distance_over(pt: Point3, surface: &[[glam::DVec3; 3]], floor: f64) -> Option<f64> {
+    stop::check();
     let pt = glam::DVec3::new(pt.x, pt.y, pt.z);
     let mut nearest = f64::INFINITY;
     for &triangle in surface {
@@ -407,6 +408,7 @@ fn signed_crossings(mesh: &PolygonMesh, pt: Point3, dir: Vector3) -> isize {
 fn is_point_inside_mesh(pt: Point3, other_meshes: &[(PolygonMesh, bool)]) -> bool {
     let mut inside_votes = 0usize;
     for &(dx, dy, dz) in &PROBE_DIRS {
+        stop::check();
         let dir = Vector3::new(dx, dy, dz).normalize();
         let crossings: isize = other_meshes
             .iter()
@@ -818,7 +820,7 @@ fn boolean_with_meshes(
         let suspect = after_failure || first_error.is_some();
         let check = index > 0 || check_first;
         // truck panics on some of what badly lined up meshes give it. Other meshes don't.
-        let tried = catch_unwind(AssertUnwindSafe(|| boolean_attempt(a, b, op, tol, attempt, check)));
+        let tried = catch_failure(|| boolean_attempt(a, b, op, tol, attempt, check));
         match tried.unwrap_or_else(|_| {
             let what = format!("{} failed: the solids can't be cut along each other", op.op_name());
             Err(AttemptError::Failed(CoreError::InvalidParameter(what)))

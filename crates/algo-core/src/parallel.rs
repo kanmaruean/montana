@@ -8,6 +8,8 @@ use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::stop;
+
 /// Most threads one piece of work gets.
 const MOST_THREADS: usize = 16;
 /// Parts for each thread, so that one with little to do in its part takes another.
@@ -59,20 +61,20 @@ pub(crate) fn parts(len: usize, threads: usize) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Runs `work` on `threads` threads, this one among them. A panic goes on as it was.
+/// Runs `work` on `threads` threads, this one among them. A panic goes on as it was, and so does a
+/// stop (see [`crate::stop`]).
 fn run(threads: usize, work: impl Fn() + Sync) {
     if threads < 2 {
         return work();
     }
+    let sign = stop::current();
     std::thread::scope(|scope| {
         let others: Vec<_> = (1..threads)
-            .map(|_| scope.spawn(|| with_cores(1, &work)))
+            .map(|_| scope.spawn(|| stop::with(sign.clone(), || with_cores(1, &work))))
             .collect();
         with_cores(1, &work);
         for other in others {
-            if let Err(panic) = other.join() {
-                std::panic::resume_unwind(panic);
-            }
+            stop::joined(other.join());
         }
     });
 }
@@ -83,6 +85,10 @@ pub(crate) fn map<I: Sync, T: Send>(
     threads: usize,
     f: impl Fn(&I) -> T + Sync,
 ) -> Vec<T> {
+    let f = |item| {
+        stop::check();
+        f(item)
+    };
     if threads < 2 || items.len() < 2 {
         return items.iter().map(f).collect();
     }
@@ -111,6 +117,10 @@ pub(crate) fn fill<T: Send>(
     threads: usize,
     f: impl Fn(Range<usize>, &mut [T]) + Sync,
 ) {
+    let f = |rows, part: &mut [T]| {
+        stop::check();
+        f(rows, part);
+    };
     let mut left = Vec::new();
     let mut rest = data;
     for rows in parts(rest.len() / row, threads) {
@@ -165,6 +175,27 @@ mod tests {
         assert_eq!(inside, [1; 8], "parts don't share out their own work again");
         assert_eq!(cores(), before);
         assert_eq!(threads_for(10, 100), 1, "too little to share out");
+    }
+
+    #[test]
+    fn a_stop_reaches_every_thread_and_ends_the_whole() {
+        for threads in [1, 4] {
+            let sign = stop::StopSign::new();
+            let begun = AtomicUsize::new(0);
+            let out = sign.watched(|| {
+                map(&[0; 1000], threads, |_| {
+                    if begun.fetch_add(1, Ordering::SeqCst) == 10 {
+                        sign.raise();
+                    }
+                    assert!(stop::current().is_some());
+                })
+            });
+            assert!(out.is_none());
+            assert!(
+                begun.into_inner() <= 11 + threads,
+                "each thread ends at its next part"
+            );
+        }
     }
 
     #[test]

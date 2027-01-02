@@ -12,6 +12,7 @@ use truck_modeling::{
 use truck_topology::{Edge, EdgeID, Face, Shell, Vertex, Wire};
 
 use crate::error::{CoreError, Result};
+use crate::stop;
 use crate::surface_search::search_nearest_parameter;
 
 use super::BBox3;
@@ -1129,6 +1130,7 @@ pub(crate) fn create_loops_stores(
 
     for face_index0 in 0..store0_len {
         for face_index1 in 0..store1_len {
+            stop::check();
             if coplanar.are_coplanar(face_index0, face_index1) {
                 continue;
             }

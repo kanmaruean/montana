@@ -9,6 +9,8 @@
 use spade::{ConstrainedDelaunayTriangulation, HasPosition, Point2, Triangulation};
 use truck_modeling::{InnerSpace, ParametricSurface, ParametricSurface3D, Surface, Vector2};
 
+use crate::stop;
+
 /// The square of a step between points, over the tolerance times the radius the surface bends
 /// with. It is 6 for equal triangles on a ball as deep as the tolerance. Rows of different
 /// lengths don't fit together that well, and mending more triangles costs more than a shorter
@@ -142,6 +144,7 @@ pub(crate) fn fill(
     let lines: Vec<[Point2<f64>; 2]> = sides.iter().map(|side| side.map(|i| placed[i].1)).collect();
     let mut inside = Vec::new();
     for (row, u) in steps.rows_inside().enumerate() {
+        stop::check();
         let (x, turn) = (steps.read(&steps.along, u), steps.read(&steps.turn, u));
         let clear = CLEARANCE * turn;
         let near: Vec<&[Point2<f64>; 2]> = lines
@@ -217,6 +220,7 @@ fn triangles_between(points: Vec<Placed>, sides: &[[usize; 2]]) -> Option<Vec<[u
         .collect();
     let mut triangles = Vec::new();
     while let Some(side) = waiting.pop() {
+        stop::check();
         let (here, next) = (side.face().fix().index(), side.rev().face());
         let (Some(within), None) = (inside[here], inside[next.fix().index()]) else {
             continue;

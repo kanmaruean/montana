@@ -15,6 +15,7 @@ use super::{Drawing, Layer, Linetype, Path, Shape, bad, layer_name, unit};
 use crate::brep_bool::analytic::AnalyticSurface;
 use crate::error::Result;
 use crate::geometry::Polyline;
+use crate::stop;
 
 /// Where a drawing's axes point in space. The drawing's origin is the world origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -385,6 +386,7 @@ pub(crate) fn feature_chords(source: &Source, item: usize, frame: &ViewFrame, cr
     // Mesh edges with the triangles on either side.
     let mut sides: HashMap<(u32, u32), Vec<u32>> = HashMap::with_capacity(source.faces.len() * 3 / 2);
     for (t, f) in source.faces.iter().enumerate() {
+        stop::check();
         for k in 0..3 {
             let (a, b) = (f[k], f[(k + 1) % 3]);
             sides.entry((a.min(b), a.max(b))).or_default().push(t as u32);
@@ -413,6 +415,7 @@ pub(crate) fn feature_chords(source: &Source, item: usize, frame: &ViewFrame, cr
     let min_cos = crease_deg.to_radians().cos();
     if !exact {
         for ((i, j), tris) in &sides {
+            stop::check();
             let drawn = match tris[..] {
                 [s, t] => normals[s as usize].dot(normals[t as usize]) < min_cos - 1e-12 || facing(s) != facing(t),
                 _ => true,
@@ -428,6 +431,7 @@ pub(crate) fn feature_chords(source: &Source, item: usize, frame: &ViewFrame, cr
     let mut faces_at: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut outline = Vec::new();
     for ((i, j), tris) in &sides {
+        stop::check();
         let [s, t] = tris[..] else { continue };
         if facing(s) == facing(t) {
             continue;
@@ -597,6 +601,7 @@ impl Blinds {
         let mut items = Vec::new();
         let mut boxes = Vec::new();
         for &(owner, [a, b, c]) in triangles {
+            stop::check();
             let n = (b - a).cross(c - a);
             let area = n.length();
             // Seen edge-on, it hides nothing.
@@ -629,6 +634,7 @@ impl Blinds {
         let ny = (span.y / cell).ceil().max(1.0) as usize;
         let mut grid = Self { items, lo, cell, nx, ny, starts: vec![0; nx * ny + 1], index: Vec::new(), edge_slack };
         for b in &boxes {
+            stop::check();
             grid.cells(b.0, b.1).for_each(|c| grid.starts[c + 1] += 1);
         }
         for c in 0..nx * ny {
@@ -637,6 +643,7 @@ impl Blinds {
         let mut next = grid.starts.clone();
         let mut index = vec![0u32; grid.starts[nx * ny] as usize];
         for (i, b) in boxes.iter().enumerate() {
+            stop::check();
             for c in grid.cells(b.0, b.1) {
                 index[next[c] as usize] = i as u32;
                 next[c] += 1;
@@ -831,11 +838,13 @@ pub(crate) fn split_visible(
         let work: Vec<_> = chords
             .chunks(per)
             .map(|part| {
-                scope.spawn(move || {
+                let sign = stop::current();
+                scope.spawn(move || stop::with(sign, || {
                     let mut seen = vec![u32::MAX; blinds.items.len()];
                     part.iter()
                         .enumerate()
                         .map(|(i, c)| {
+                            stop::check();
                             if c.turned_away {
                                 return vec![(0.0, 1.0)];
                             }
@@ -847,10 +856,10 @@ pub(crate) fn split_visible(
                             tidy_spans(spans, (1e-5 * size / length.max(f64::MIN_POSITIVE)).clamp(1e-9, 0.5))
                         })
                         .collect()
-                })
+                }))
             })
             .collect();
-        work.into_iter().map(|w| w.join().expect("visibility worker")).collect()
+        work.into_iter().map(|w| stop::joined(w.join())).collect()
     });
     for (c, spans) in chords.iter().zip(found.into_iter().flatten()) {
         let mut at = 0.0;

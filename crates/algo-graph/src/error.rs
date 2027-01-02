@@ -14,6 +14,10 @@ pub enum GraphError {
         op: String,
         message: String,
     },
+
+    /// The run was ended because a newer graph has taken its place (see [`crate::stop`]).
+    #[error("the run was stopped")]
+    Stopped,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

@@ -17,6 +17,7 @@ use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
+use crate::stop;
 
 pub(crate) fn invalid(msg: impl Into<String>) -> CoreError {
     CoreError::InvalidParameter(msg.into())
@@ -894,6 +895,10 @@ pub(crate) fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T
     use std::sync::atomic::Ordering;
     let cores = std::thread::available_parallelism().map_or(1, |t| t.get());
     let wanted = cores.min(n.max(1)).saturating_sub(1);
+    let f = |i| {
+        stop::check();
+        f(i)
+    };
     if wanted == 0 || n < 64 {
         return (0..n).map(f).collect();
     }
@@ -919,11 +924,14 @@ pub(crate) fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T
     let f = &f;
     std::thread::scope(|scope| {
         let handles: Vec<_> = (1..threads)
-            .map(|k| scope.spawn(move || (k * chunk..((k + 1) * chunk).min(n)).map(f).collect::<Vec<T>>()))
+            .map(|k| {
+                let sign = stop::current();
+                scope.spawn(move || stop::with(sign, || (k * chunk..((k + 1) * chunk).min(n)).map(f).collect::<Vec<T>>()))
+            })
             .collect();
         let mut out: Vec<T> = (0..chunk.min(n)).map(f).collect();
         for h in handles {
-            out.extend(h.join().expect("analysis thread panicked"));
+            out.extend(stop::joined(h.join()));
         }
         out
     })

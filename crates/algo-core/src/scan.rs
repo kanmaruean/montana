@@ -15,6 +15,7 @@ use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::{BBox, Mesh};
+use crate::stop;
 
 mod e57;
 mod fit;
@@ -257,6 +258,7 @@ impl Thinner {
     }
 
     fn keep(&mut self, p: DVec3) -> bool {
+        stop::check();
         if !self.size.is_finite() || self.size <= 0.0 {
             return true;
         }

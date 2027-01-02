@@ -13,6 +13,7 @@ use glam::{DVec2, DVec3};
 use super::overlay::{Loop, distance};
 use super::room::Room;
 use crate::curve_offset::cross;
+use crate::stop;
 
 /// Directions are looked at this far apart at least.
 const STEP: f64 = PI / 18.0;
@@ -299,6 +300,7 @@ impl Beam {
         };
         let mut strips: Vec<Strip> = Vec::new();
         for w in self.turns(&walls, &mounted).windows(2) {
+            stop::check();
             self.strips(&walls, &seen, (w[0], w[1]), 0, &mut strips);
         }
         let bound = |s: &Strip| [s.from, s.to].map(|a| [s.ends.0, s.ends.1].map(|e| self.bounded(e, &walls, a, s)));

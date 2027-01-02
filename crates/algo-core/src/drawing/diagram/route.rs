@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::stop;
+
 /// What one step, a bend and a crossing cost.
 const STEP: u32 = 2;
 const BEND: u32 = 12;
@@ -409,6 +411,7 @@ impl Grid {
         open.push(0, 0, a.0 as u16, a.1 as u16, out as u8);
         let mut found = None;
         while let Some((cost, x, y, way)) = open.pop() {
+            stop::check();
             let (x, y, way) = (i32::from(x), i32::from(y), usize::from(way));
             let i = (y * self.width + x) as usize;
             if self.cost[4 * i + way] != (search, cost) {

@@ -578,6 +578,12 @@ impl<'a> SceneBuilder<'a> {
         self.build_keys.push(key);
     }
 
+    /// End without a scene: what the cache held stays there for the next run, with the layers that
+    /// were built.
+    pub fn give_up(mut self) {
+        self.cache.layers.append(&mut self.old);
+    }
+
     /// Place the scene (see [`place_scene`]) and name each layer's arrays with its key. Layers
     /// not used in this run leave the cache.
     pub fn finish(mut self) -> (Vec<Layer>, [f64; 3], Budget, usize) {

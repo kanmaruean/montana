@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use algo_core::drawing::{Arrange, Drawing, Layer, Linetype, Shape, join_sheets, layer_name, sheet};
+use algo_core::stop::catch_failure;
 use algo_core::{Brep, BrepStats, Building, DataTree, MemberKind, Mesh, MeshStats, PointCloud, Value};
 use serde::Serialize;
 
@@ -11,6 +12,7 @@ use crate::loops::{self, LOOP_END_OP, LoopPlan};
 use crate::registry::{NodeMeta, NodeRegistry, json_to_tree};
 use crate::rough::{full_time, meshes_after, rough_signature, times_for};
 use crate::schema::{Endpoint, GraphDoc, GraphView, NodeSpecDoc};
+use crate::stop::{Run, Step};
 
 /// Result of evaluating a validated graph.
 #[derive(Debug, Clone)]
@@ -1163,7 +1165,7 @@ fn node_signatures(ev: &Evaluator<'_>, given: &GivenSignatures) -> BTreeMap<Stri
 /// With declared `outputs`, only the nodes those outputs depend on run (the others are listed in
 /// `EvalOutput::skipped_nodes`); validation still covers every node.
 pub fn evaluate(doc: &GraphDoc, registry: &NodeRegistry) -> Result<EvalOutput> {
-    evaluate_inner(doc, registry, None, None)
+    evaluate_inner(doc, registry, None, None, None)
 }
 
 /// [`evaluate`], reusing the results of nodes that did not change since the last evaluation with
@@ -1174,16 +1176,18 @@ pub fn evaluate_cached(
     registry: &NodeRegistry,
     cache: &mut EvalCache,
 ) -> Result<EvalOutput> {
-    evaluate_inner(doc, registry, Some(cache), None)
+    evaluate_inner(doc, registry, Some(cache), None, None)
 }
 
-/// [`evaluate`], with a cache to keep results in, and with the time a node may take before it gives
-/// a rough mesh (see [`crate::rough::evaluate_rough`]).
+/// [`evaluate`], with a cache to keep results in, with the time a node may take before it gives
+/// a rough mesh (see [`crate::rough::evaluate_rough`]), and as a run that can be ended (see
+/// [`crate::stop`]).
 pub(crate) fn evaluate_inner(
     doc: &GraphDoc,
     registry: &NodeRegistry,
     cache: Option<&mut EvalCache>,
     rough: Option<Duration>,
+    run: Option<&Run>,
 ) -> Result<EvalOutput> {
     let (report, order, scope) = validate_scoped(doc, registry);
     if !report.valid {
@@ -1192,16 +1196,9 @@ pub(crate) fn evaluate_inner(
     let view = GraphView::of_doc(doc);
     let (level, skipped_nodes) = LevelPlan::new(&view, order);
     let mut ev = Evaluator {
-        registry: &scope.registry,
-        groups: &scope.plans,
-        node_lookup: &level.node_lookup,
-        incoming: &level.incoming,
-        plan: &level.loops,
-        order: &level.order,
-        given: BTreeMap::new(),
-        passes: 0,
-        moved: BTreeMap::new(),
         rough,
+        run,
+        ..Evaluator::of(&level, &scope)
     };
     let mut values: BTreeMap<(String, String), DataTree<Value>> = BTreeMap::new();
     ev.run_level(cache, &BTreeMap::new(), &mut values)?;
@@ -1243,6 +1240,19 @@ pub(crate) fn evaluate_inner(
         eval_order: level.order,
         skipped_nodes,
     })
+}
+
+/// The signature of every node that a run of `doc` would need, those inside groups by their path
+/// (`group node/inner node`); none when the graph can't run.
+pub(crate) fn signatures_at_all_levels(doc: &GraphDoc, registry: &NodeRegistry) -> BTreeMap<String, u64> {
+    let (report, order, scope) = validate_scoped(doc, registry);
+    let mut out = BTreeMap::new();
+    if report.valid {
+        let view = GraphView::of_doc(doc);
+        let (level, _) = LevelPlan::new(&view, order);
+        Evaluator::of(&level, &scope).collect_signatures(&BTreeMap::new(), &mut out);
+    }
+    out
 }
 
 /// One level made ready to run: the graph's own nodes, or those inside a group.
@@ -1292,9 +1302,62 @@ pub(crate) struct Evaluator<'a> {
     pub moved: BTreeMap<String, f64>,
     /// In a run for a quick look: how long a node may take before it gives a rough mesh.
     pub rough: Option<Duration>,
+    /// The run this belongs to, if it can be ended.
+    pub run: Option<&'a Run>,
+    /// The path of the group node this is inside of, with a slash at its end.
+    pub path: String,
 }
 
 impl<'a> Evaluator<'a> {
+    fn of(level: &'a LevelPlan<'a>, scope: &'a GroupScope<'a>) -> Self {
+        Self {
+            registry: &scope.registry,
+            groups: &scope.plans,
+            node_lookup: &level.node_lookup,
+            incoming: &level.incoming,
+            plan: &level.loops,
+            order: &level.order,
+            given: BTreeMap::new(),
+            passes: 0,
+            moved: BTreeMap::new(),
+            rough: None,
+            run: None,
+            path: String::new(),
+        }
+    }
+
+    /// For the nodes inside a group node, whose inputs put `given` into them.
+    fn inside(&self, node_id: &str, group: &'a GroupPlan<'a>, given: BTreeMap<(String, String), DataTree<Value>>) -> Self {
+        Self {
+            registry: self.registry,
+            groups: self.groups,
+            node_lookup: &group.level.node_lookup,
+            incoming: &group.level.incoming,
+            plan: &group.level.loops,
+            order: &group.level.order,
+            given,
+            passes: self.passes,
+            moved: BTreeMap::new(),
+            rough: None,
+            run: self.run,
+            path: format!("{}{node_id}/", self.path),
+        }
+    }
+
+    /// Signatures of this level's nodes and of those inside its groups, by their path. Groups in
+    /// loops are left out: they run again whenever their loop does.
+    fn collect_signatures(&self, given: &GivenSignatures, out: &mut BTreeMap<String, u64>) {
+        let signatures = node_signatures(self, given);
+        for (id, node) in self.node_lookup {
+            let Some(group) = self.group_of(node) else { continue };
+            if signatures.contains_key(*id) && !self.plan.owner.contains_key(*id) {
+                let inner = self.given_signatures(id, group, &signatures, given);
+                self.inside(id, group, BTreeMap::new()).collect_signatures(&inner, out);
+            }
+        }
+        out.extend(signatures.into_iter().map(|(id, sig)| (format!("{}{id}", self.path), sig)));
+    }
+
     /// Run every node of the level that is needed, taking unchanged ones from `cache`.
     fn run_level(
         &mut self,
@@ -1319,6 +1382,7 @@ impl<'a> Evaluator<'a> {
             }
             None => BTreeMap::new(),
         };
+        let all_in_full = signatures.clone();
 
         for node_id in order {
             // Nodes inside a loop body run when their loop reaches its `loop_end`.
@@ -1356,15 +1420,26 @@ impl<'a> Evaluator<'a> {
                 cache.reused.push(node_id.clone());
                 continue;
             }
-            cache.nodes.remove(node_id);
+            let last = cache.nodes.remove(node_id).filter(|_| self.run.is_some());
             if let Some(group) = self.group_of(self.node_lookup[node_id.as_str()]) {
                 let given = self.given_signatures(node_id, group, &signatures, given);
                 let inner = cache.inside.entry(node_id.clone()).or_default();
                 self.eval_group(node_id, group, values, Some((inner, given)))?;
-            } else if let Some(rough) = &rough {
-                self.run_op(node_id, &rough.inputs, values)?;
             } else {
-                self.eval_node(node_id, values)?;
+                let step = Step {
+                    node: format!("{}{node_id}", self.path),
+                    signature,
+                    in_full: all_in_full[node_id],
+                };
+                let ended = self.in_run(step, |ev| match &rough {
+                    Some(rough) => ev.run_op(node_id, &rough.inputs, values),
+                    None => ev.eval_node(node_id, values),
+                });
+                if let (Err(GraphError::Stopped), Some(last)) = (&ended, last) {
+                    // As if it had not begun: the next run may use it, and how long it took.
+                    cache.nodes.insert(node_id.clone(), last);
+                }
+                ended?;
             }
             let took = started.elapsed();
             let in_full = match (&rough, in_full) {
@@ -1404,6 +1479,17 @@ impl<'a> Evaluator<'a> {
             cache.ran.push(node_id.clone());
         }
         Ok(())
+    }
+
+    /// Run one node as a step of the run, which may end before it or in the middle of it.
+    fn in_run(&mut self, step: Step, work: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let Some(run) = self.run else {
+            return work(self);
+        };
+        run.begin(step)?;
+        let ended = work(self);
+        run.end();
+        ended
     }
 
     /// The inputs that make a node's mesh rough, in a run for a quick look: when it took `in_full`,
@@ -1479,18 +1565,7 @@ impl<'a> Evaluator<'a> {
                 given.insert((ep.node_id.clone(), ep.port.clone()), tree.clone());
             }
         }
-        let mut inner = Evaluator {
-            registry: self.registry,
-            groups: self.groups,
-            node_lookup: &group.level.node_lookup,
-            incoming: &group.level.incoming,
-            plan: &group.level.loops,
-            order: &group.level.order,
-            given,
-            passes: self.passes,
-            moved: BTreeMap::new(),
-            rough: None,
-        };
+        let mut inner = self.inside(node_id, group, given);
         let mut inner_values = BTreeMap::new();
         let result = match cache {
             Some((cache, sigs)) => inner.run_level(Some(cache), &sigs, &mut inner_values),
@@ -1597,7 +1672,12 @@ impl<'a> Evaluator<'a> {
         let op = self.registry.get(&node.op).expect("validated op");
         // A bug or an extreme input inside an operation must not take the whole process down
         // (the MCP server, the preview window or an optimizer run): report it on the node.
-        let produced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op.eval(node_inputs))) {
+        let work = || catch_failure(|| op.eval(node_inputs));
+        let worked = match self.run {
+            Some(run) => run.watched(work)?,
+            None => work(),
+        };
+        let produced = match worked {
             Ok(result) => result.map_err(|err| self.eval_error(node_id, err.to_string()))?,
             Err(payload) => {
                 return Err(self.eval_error(

@@ -41,6 +41,7 @@ use crate::collision::Obstacle;
 use crate::error::{CoreError, Result};
 use crate::fea::NodeIndex;
 use crate::geometry::Mesh;
+use crate::stop;
 
 /// Largest number of particles accepted.
 pub const MAX_PARTICLES: usize = 200_000;
@@ -996,6 +997,7 @@ pub fn form_find(input: &FormFindInput) -> Result<FormFindResult> {
     let mut calm = 0;
     let mut converged = false;
     while iterations < input.max_iterations {
+        stop::check();
         iterations += 1;
         move_sum.iter_mut().for_each(|m| *m = DVec3::ZERO);
         weight_sum.iter_mut().for_each(|w| *w = 0.0);

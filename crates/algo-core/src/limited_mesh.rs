@@ -56,7 +56,7 @@ pub(crate) fn can_mesh(shell: &Shell, tol: f64) -> bool {
     };
     shell.face_iter().filter(|face| !flat(face)).all(|face| {
         let one = Shell::from(vec![face.clone()]);
-        let searched = one.mapped(|p| *p, Clone::clone, |s| Searched(s.clone()));
+        let searched = one.mapped(|p| *p, Clone::clone, |s| Searched::here(s.clone()));
         let (first, by_truck) = limited(&one, f64::INFINITY);
         let (second, by_search) = limited(&searched, f64::INFINITY);
         let (third, robust) = limited(&searched, f64::INFINITY);

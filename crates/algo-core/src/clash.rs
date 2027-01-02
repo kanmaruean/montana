@@ -25,6 +25,7 @@ use crate::drawing::matches_name;
 use crate::error::{CoreError, Result};
 use crate::fabrication::csv;
 use crate::geometry::Mesh;
+use crate::stop;
 use pair::Found;
 use shape::{Shape, box_gap};
 
@@ -374,15 +375,21 @@ fn in_parallel<T: Send + Sync>(count: usize, f: impl Fn(usize) -> T + Sync) -> V
     }
     let done: Vec<OnceLock<T>> = (0..count).map(|_| OnceLock::new()).collect();
     let next = AtomicUsize::new(0);
+    let sign = stop::current();
+    let work = || {
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(slot) = done.get(k) else { break };
+            stop::check();
+            let _ = slot.set(f(k));
+        }
+    };
     std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                loop {
-                    let k = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(slot) = done.get(k) else { break };
-                    let _ = slot.set(f(k));
-                }
-            });
+        let threads: Vec<_> = (0..threads)
+            .map(|_| scope.spawn(|| stop::with(sign.clone(), work)))
+            .collect();
+        for thread in threads {
+            stop::joined(thread.join());
         }
     });
     done.into_iter()

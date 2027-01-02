@@ -13,6 +13,7 @@ use crate::error::Result;
 use crate::fea::symmetric_eigen3;
 use crate::plane::Plane;
 use crate::random::Rng;
+use crate::stop;
 
 /// How a scan is levelled.
 #[derive(Debug, Clone)]
@@ -54,6 +55,7 @@ const MOST_FLOOR: usize = 2_000_000;
 pub(super) fn main_box(points: &[DVec3], axes: [DVec3; 3], stray: f64) -> [[f64; 2]; 3] {
     let step = points.len().div_ceil(200_000).max(1);
     axes.map(|axis| {
+        stop::check();
         let mut along: Vec<f64> = points.iter().step_by(step).map(|p| p.dot(axis)).collect();
         let at =
             |i: usize, along: &mut Vec<f64>| *along.select_nth_unstable_by(i, f64::total_cmp).1;
