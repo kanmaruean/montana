@@ -7,14 +7,16 @@
 //! it works for meshes of either orientation and for nested parts.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::str::FromStr;
 
 use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::{Mesh, Polyline};
-use crate::random::Rng;
 use crate::multipipe::{SdfGrid, capsule_sdf, extract_segments, multipipe_radii, point_segment_dist_sq};
+use crate::parallel::{fill, map, parts};
+use crate::random::Rng;
 
 /// Most struts one lattice node may make, before or after trimming.
 pub const MAX_LATTICE_STRUTS: usize = 1_000_000;
@@ -315,16 +317,23 @@ impl Solid {
     /// surface and clamped to `+-band` farther away.
     pub(crate) fn signed_distance_grid(&self, grid: &SdfGrid, band: f64) -> Vec<f32> {
         let mut dist = vec![band as f32; grid.len()];
+        fill(&mut dist, grid.layer(), grid.threads(), |layers, dist| self.distance_layers(grid, layers, band, dist));
+        dist
+    }
+
+    /// [`Self::signed_distance_grid`] for the nodes in `layers`, along z.
+    fn distance_layers(&self, grid: &SdfGrid, layers: Range<usize>, band: f64, dist: &mut [f32]) {
+        let below = layers.start * grid.layer();
         for t in &self.tris {
             let lo = t[0].min(t[1]).min(t[2]) - DVec3::splat(band);
             let hi = t[0].max(t[1]).max(t[2]) + DVec3::splat(band);
             let Some((a, b)) = grid.node_range(lo, hi) else { continue };
-            for iz in a[2]..=b[2] {
+            for iz in a[2].max(layers.start)..(b[2] + 1).min(layers.end) {
                 for iy in a[1]..=b[1] {
                     for ix in a[0]..=b[0] {
                         let p = grid.pos(ix, iy, iz);
                         let d = (closest_point_on_triangle(p, t[0], t[1], t[2]) - p).length() as f32;
-                        let idx = grid.index(ix, iy, iz);
+                        let idx = grid.index(ix, iy, iz) - below;
                         if d < dist[idx] {
                             dist[idx] = d;
                         }
@@ -333,7 +342,7 @@ impl Solid {
             }
         }
         // Signs from one ray per grid row along +x.
-        for iz in 0..grid.nz {
+        for iz in layers {
             for iy in 0..grid.ny {
                 let p0 = grid.pos(0, iy, iz);
                 let mut xs = self.row_crossings(p0.y, p0.z);
@@ -351,13 +360,12 @@ impl Solid {
                         k -= 1;
                     }
                     if winding != 0 {
-                        let idx = grid.index(ix, iy, iz);
+                        let idx = grid.index(ix, iy, iz) - below;
                         dist[idx] = -dist[idx];
                     }
                 }
             }
         }
-        dist
     }
 }
 
@@ -1086,14 +1094,16 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
 /// radius `blend`) and extract the mesh.
 fn finish_in_shape(grid: &SdfGrid, mut field: Vec<f32>, shape: &[f32], skin: f64, blend: f64, smooth_iters: usize) -> Result<Mesh> {
     let (k, t) = (blend as f32, skin as f32);
-    for (f, &s) in field.iter_mut().zip(shape) {
-        let mut v = f.max(s);
-        if skin > 0.0 {
-            v = smin(v, s.max(-s - t), k);
+    fill(&mut field, grid.layer(), grid.threads(), |layers, field| {
+        for (f, &s) in field.iter_mut().zip(&shape[layers.start * grid.layer()..]) {
+            let mut v = f.max(s);
+            if skin > 0.0 {
+                v = smin(v, s.max(-s - t), k);
+            }
+            // Clip again so a blend can't bulge out of the shape.
+            *f = v.max(s);
         }
-        // Clip again so a blend can't bulge out of the shape.
-        *f = v.max(s);
-    }
+    });
     let mesh = marching_tetrahedra(grid, &field)?;
     if mesh.faces().is_empty() {
         return Err(CoreError::InvalidParameter(
@@ -1107,57 +1117,122 @@ fn finish_in_shape(grid: &SdfGrid, mut field: Vec<f32>, shape: &[f32], skin: f64
 /// split of every grid cube into 6 tetrahedra. Unlike surface nets, this is a closed 2-manifold
 /// for any field, including the saddles of minimal surfaces and thin clipped slivers.
 fn marching_tetrahedra(grid: &SdfGrid, field: &[f32]) -> Result<Mesh> {
-    // Corner `c` of a cube is offset `(c & 1, c >> 1 & 1, c >> 2 & 1)`; each tetrahedron walks
-    // from corner 0 to corner 7 along the axes in one order, so neighbouring cubes agree on
-    // every shared face diagonal.
-    const TETS: [[usize; 4]; 6] = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]];
-    let mut vertices: Vec<DVec3> = Vec::new();
-    let mut faces: Vec<[u32; 3]> = Vec::new();
-    let mut edge_vertex: HashMap<(usize, usize), u32> = HashMap::new();
-    let inside = |v: f32| v < 0.0;
-    for iz in 0..grid.nz - 1 {
+    let threads = grid.threads();
+    let found = map(&parts(grid.nz - 1, threads), threads, |layers| TetraLayers::of(grid, field, layers.clone()));
+    let found: Vec<TetraLayers> = found.into_iter().collect::<Result<_>>()?;
+
+    // Where each part's own vertices begin in the whole mesh.
+    let mut begins = vec![0usize];
+    for part in &found {
+        begins.push(begins[begins.len() - 1] + part.vertices.len() - part.shared.len());
+    }
+    if u32::try_from(begins[found.len()]).is_err() {
+        return Err(CoreError::VertexOverflow);
+    }
+    let numbered = map(&(0..found.len()).collect::<Vec<_>>(), threads, |&k| {
+        let part = &found[k];
+        let own = |part: usize, v: u32| (begins[part] + v as usize - found[part].shared.len()) as u32;
+        let shared: Vec<u32> = part.shared.iter().map(|&slot| own(k - 1, found[k - 1].top[slot])).collect();
+        let number = |v: u32| shared.get(v as usize).copied().unwrap_or_else(|| own(k, v));
+        part.faces.iter().map(|f| f.map(number)).collect::<Vec<_>>()
+    });
+    let vertices: Vec<&[DVec3]> = found.iter().map(|part| &part.vertices[part.shared.len()..]).collect();
+    Mesh::new(vertices.concat(), numbered.concat())
+}
+
+/// The surface in some layers of cells along z. Put together in order, the parts of a grid give the
+/// same mesh however it is divided: a vertex belongs to the first layer with a cell that has it.
+struct TetraLayers {
+    /// Those shared with the layer below come first.
+    vertices: Vec<DVec3>,
+    faces: Vec<[u32; 3]>,
+    /// The place in `top` of the part below of each vertex shared with it.
+    shared: Vec<usize>,
+    /// The vertex on each edge that begins in the nodes on top, [`NO_VERTEX`] for none.
+    top: Vec<u32>,
+}
+
+const NO_VERTEX: u32 = u32::MAX;
+
+impl TetraLayers {
+    fn of(grid: &SdfGrid, field: &[f32], layers: Range<usize>) -> Result<Self> {
+        // Edges begin at the node with the lower number and run in one of 7 directions.
+        let empty = vec![NO_VERTEX; grid.layer() * 7];
+        let mut part = Self { vertices: Vec::new(), faces: Vec::new(), shared: Vec::new(), top: empty.clone() };
+        let mut bottom = empty;
+        if let Some(below) = layers.start.checked_sub(1) {
+            // The layer below places the vertices between it and the first one, here as in its own part.
+            part.add_layer(grid, field, below, &mut bottom)?;
+            let placed = std::mem::take(&mut part.vertices);
+            part.faces.clear();
+            for (slot, v) in part.top.iter_mut().enumerate().filter(|(_, v)| **v != NO_VERTEX) {
+                part.vertices.push(placed[*v as usize]);
+                *v = part.shared.len() as u32;
+                part.shared.push(slot);
+            }
+        }
+        for iz in layers {
+            std::mem::swap(&mut bottom, &mut part.top);
+            part.top.fill(NO_VERTEX);
+            part.add_layer(grid, field, iz, &mut bottom)?;
+        }
+        Ok(part)
+    }
+
+    /// Add the surface in the cells of layer `iz`, whose edges from the nodes under them are in `bottom`.
+    fn add_layer(&mut self, grid: &SdfGrid, field: &[f32], iz: usize, bottom: &mut [u32]) -> Result<()> {
+        // Corner `c` of a cube is offset `(c & 1, c >> 1 & 1, c >> 2 & 1)`; each tetrahedron walks
+        // from corner 0 to corner 7 along the axes in one order, so neighbouring cubes agree on
+        // every shared face diagonal.
+        const TETS: [[usize; 4]; 6] = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]];
+        let Self { vertices, faces, top, .. } = self;
         for iy in 0..grid.ny - 1 {
             for ix in 0..grid.nx - 1 {
-                let mut idx = [0usize; 8];
-                let mut mask = 0u8;
-                for (c, slot) in idx.iter_mut().enumerate() {
-                    *slot = grid.index(ix + (c & 1), iy + ((c >> 1) & 1), iz + ((c >> 2) & 1));
-                    if inside(field[*slot]) {
-                        mask |= 1 << c;
-                    }
-                }
+                let value = [0, 1, 2, 3, 4, 5, 6, 7]
+                    .map(|c| field[grid.index(ix + (c & 1), iy + ((c >> 1) & 1), iz + ((c >> 2) & 1))]);
+                let mask = (0..8).fold(0u8, |mask, c| mask | u8::from(value[c] < 0.0) << c);
                 if mask == 0 || mask == 0xFF {
                     continue;
                 }
                 let corner = |c: usize| grid.pos(ix + (c & 1), iy + ((c >> 1) & 1), iz + ((c >> 2) & 1));
                 for tet in TETS {
-                    let ins: Vec<usize> = tet.iter().copied().filter(|&c| mask & (1 << c) != 0).collect();
-                    let outs: Vec<usize> = tet.iter().copied().filter(|&c| mask & (1 << c) == 0).collect();
+                    // Those inside, then those outside, each in the order of the walk.
+                    let mut sorted = [0usize; 4];
+                    let mut n = 0;
+                    for inside in [true, false] {
+                        for c in tet.into_iter().filter(|&c| (mask & (1 << c) != 0) == inside) {
+                            sorted[n] = c;
+                            n += 1;
+                        }
+                    }
+                    let split = tet.iter().filter(|&&c| mask & (1 << c) != 0).count();
+                    let (ins, outs) = sorted.split_at(split);
                     if ins.is_empty() || outs.is_empty() {
                         continue;
                     }
                     let mut vert = |a: usize, b: usize| -> Result<u32> {
-                        let (ga, gb) = (idx[a], idx[b]);
-                        let key = (ga.min(gb), ga.max(gb));
-                        if let Some(&v) = edge_vertex.get(&key) {
-                            return Ok(v);
+                        // Along a walk each corner has the steps of those before it, and one more.
+                        let (from, way) = (a.min(b), (a ^ b) - 1);
+                        let slot = ((iy + ((from >> 1) & 1)) * grid.nx + ix + (from & 1)) * 7 + way;
+                        let place = if from & 4 == 0 { &mut bottom[slot] } else { &mut top[slot] };
+                        if *place != NO_VERTEX {
+                            return Ok(*place);
                         }
-                        let (va, vb) = (field[ga] as f64, field[gb] as f64);
+                        let (va, vb) = (value[a] as f64, value[b] as f64);
                         // Keep crossings off the corners so no two vertices coincide.
                         let t = (va / (va - vb)).clamp(1e-3, 1.0 - 1e-3);
                         let p = corner(a).lerp(corner(b), t);
-                        let v = u32::try_from(vertices.len()).map_err(|_| CoreError::VertexOverflow)?;
+                        *place = u32::try_from(vertices.len()).map_err(|_| CoreError::VertexOverflow)?;
                         vertices.push(p);
-                        edge_vertex.insert(key, v);
-                        Ok(v)
+                        Ok(*place)
                     };
-                    let loop_ids: Vec<u32> = match (ins.len(), outs.len()) {
-                        (1, 3) => vec![vert(ins[0], outs[0])?, vert(ins[0], outs[1])?, vert(ins[0], outs[2])?],
-                        (3, 1) => vec![vert(ins[0], outs[0])?, vert(ins[1], outs[0])?, vert(ins[2], outs[0])?],
-                        _ => vec![vert(ins[0], outs[0])?, vert(ins[0], outs[1])?, vert(ins[1], outs[1])?, vert(ins[1], outs[0])?],
+                    let (loop_ids, corners) = match (ins.len(), outs.len()) {
+                        (1, 3) => ([vert(ins[0], outs[0])?, vert(ins[0], outs[1])?, vert(ins[0], outs[2])?, 0], 3),
+                        (3, 1) => ([vert(ins[0], outs[0])?, vert(ins[1], outs[0])?, vert(ins[2], outs[0])?, 0], 3),
+                        _ => ([vert(ins[0], outs[0])?, vert(ins[0], outs[1])?, vert(ins[1], outs[1])?, vert(ins[1], outs[0])?], 4),
                     };
                     let centroid = |cs: &[usize]| cs.iter().map(|&c| corner(c)).sum::<DVec3>() / cs.len() as f64;
-                    let outward = centroid(&outs) - centroid(&ins);
+                    let outward = centroid(outs) - centroid(ins);
                     let mut emit = |a: u32, b: u32, c: u32| {
                         let (pa, pb, pc) = (vertices[a as usize], vertices[b as usize], vertices[c as usize]);
                         if (pb - pa).cross(pc - pa).dot(outward) >= 0.0 {
@@ -1167,14 +1242,14 @@ fn marching_tetrahedra(grid: &SdfGrid, field: &[f32]) -> Result<Mesh> {
                         }
                     };
                     emit(loop_ids[0], loop_ids[1], loop_ids[2]);
-                    if loop_ids.len() == 4 {
+                    if corners == 4 {
                         emit(loop_ids[0], loop_ids[2], loop_ids[3]);
                     }
                 }
             }
         }
+        Ok(())
     }
-    Mesh::new(vertices, faces)
 }
 
 /// Thicken `curves` (one radius per curve) into one watertight mesh. With a `shape`, the lattice
@@ -1244,11 +1319,8 @@ pub enum TpmsType {
 impl TpmsType {
     pub const NAMES: &'static str = "gyroid, schwarz_p, diamond, neovius";
 
-    /// Value and gradient at phase `(x, y, z)` (radians).
-    fn eval(self, p: DVec3) -> (f64, DVec3) {
-        let (sx, cx) = p.x.sin_cos();
-        let (sy, cy) = p.y.sin_cos();
-        let (sz, cz) = p.z.sin_cos();
+    /// Value and gradient at phase `(x, y, z)` (radians), from the sine and cosine of each.
+    fn eval(self, (sx, cx): (f64, f64), (sy, cy): (f64, f64), (sz, cz): (f64, f64)) -> (f64, DVec3) {
         match self {
             TpmsType::Gyroid => (
                 sx * cy + sy * cz + sz * cx,
@@ -1342,19 +1414,24 @@ pub fn tpms_lattice(solid: &Solid, spec: TpmsSpec) -> Result<Mesh> {
     let grid = SdfGrid::new(solid.bbox_min() - pad, solid.bbox_max() + pad, voxel_size, "tpms_lattice")?;
     let w = DVec3::splat(std::f64::consts::TAU) / cell;
     let band = (cell.max_element()).max(thickness.abs() + offset.abs() + margin);
-    let mut field = Vec::with_capacity(grid.len());
-    for iz in 0..grid.nz {
-        for iy in 0..grid.ny {
-            for ix in 0..grid.nx {
-                let p = grid.pos(ix, iy, iz);
-                let (f, g) = surface.eval((p - origin) * w);
+    // Each coordinate of a node depends on its place along that axis only, and so do its waves.
+    let waves = |n: usize, axis: usize| -> Vec<(f64, f64)> {
+        (0..n).map(|i| ((grid.pos(i, i, i) - origin) * w)[axis].sin_cos()).collect()
+    };
+    let (xs, ys, zs) = (waves(grid.nx, 0), waves(grid.ny, 1), waves(grid.nz, 2));
+    let mut field = vec![0.0f32; grid.len()];
+    fill(&mut field, grid.layer(), grid.threads(), |layers, field| {
+        let nodes = layers.flat_map(|iz| (0..grid.ny).map(move |iy| (iy, iz)));
+        for ((iy, iz), row) in nodes.zip(field.chunks_mut(grid.nx)) {
+            for (&x, out) in xs.iter().zip(row) {
+                let (f, g) = surface.eval(x, ys[iy], zs[iz]);
                 let gl = (g * w).length();
                 let d = if gl > 1e-12 { (f / gl).clamp(-band, band) } else { band.copysign(f) };
                 let v = if sheet { d.abs() - 0.5 * thickness } else { d - offset };
-                field.push(v as f32);
+                *out = v as f32;
             }
         }
-    }
+    });
     let shape_sdf = solid.signed_distance_grid(&grid, skin + margin);
     finish_in_shape(&grid, field, &shape_sdf, skin, blend, smooth_iters)
 }
@@ -1558,13 +1635,49 @@ mod tests {
     fn tpms_gradients_match_finite_differences() {
         let p = DVec3::new(0.3, -1.1, 2.2);
         for t in [TpmsType::Gyroid, TpmsType::SchwarzP, TpmsType::Diamond, TpmsType::Neovius] {
-            let (_, g) = t.eval(p);
+            let at = |p: DVec3| t.eval(p.x.sin_cos(), p.y.sin_cos(), p.z.sin_cos());
+            let (_, g) = at(p);
             for k in 0..3 {
                 let mut e = DVec3::ZERO;
                 e[k] = 1e-6;
-                let fd = (t.eval(p + e).0 - t.eval(p - e).0) / 2e-6;
+                let fd = (at(p + e).0 - at(p - e).0) / 2e-6;
                 assert!((fd - g[k]).abs() < 1e-6, "{t:?} axis {k}: {fd} vs {}", g[k]);
             }
+        }
+    }
+
+    #[test]
+    fn lattices_are_the_same_on_any_number_of_cores() {
+        let ball = Solid::from_mesh(&Mesh::sphere(DVec3::ZERO, 2.0, 48, 24).unwrap()).unwrap();
+        let struts = unit_cell_lattice(&ball, CellType::Octet, DVec3::ONE, DVec3::ZERO, TrimMode::Clip, 0.0).unwrap();
+        let curves = struts.curves().unwrap();
+        let radii = vec![0.08; curves.len()];
+        let gyroid = TpmsSpec {
+            surface: TpmsType::Gyroid,
+            cell: DVec3::new(1.0, 1.3, 1.1),
+            origin: DVec3::splat(0.2),
+            sheet: true,
+            thickness: 0.15,
+            offset: 0.0,
+            skin: 0.0,
+            blend: 0.03,
+            voxel_size: 0.06,
+            smooth_iters: 2,
+        };
+        let meshes = |cores: usize| {
+            crate::parallel::with_cores(cores, || {
+                [
+                    lattice_mesh(&curves, &radii, Some(&ball), 0.12, 0.05, 0.06, 1).unwrap(),
+                    lattice_mesh(&curves, &radii, Some(&ball), 0.0, 0.0, 0.06, 0).unwrap(),
+                    tpms_lattice(&ball, gyroid).unwrap(),
+                    tpms_lattice(&ball, TpmsSpec { surface: TpmsType::Neovius, sheet: false, skin: 0.1, ..gyroid }).unwrap(),
+                ]
+            })
+        };
+        let one = meshes(1);
+        assert!(one.iter().all(|m| m.faces().len() > 20_000 && m.stats().is_watertight));
+        for cores in [2, 3, 16] {
+            assert!(meshes(cores) == one, "{cores} cores");
         }
     }
 }

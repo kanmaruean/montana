@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use algo_core::parallel::{cores, with_cores};
 use algo_core::{DataTree, Value, ValueType};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -1143,10 +1144,12 @@ impl<'p, 'r> Evaluator<'p, 'r> {
         }
         let chunk = fresh.len().div_ceil(threads);
         let problem = self.problem;
+        // Nodes share their own work out too: the cores are divided between the candidates.
+        let each = cores() / threads;
         std::thread::scope(|scope| {
             let handles: Vec<_> = fresh
                 .chunks(chunk)
-                .map(|part| scope.spawn(move || part.iter().map(|g| problem.evaluate(g)).collect::<Vec<_>>()))
+                .map(|part| scope.spawn(move || with_cores(each, || part.iter().map(|g| problem.evaluate(g)).collect::<Vec<_>>())))
                 .collect();
             handles
                 .into_iter()

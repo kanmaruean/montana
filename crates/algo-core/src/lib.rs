@@ -28,6 +28,7 @@ mod limited_mesh;
 pub mod load_case;
 pub mod multipipe;
 pub mod panel;
+pub mod parallel;
 pub mod plan_walls;
 pub mod plane;
 pub mod physics;

@@ -5,6 +5,7 @@ use glam::{DQuat, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
+use crate::parallel::{fill, map, parts, threads_for};
 
 fn check_finite(v: DVec3, context: &'static str) -> Result<()> {
     if !v.is_finite() {
@@ -429,6 +430,25 @@ pub struct MeshStats {
 pub const MAX_SMOOTH_ITERATIONS: usize = 1000;
 /// Most triangles that [`Mesh::subdivide_loop`] makes, which takes some 3 GB.
 pub const MAX_SUBDIVIDED_TRIANGLES: usize = 10_000_000;
+
+/// Faces and vertices that are worth a thread of their own.
+const FACES_EACH: usize = 20_000;
+const VERTICES_EACH: usize = 10_000;
+
+/// An edge between vertices `a <= b`, and how many faces run along it from `a` to `b` and back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EdgeUse {
+    a: u32,
+    b: u32,
+    forward: u32,
+    back: u32,
+}
+
+impl EdgeUse {
+    fn count(&self) -> u32 {
+        self.forward + self.back
+    }
+}
 
 /// Validated indexed triangle mesh in double precision.
 /// Invariant: all vertex coordinates are finite, all face indices are in bounds,
@@ -976,24 +996,31 @@ impl Mesh {
         }
 
         let n = self.vertices.len();
-        let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut edge_counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
-        for &[a, b, c] in &self.faces {
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                let key = if u < v { (u, v) } else { (v, u) };
-                *edge_counts.entry(key).or_insert(0) += 1;
-            }
+        let edges = self.edge_uses();
+        // The neighbours of each vertex, in order, and whether its ring is the rim of a hole: then
+        // it has only those along the rim.
+        let mut on_rim = vec![false; n];
+        for e in edges.iter().filter(|e| e.count() == 1) {
+            on_rim[e.a as usize] = true;
+            on_rim[e.b as usize] = true;
         }
-
-        let mut boundary_neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for (&(u, v), &cnt) in &edge_counts {
-            let ui = u as usize;
-            let vi = v as usize;
-            neighbors[ui].push(vi);
-            neighbors[vi].push(ui);
-            if cnt == 1 {
-                boundary_neighbors[ui].push(vi);
-                boundary_neighbors[vi].push(ui);
+        let in_ring = |e: &EdgeUse, i: u32| e.count() == 1 || !on_rim[i as usize];
+        let mut starts = vec![0usize; n + 1];
+        for e in &edges {
+            starts[e.a as usize + 1] += usize::from(in_ring(e, e.a));
+            starts[e.b as usize + 1] += usize::from(in_ring(e, e.b));
+        }
+        for i in 0..n {
+            starts[i + 1] += starts[i];
+        }
+        let mut free = starts.clone();
+        let mut rings = vec![0u32; starts[n]];
+        for e in &edges {
+            for (i, other) in [(e.a, e.b), (e.b, e.a)] {
+                if in_ring(e, i) {
+                    rings[free[i as usize]] = other;
+                    free[i as usize] += 1;
+                }
             }
         }
 
@@ -1001,23 +1028,22 @@ impl Mesh {
         let mu = -lambda / (1.0 - 0.1 * lambda);
         let mut verts = self.vertices.clone();
         let mut next = vec![DVec3::ZERO; n];
+        let threads = threads_for(n, VERTICES_EACH);
 
         for _ in 0..iterations {
             for factor in [lambda, mu] {
-                for i in 0..n {
-                    let ring = if !boundary_neighbors[i].is_empty() {
-                        &boundary_neighbors[i]
-                    } else {
-                        &neighbors[i]
-                    };
-                    if ring.is_empty() {
-                        next[i] = verts[i];
-                        continue;
+                fill(&mut next, 1, threads, |part, next| {
+                    for (i, next) in part.zip(next) {
+                        let ring = &rings[starts[i]..starts[i + 1]];
+                        if ring.is_empty() {
+                            *next = verts[i];
+                            continue;
+                        }
+                        let avg: DVec3 =
+                            ring.iter().map(|&j| verts[j as usize]).sum::<DVec3>() / (ring.len() as f64);
+                        *next = verts[i] + (avg - verts[i]) * factor;
                     }
-                    let avg: DVec3 =
-                        ring.iter().map(|&j| verts[j]).sum::<DVec3>() / (ring.len() as f64);
-                    next[i] = verts[i] + (avg - verts[i]) * factor;
-                }
+                });
                 std::mem::swap(&mut verts, &mut next);
             }
         }
@@ -1029,6 +1055,50 @@ impl Mesh {
         }
     }
 
+    /// Every edge once, in the order of its lower and then its higher vertex, with how often faces
+    /// run along it each way.
+    fn edge_uses(&self) -> Vec<EdgeUse> {
+        let n = self.vertices.len();
+        let sides = || self.faces.iter().flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)]);
+        // The sides of the faces, sorted by their lower vertex: the higher one, and the way round
+        // in the lowest bit.
+        let mut starts = vec![0usize; n + 1];
+        for (u, v) in sides() {
+            starts[u.min(v) as usize + 1] += 1;
+        }
+        for i in 0..n {
+            starts[i + 1] += starts[i];
+        }
+        let mut free = starts.clone();
+        let mut ends = vec![0u64; self.faces.len() * 3];
+        for (u, v) in sides() {
+            let place = &mut free[u.min(v) as usize];
+            ends[*place] = u64::from(u.max(v)) << 1 | u64::from(u > v);
+            *place += 1;
+        }
+        let threads = threads_for(self.faces.len(), FACES_EACH);
+        let found = map(&parts(n, threads), threads, |vertices| {
+            let mut edges: Vec<EdgeUse> = Vec::with_capacity(starts[vertices.end] - starts[vertices.start]);
+            let mut here = Vec::new();
+            for a in vertices.clone() {
+                here.clear();
+                here.extend_from_slice(&ends[starts[a]..starts[a + 1]]);
+                here.sort_unstable();
+                let first = edges.len();
+                for end in &here {
+                    let b = (end >> 1) as u32;
+                    if edges.len() == first || edges.last().is_some_and(|e| e.b != b) {
+                        edges.push(EdgeUse { a: a as u32, b, forward: 0, back: 0 });
+                    }
+                    let edge = edges.last_mut().expect("one was just put there");
+                    if end & 1 == 0 { edge.forward += 1 } else { edge.back += 1 }
+                }
+            }
+            edges
+        });
+        found.concat()
+    }
+
     /// Compute geometric and topological diagnostics (watertightness, surface area, bbox).
     pub fn stats(&self) -> MeshStats {
         let bbox = self.bbox();
@@ -1036,12 +1106,6 @@ impl Mesh {
 
         let mut degenerate_faces = 0usize;
         let mut surface_area = 0.0f64;
-        // Count undirected edges and directed half-edges to detect boundary & non-manifold edges.
-        let mut undirected_counts: HashMap<(u32, u32), usize> =
-            HashMap::with_capacity(self.faces.len() * 3 / 2);
-        let mut directed_counts: HashMap<(u32, u32), usize> =
-            HashMap::with_capacity(self.faces.len() * 3);
-
         for &[a, b, c] in &self.faces {
             let va = self.vertices[a as usize];
             let vb = self.vertices[b as usize];
@@ -1051,28 +1115,16 @@ impl Mesh {
                 degenerate_faces += 1;
             }
             surface_area += area;
-
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                let key = if u < v { (u, v) } else { (v, u) };
-                *undirected_counts.entry(key).or_insert(0) += 1;
-                *directed_counts.entry((u, v)).or_insert(0) += 1;
-            }
         }
 
         let mut open_boundary_edges = 0usize;
         let mut non_manifold_edges = 0usize;
-        for (&(u, v), &count) in &undirected_counts {
-            if count == 1 {
+        for e in self.edge_uses() {
+            if e.count() == 1 {
                 open_boundary_edges += 1;
-            } else if count > 2 {
+            } else if (e.forward, e.back) != (1, 1) {
+                // Consistent manifold orientation requires one (a, b) and one (b, a).
                 non_manifold_edges += 1;
-            } else if count == 2 {
-                // Consistent manifold orientation requires one (u, v) and one (v, u).
-                let fwd = directed_counts.get(&(u, v)).copied().unwrap_or(0);
-                let rev = directed_counts.get(&(v, u)).copied().unwrap_or(0);
-                if fwd != 1 || rev != 1 {
-                    non_manifold_edges += 1;
-                }
             }
         }
 
@@ -1538,5 +1590,76 @@ mod tests {
         assert!(Mesh::plane(DVec3::ZERO, 1.0, 1.0, 0, 1).is_err());
         assert!(Mesh::plane(DVec3::ZERO, -1.0, 1.0, 1, 1).is_err());
         assert!(m.with_vertices(vec![DVec3::ZERO]).is_err());
+    }
+
+    /// Edges by a map, as plainly as it can be said.
+    fn edges_by_map(m: &Mesh) -> Vec<EdgeUse> {
+        let mut uses: BTreeMap<(u32, u32), [u32; 2]> = BTreeMap::new();
+        for &[a, b, c] in m.faces() {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                uses.entry((u.min(v), u.max(v))).or_default()[usize::from(u > v)] += 1;
+            }
+        }
+        uses.into_iter().map(|((a, b), [forward, back])| EdgeUse { a, b, forward, back }).collect()
+    }
+
+    /// Smoothing with each vertex's neighbours gathered from that map.
+    fn smoothed_by_map(m: &Mesh, iterations: usize, lambda: f64) -> Vec<DVec3> {
+        let edges = edges_by_map(m);
+        let ring = |i: u32, rim: bool| -> Vec<u32> {
+            let of = |e: &EdgeUse| [(e.a, e.b), (e.b, e.a)].into_iter().filter(|p| p.0 == i).map(|p| p.1).collect::<Vec<_>>();
+            edges.iter().filter(|e| !rim || e.count() == 1).flat_map(of).collect()
+        };
+        let mut at = m.vertices().to_vec();
+        for _ in 0..iterations {
+            for factor in [lambda, -lambda / (1.0 - 0.1 * lambda)] {
+                let moved = |i: usize| {
+                    let rim = ring(i as u32, true);
+                    let ring = if rim.is_empty() { ring(i as u32, false) } else { rim };
+                    if ring.is_empty() {
+                        return at[i];
+                    }
+                    let middle = ring.iter().map(|&j| at[j as usize]).sum::<DVec3>() / ring.len() as f64;
+                    at[i] + (middle - at[i]) * factor
+                };
+                at = (0..at.len()).map(moved).collect();
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn edges_and_smoothing_hold_for_any_mesh() {
+        let mut rng = crate::random::Rng::new(9);
+        for round in 0..200 {
+            // Few vertices and many faces give open, doubled and crossing edges, and faces that are
+            // none, with a corner twice.
+            let n = 3 + round % 20;
+            let mut pick = || ((rng.next_f64() * n as f64) as u32).min(n as u32 - 1);
+            let faces: Vec<[u32; 3]> = (0..round % 37).map(|_| [pick(), pick(), pick()]).collect();
+            let vertices = (0..n).map(|_| DVec3::new(rng.next_f64(), rng.next_f64(), rng.next_f64())).collect();
+            let m = Mesh::new(vertices, faces).unwrap();
+            let edges = edges_by_map(&m);
+            assert_eq!(m.edge_uses(), edges);
+            let stats = m.stats();
+            assert_eq!(stats.open_boundary_edges, edges.iter().filter(|e| e.count() == 1).count());
+            let bad = edges.iter().filter(|e| e.count() > 1 && (e.forward != 1 || e.back != 1)).count();
+            assert_eq!(stats.non_manifold_edges, bad);
+            assert_eq!(m.smooth_taubin(2, 0.4).unwrap().vertices(), smoothed_by_map(&m, 2, 0.4));
+        }
+    }
+
+    #[test]
+    fn big_meshes_are_checked_and_smoothed_the_same_on_any_number_of_cores() {
+        let ball = Mesh::sphere(DVec3::ZERO, 3.0, 400, 200).unwrap();
+        let run = |cores: usize| {
+            crate::parallel::with_cores(cores, || (ball.edge_uses(), ball.smooth_taubin(2, 0.45).unwrap()))
+        };
+        let one = run(1);
+        assert_eq!(one.0, edges_by_map(&ball));
+        assert!(ball.stats().is_watertight);
+        for cores in [2, 3, 16] {
+            assert!(run(cores) == one, "{cores} cores");
+        }
     }
 }

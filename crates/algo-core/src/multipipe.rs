@@ -1,14 +1,20 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f64::consts::PI;
+use std::ops::Range;
 
 use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::{Mesh, Polyline};
 use crate::lattice::Welder;
+use crate::parallel::{fill, map, parts, threads_for};
 
 const MAX_GRID_CELLS: usize = 12_000_000;
+/// Nodes of a grid that are worth a thread of their own.
+const NODES_EACH: usize = 20_000;
+/// Distances from a point to a line that are.
+const DISTANCES_EACH: usize = 100_000;
 
 /// Two pieces joined end to end are one pipe where they bend by less than the first angle, and two
 /// pipes that meet where they bend by more than the second. The blend grows in between.
@@ -173,6 +179,23 @@ impl SdfGrid {
         self.nx * self.ny * self.nz
     }
 
+    /// Nodes of one layer along z.
+    pub fn layer(&self) -> usize {
+        self.nx * self.ny
+    }
+
+    /// Threads to share work on every node out to.
+    pub fn threads(&self) -> usize {
+        threads_for(self.len(), NODES_EACH)
+    }
+
+    /// Whether any of `layers` may be within a capsule's radius plus `margin` of it.
+    fn reaches(&self, layers: &Range<usize>, (a, b, radius): (DVec3, DVec3, f64), margin: f64) -> bool {
+        let band = DVec3::splat(radius + margin);
+        let range = self.node_range(a.min(b) - band, a.max(b) + band);
+        range.is_some_and(|(lo, hi)| lo[2] < layers.end && hi[2] >= layers.start)
+    }
+
     pub fn index(&self, ix: usize, iy: usize, iz: usize) -> usize {
         (iz * self.ny + iy) * self.nx + ix
     }
@@ -204,14 +227,20 @@ impl SdfGrid {
     }
 }
 
-/// Calls `visit` with the index of each grid node within `radius + margin` of the capsule's axis,
-/// and its distance from the capsule.
-fn near_capsule(grid: &SdfGrid, (a, b, radius): (DVec3, DVec3, f64), margin: f64, mut visit: impl FnMut(usize, f32)) {
+/// Calls `visit` with the index of each grid node in `layers` (along z) within `radius + margin` of
+/// the capsule's axis, and its distance from the capsule.
+fn near_capsule(
+    grid: &SdfGrid,
+    layers: &Range<usize>,
+    (a, b, radius): (DVec3, DVec3, f64),
+    margin: f64,
+    mut visit: impl FnMut(usize, f32),
+) {
     let band = radius + margin;
     let Some((lo, hi)) = grid.node_range(a.min(b) - DVec3::splat(band), a.max(b) + DVec3::splat(band)) else {
         return;
     };
-    for iz in lo[2]..=hi[2] {
+    for iz in lo[2].max(layers.start)..(hi[2] + 1).min(layers.end) {
         for iy in lo[1]..=hi[1] {
             for ix in lo[0]..=hi[0] {
                 let d_sq = point_segment_dist_sq(grid.pos(ix, iy, iz), a, b);
@@ -320,32 +349,57 @@ pub(crate) fn capsule_sdf(
     margin: f64,
     outside: f32,
 ) -> Vec<f32> {
-    let mut nearest = vec![(f32::INFINITY, 0u32); grid.len()];
+    let joints = (blend > 1e-6).then(|| Joints::new(segs, grid));
+    let mut sdf = vec![outside; grid.len()];
+    fill(&mut sdf, grid.layer(), grid.threads(), |layers, sdf| {
+        capsule_layers(grid, layers, segs, joints.as_ref(), blend, margin, sdf);
+    });
+    sdf
+}
+
+/// [`capsule_sdf`] for the nodes in `layers`. Nodes far from all capsules are left as they are.
+fn capsule_layers(
+    grid: &SdfGrid,
+    layers: Range<usize>,
+    segs: &[(DVec3, DVec3, f64)],
+    joints: Option<&Joints<'_>>,
+    blend: f64,
+    margin: f64,
+    sdf: &mut [f32],
+) {
+    let below = layers.start * grid.layer();
+    let mut nearest = vec![(f32::INFINITY, 0u32); sdf.len()];
     for (i, &seg) in segs.iter().enumerate() {
-        near_capsule(grid, seg, margin, |node, d| {
-            if d < nearest[node].0 {
-                nearest[node] = (d, i as u32);
+        near_capsule(grid, &layers, seg, margin, |node, d| {
+            let nearest = &mut nearest[node - below];
+            if d < nearest.0 {
+                *nearest = (d, i as u32);
             }
         });
     }
-    let mut sdf: Vec<f32> = nearest.iter().map(|&(d, _)| if d.is_finite() { d } else { outside }).collect();
-    if blend <= 1e-6 {
-        return sdf;
+    for (sdf, &(d, _)) in sdf.iter_mut().zip(&nearest) {
+        if d.is_finite() {
+            *sdf = d;
+        }
     }
+    let Some(joints) = joints else { return };
 
-    let joints = Joints::new(segs, grid);
     let thickest = segs.iter().map(|s| s.2).fold(0.0, f64::max);
     let mut same_pipe = SamePipe { bends: vec![f64::INFINITY; segs.len()], pieces: Vec::new() };
     // How far the capsule at hand blends into each of the others.
     let mut blends = vec![blend as f32; segs.len()];
     for (i, &seg) in segs.iter().enumerate() {
+        if !grid.reaches(&layers, seg, margin) {
+            continue;
+        }
         joints.follow(i, seg.2 + thickest + 2.0 * margin, &mut same_pipe);
         for &j in &same_pipe.pieces {
             let meet = blend * ((same_pipe.bends[j] - ONE_PIPE) / (TWO_PIPES - ONE_PIPE)).max(0.0);
             let step = if joints.is_same_line(i, j) { 0.0 } else { 2.0 * (seg.2 - segs[j].2).abs() };
             blends[j] = meet.max(step).min(blend) as f32;
         }
-        near_capsule(grid, seg, margin, |node, d| {
+        near_capsule(grid, &layers, seg, margin, |node, d| {
+            let node = node - below;
             let (first, j) = nearest[node];
             let k = blends[j as usize];
             if k > 1e-6 {
@@ -358,7 +412,6 @@ pub(crate) fn capsule_sdf(
             blends[j] = blend as f32;
         }
     }
-    sdf
 }
 
 /// Corners of a grid cell, as steps from its lowest one.
@@ -473,23 +526,33 @@ fn extract_surface_nets(
     let node_idx = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
     let cell_idx = |x: usize, y: usize, z: usize| -> usize { (z * cy_n + y) * cx_n + x };
 
+    // Layers along z are shared out, and what each part finds is put together in their order.
+    let threads = threads_for(sdf.len(), NODES_EACH);
+
     // 1. Find the cells with corners on both sides of the surface.
-    let mut cells: Vec<SurfaceCell> = Vec::new();
-    let mut cell_at = vec![u32::MAX; cx_n * cy_n * cz_n];
-    for z in 0..cz_n {
-        for y in 0..cy_n {
-            for x in 0..cx_n {
-                let corners = CORNERS.map(|[dx, dy, dz]| sdf[node_idx(x + dx, y + dy, z + dz)]);
-                let inside = corners.iter().filter(|&&v| v < 0.0).count();
-                if inside == 0 || inside == 8 {
-                    continue;
+    let found = map(&parts(cz_n, threads), threads, |layers| {
+        let mut cells: Vec<SurfaceCell> = Vec::new();
+        for z in layers.clone() {
+            for y in 0..cy_n {
+                for x in 0..cx_n {
+                    let corners = CORNERS.map(|[dx, dy, dz]| sdf[node_idx(x + dx, y + dy, z + dz)]);
+                    let inside = corners.iter().filter(|&&v| v < 0.0).count();
+                    if inside == 0 || inside == 8 {
+                        continue;
+                    }
+                    let mut cell = SurfaceCell { at: [x, y, z], corners, turned: 0, vertex: 0, sheet: [0; 12], sheets: 0 };
+                    cell.trace();
+                    cells.push(cell);
                 }
-                cell_at[cell_idx(x, y, z)] = u32::try_from(cells.len()).map_err(|_| CoreError::VertexOverflow)?;
-                let mut cell = SurfaceCell { at: [x, y, z], corners, turned: 0, vertex: 0, sheet: [0; 12], sheets: 0 };
-                cell.trace();
-                cells.push(cell);
             }
         }
+        cells
+    });
+    let mut cells: Vec<SurfaceCell> = found.into_iter().flatten().collect();
+    let mut cell_at = vec![u32::MAX; cx_n * cy_n * cz_n];
+    for (k, cell) in cells.iter().enumerate() {
+        let [x, y, z] = cell.at;
+        cell_at[cell_idx(x, y, z)] = u32::try_from(k).map_err(|_| CoreError::VertexOverflow)?;
     }
 
     // 2. Where one sheet makes both lines across a side in the cells on either side of it, the two
@@ -514,9 +577,12 @@ fn extract_surface_nets(
     }
 
     // 3. Create one vertex per sheet at the average of its edge crossings.
-    let mut vertices: Vec<DVec3> = Vec::with_capacity(cells.len());
+    let mut count = 0usize;
     for cell in &mut cells {
-        cell.vertex = u32::try_from(vertices.len()).map_err(|_| CoreError::VertexOverflow)?;
+        cell.vertex = u32::try_from(count).map_err(|_| CoreError::VertexOverflow)?;
+        count += usize::from(cell.sheets);
+    }
+    let place = |cell: &SurfaceCell, vertices: &mut Vec<DVec3>| {
         for sheet in 0..cell.sheets {
             let mut sum = DVec3::ZERO;
             let mut count = 0usize;
@@ -533,14 +599,19 @@ fn extract_surface_nets(
             let [cx, cy, cz] = cell.at.map(|c| c as f64);
             vertices.push(grid_min + DVec3::new((cx + local.x) * h, (cy + local.y) * h, (cz + local.z) * h));
         }
-    }
+    };
+    let placed = map(&parts(cells.len(), threads), threads, |part| {
+        let mut vertices = Vec::with_capacity(part.len());
+        cells[part.clone()].iter().for_each(|cell| place(cell, &mut vertices));
+        vertices
+    });
+    let vertices = placed.concat();
     let vertex = |x: usize, y: usize, z: usize, edge: usize| -> u32 {
         let cell = &cells[cell_at[cell_idx(x, y, z)] as usize];
         cell.vertex + u32::from(cell.sheet[edge])
     };
 
-    let mut faces: Vec<[u32; 3]> = Vec::with_capacity(vertices.len() * 2);
-    let mut emit_quad = |c0: u32, c1: u32, c2: u32, c3: u32, flip: bool| {
+    let emit_quad = |faces: &mut Vec<[u32; 3]>, [c0, c1, c2, c3]: [u32; 4], flip: bool| {
         // Choose shorter diagonal for cleaner triangles.
         let d02 = vertices[c0 as usize].distance_squared(vertices[c2 as usize]);
         let d13 = vertices[c1 as usize].distance_squared(vertices[c3 as usize]);
@@ -561,54 +632,38 @@ fn extract_surface_nets(
         }
     };
 
-    // 4. Emit one quad (2 triangles) per interior sign-changing grid edge.
-    for z in 1..cz_n {
-        for y in 1..cy_n {
-            for x in 0..cx_n {
-                let v0 = sdf[node_idx(x, y, z)];
-                let v1 = sdf[node_idx(x + 1, y, z)];
-                if (v0 < 0.0) != (v1 < 0.0) {
-                    let c0 = vertex(x, y - 1, z - 1, 3);
-                    let c1 = vertex(x, y, z - 1, 2);
-                    let c2 = vertex(x, y, z, 0);
-                    let c3 = vertex(x, y - 1, z, 1);
-                    emit_quad(c0, c1, c2, c3, v0 >= 0.0);
+    // 4. Emit one quad (2 triangles) per interior sign-changing grid edge: first those of all edges
+    // along x, then along y, then along z. `round` has the cells round such an edge, as steps down
+    // from the one at its lower end, and which of their edges it is.
+    let round: [[([usize; 3], usize); 4]; 3] = [
+        [([0, 1, 1], 3), ([0, 0, 1], 2), ([0, 0, 0], 0), ([0, 1, 0], 1)],
+        [([1, 0, 1], 7), ([1, 0, 0], 5), ([0, 0, 0], 4), ([0, 0, 1], 6)],
+        [([1, 1, 0], 11), ([0, 1, 0], 10), ([0, 0, 0], 8), ([1, 0, 0], 9)],
+    ];
+    let mut jobs = Vec::new();
+    for axis in 0..3 {
+        jobs.extend(parts(cz_n, threads).into_iter().map(|layers| (axis, layers)));
+    }
+    let found = map(&jobs, threads, |(axis, layers)| {
+        let mut faces: Vec<[u32; 3]> = Vec::new();
+        // Edges on the rim of the grid have no cells on one side.
+        let first = [0, 1, 2].map(|k| usize::from(k != *axis));
+        let step = [1, nx, nx * ny][*axis];
+        for z in layers.start.max(first[2])..layers.end {
+            for y in first[1]..cy_n {
+                for x in first[0]..cx_n {
+                    let node = node_idx(x, y, z);
+                    let (v0, v1) = (sdf[node], sdf[node + step]);
+                    if (v0 < 0.0) != (v1 < 0.0) {
+                        let quad = round[*axis].map(|([dx, dy, dz], edge)| vertex(x - dx, y - dy, z - dz, edge));
+                        emit_quad(&mut faces, quad, v0 >= 0.0);
+                    }
                 }
             }
         }
-    }
-
-    for z in 1..cz_n {
-        for y in 0..cy_n {
-            for x in 1..cx_n {
-                let v0 = sdf[node_idx(x, y, z)];
-                let v1 = sdf[node_idx(x, y + 1, z)];
-                if (v0 < 0.0) != (v1 < 0.0) {
-                    let c0 = vertex(x - 1, y, z - 1, 7);
-                    let c1 = vertex(x - 1, y, z, 5);
-                    let c2 = vertex(x, y, z, 4);
-                    let c3 = vertex(x, y, z - 1, 6);
-                    emit_quad(c0, c1, c2, c3, v0 >= 0.0);
-                }
-            }
-        }
-    }
-
-    for z in 0..cz_n {
-        for y in 1..cy_n {
-            for x in 1..cx_n {
-                let v0 = sdf[node_idx(x, y, z)];
-                let v1 = sdf[node_idx(x, y, z + 1)];
-                if (v0 < 0.0) != (v1 < 0.0) {
-                    let c0 = vertex(x - 1, y - 1, z, 11);
-                    let c1 = vertex(x, y - 1, z, 10);
-                    let c2 = vertex(x, y, z, 8);
-                    let c3 = vertex(x - 1, y, z, 9);
-                    emit_quad(c0, c1, c2, c3, v0 >= 0.0);
-                }
-            }
-        }
-    }
+        faces
+    });
+    let faces = found.concat();
 
     Mesh::new(vertices, faces)
 }
@@ -629,8 +684,7 @@ pub fn color_mesh_by_curves(
     }
 
     let verts = mesh.vertices();
-    let mut colors = Vec::with_capacity(mesh.faces().len());
-    for &[ia, ib, ic] in mesh.faces() {
+    let color = |&[ia, ib, ic]: &[u32; 3]| {
         let centroid = (verts[ia as usize] + verts[ib as usize] + verts[ic as usize]) / 3.0;
         let dist_a = segs_a
             .iter()
@@ -642,13 +696,16 @@ pub fn color_mesh_by_curves(
             .fold(f64::INFINITY, f64::min);
         // Slight bias toward primary chords so node hubs read cleanly as primary color.
         if dist_a <= dist_b * 1.15 {
-            colors.push(color_a);
+            color_a
         } else {
-            colors.push(color_b);
+            color_b
         }
-    }
+    };
+    let faces = mesh.faces();
+    let threads = threads_for(faces.len() * (segs_a.len() + segs_b.len()), DISTANCES_EACH);
+    let colors = map(&parts(faces.len(), threads), threads, |part| faces[part.clone()].iter().map(color).collect::<Vec<_>>());
 
-    mesh.clone().with_face_colors(colors)
+    mesh.clone().with_face_colors(colors.concat())
 }
 
 /// Generated strut curves for a double-layer offset space-truss dish/basket.
@@ -1051,5 +1108,25 @@ mod tests {
         assert_eq!(frame.chords.len(), 100);
         // 5x5 = 25 lower nodes x 4 diagonals => 100 web struts.
         assert_eq!(frame.webs.len(), 100);
+    }
+
+    #[test]
+    fn pipes_are_the_same_on_any_number_of_cores() {
+        let mut rng = crate::random::Rng::new(5);
+        let mut point = || DVec3::new(rng.next_f64(), rng.next_f64(), rng.next_f64()) * 6.0;
+        let curves: Vec<Polyline> =
+            (0..30).map(|k| Polyline::new(vec![point(), point(), point()], k % 5 == 0).unwrap()).collect();
+        let radii: Vec<f64> = (0..30).map(|k| 0.1 + 0.01 * k as f64).collect();
+        let mesh = |cores: usize| {
+            crate::parallel::with_cores(cores, || {
+                let pipes = multipipe_radii(&curves, &radii, 0.2, 0.1, 2).unwrap();
+                color_mesh_by_curves(&pipes, &curves[..10], &curves[10..], [1; 3], [2; 3]).unwrap()
+            })
+        };
+        let one = mesh(1);
+        assert!(one.faces().len() > 50_000);
+        for cores in [2, 3, 16] {
+            assert!(mesh(cores) == one, "{cores} cores");
+        }
     }
 }
