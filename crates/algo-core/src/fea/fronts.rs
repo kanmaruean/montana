@@ -1,8 +1,9 @@
-//! Solving the stiffness equations of large trusses: a multifrontal Cholesky factorisation.
+//! Solving the stiffness equations of large trusses and frames: a multifrontal Cholesky
+//! factorisation.
 //!
 //! A joint is only coupled to the joints its members lead to, so nearly all of the stiffness
 //! matrix is zero. How much of its factor is depends on the order in which the joints are solved
-//! for. [`by_halves`] finds a few joints that part the truss in two, and then does the same with
+//! for. [`by_halves`] finds a few joints that part the structure in two, and then does the same with
 //! each half: the halves don't depend on each other, and what couples them comes last.
 //!
 //! Every set of joints found that way is a front: a small dense matrix of its own unknowns and the
@@ -19,7 +20,7 @@ use glam::DVec3;
 use crate::{parallel, stop};
 
 /// Most numbers that the factor, and the fronts held beside it, may take (about 1.2 GB).
-pub(super) const MOST_NUMBERS: usize = 150_000_000;
+pub(crate) const MOST_NUMBERS: usize = 150_000_000;
 /// Joints that aren't parted any further.
 const FEW: usize = 16;
 /// Columns solved for before those after them are brought up to date.
@@ -28,30 +29,34 @@ const PANEL: usize = 64;
 const TILE: usize = 256;
 /// Multiplications worth a thread of their own.
 const WORK_EACH: usize = 4_000_000;
-/// Most multiplications to find out by number what is loose in a truss.
+/// Most multiplications to find out in the order given what is loose.
 const MOST_WORK_TO_TELL: usize = 30_000_000_000;
 /// In place of an unknown, for a direction that can't move.
 const HELD: u32 = u32::MAX;
 
-/// The stiffness matrix of a pin-jointed truss.
-pub(super) struct Stiffness<'a> {
+/// The stiffness matrix of a truss or a frame, whose nodes can move in `N` directions each: along
+/// the three axes, and in a frame around them too.
+pub(crate) struct Stiffness<'a, const N: usize> {
     pub nodes: &'a [DVec3],
     /// Pairs of nodes, no pair twice.
     pub members: &'a [[usize; 2]],
-    /// Direction, stiffness and length of each member.
-    pub member_k: &'a [(DVec3, f64, f64)],
+    /// What a member couples its two nodes by, called with the member, which of its nodes (0 or 1)
+    /// moves, the direction of the other node and the direction of the one that moves.
+    pub coupling: &'a (dyn Fn(usize, usize, usize, usize) -> f64 + Sync),
     /// What holds each node itself: its members, and a spring along a direction they leave free.
-    pub blocks: &'a [[[f64; 3]; 3]],
-    /// Directions that can't move, three for each node.
+    pub blocks: &'a [[[f64; N]; N]],
+    /// Directions that can't move, `N` for each node.
     pub restrained: &'a [bool],
+    /// All nodes, in the order that decides which direction is told to be loose.
+    pub told_by: &'a [u32],
 }
 
 /// Why there is no factor.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Trouble {
+pub(crate) enum Trouble {
     /// It would take more than [`MOST_NUMBERS`].
     TooLarge,
-    /// Something can move freely, first found in this direction (three for each node).
+    /// Something can move freely, first found in this direction (`N` for each node).
     Loose(usize),
 }
 
@@ -229,8 +234,8 @@ impl Front {
 }
 
 /// The fronts of a matrix, in an order to solve them in.
-struct Plan<'a> {
-    matrix: &'a Stiffness<'a>,
+struct Plan<'a, const N: usize> {
+    matrix: &'a Stiffness<'a, N>,
     near: &'a Neighbours,
     /// Every free direction, in the order solved for.
     free: Vec<u32>,
@@ -239,9 +244,9 @@ struct Plan<'a> {
     fronts: Vec<Front>,
 }
 
-impl<'a> Plan<'a> {
+impl<'a, const N: usize> Plan<'a, N> {
     fn new(
-        matrix: &'a Stiffness<'a>,
+        matrix: &'a Stiffness<'a, N>,
         near: &'a Neighbours,
         sets: &[Vec<u32>],
     ) -> Result<Self, Trouble> {
@@ -255,7 +260,7 @@ impl<'a> Plan<'a> {
         let mut front_of = Vec::new();
         for set in sets {
             let start = plan.free.len();
-            for g in set.iter().flat_map(|&n| 3 * n..3 * n + 3) {
+            for g in set.iter().flat_map(|&n| N as u32 * n..N as u32 * (n + 1)) {
                 if !matrix.restrained[g as usize] {
                     plan.unknown[g as usize] = plan.free.len() as u32;
                     plan.free.push(g);
@@ -274,6 +279,7 @@ impl<'a> Plan<'a> {
         }
         let mut found_by = vec![usize::MAX; plan.free.len()];
         // Numbers in the factor, and in what is left of the fronts until the next one takes it.
+        // Above the diagonal nothing is written, which systems give no memory for.
         let (mut solved, mut held) = (0, 0);
         for f in 0..plan.fronts.len() {
             stop::check();
@@ -287,10 +293,10 @@ impl<'a> Plan<'a> {
             };
             let mut before = usize::MAX;
             for g in &plan.free[front.own.clone()] {
-                let node = *g as usize / 3;
+                let node = *g as usize / N;
                 if node != before {
                     for &(other, _) in plan.near.of(node) {
-                        (0..3).for_each(|a| add(plan.unknown[3 * other as usize + a]));
+                        (0..N).for_each(|a| add(plan.unknown[N * other as usize + a]));
                     }
                     before = node;
                 }
@@ -299,13 +305,13 @@ impl<'a> Plan<'a> {
                 plan.fronts[g as usize].later.iter().for_each(|&u| add(u));
             }
             later.sort_unstable();
-            solved += front.own.len() * (front.own.len() + later.len());
-            held += later.len() * later.len();
+            solved += front.own.len() * (front.own.len() / 2 + later.len());
+            held += later.len().pow(2) / 2;
             if solved + held > MOST_NUMBERS {
                 return Err(Trouble::TooLarge);
             }
             for &g in &front.from {
-                held -= plan.fronts[g as usize].later.len().pow(2);
+                held -= plan.fronts[g as usize].later.len().pow(2) / 2;
             }
             let to = later.first().map(|&u| front_of[u as usize]);
             if let Some(to) = to {
@@ -333,7 +339,7 @@ impl<'a> Plan<'a> {
         for (c, column) in columns.chunks_exact_mut(all).enumerate() {
             let (node, a) = self.place(front.own.start + c);
             let mut add = |other: usize, b: usize, k: f64| {
-                let u = self.unknown[3 * other + b];
+                let u = self.unknown[N * other + b];
                 if u != HELD && u as usize >= front.own.start + c {
                     column[front.row(u)] += k;
                 }
@@ -342,9 +348,11 @@ impl<'a> Plan<'a> {
                 add(node, b, row[a]);
             }
             for &(other, member) in self.near.of(node) {
-                let (dir, k, _) = self.matrix.member_k[member as usize];
-                for b in 0..3 {
-                    add(other as usize, b, -k * dir[b] * dir[a]);
+                let member = member as usize;
+                let end = usize::from(self.matrix.members[member][0] != node);
+                for b in 0..N {
+                    let k = (self.matrix.coupling)(member, end, b, a);
+                    add(other as usize, b, k);
                 }
             }
         }
@@ -397,10 +405,10 @@ impl<'a> Plan<'a> {
         Ok((columns, after))
     }
 
-    /// The node and axis of an unknown.
+    /// The node of an unknown, and which of its directions it is.
     fn place(&self, unknown: usize) -> (usize, usize) {
         let g = self.free[unknown] as usize;
-        (g / 3, g % 3)
+        (g / N, g % N)
     }
 
     /// Solves `fronts` one after the other. What is left of fronts solved before comes from `left`,
@@ -491,7 +499,7 @@ impl<'a> Plan<'a> {
         self.fronts.iter().map(Front::work).sum()
     }
 
-    /// Whether something in the truss is nearly as soft as `loose`. A few rounds of pushing it with
+    /// Whether something in the structure is nearly as soft as `loose`. A few rounds of pushing it with
     /// its own moves bring out the softest way it has, and nothing is softer in any other order.
     fn may_be_loose(&self, factor: &[Vec<f64>], loose: f64) -> bool {
         let length = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -509,6 +517,13 @@ impl<'a> Plan<'a> {
             softness = length(&push);
         }
         softness.is_nan() || softness * loose > 0.1
+    }
+
+    /// How far every direction moves under each of `forces`.
+    fn all_moves(&self, factor: &[Vec<f64>], forces: &[&[f64]]) -> Vec<Vec<f64>> {
+        let numbers: usize = factor.iter().map(Vec::len).sum();
+        let threads = parallel::threads_for(2 * numbers * forces.len(), WORK_EACH);
+        parallel::map(forces, threads, |force| self.moves(factor, force))
     }
 
     /// How far every direction moves under `force`.
@@ -593,34 +608,33 @@ fn take_off(values: &mut [f64], columns: Range<usize>, skipped: usize, panel: &[
     }
 }
 
-impl Stiffness<'_> {
-    /// How far every direction moves under `force`, or what keeps that from being known. Loose is
-    /// the first direction by number that a stiffness of `loose` or less holds while those before
-    /// it can follow and those after it can't move.
-    pub fn solve(&self, force: &[f64], loose: f64) -> Result<Vec<f64>, Trouble> {
+impl<const N: usize> Stiffness<'_, N> {
+    /// How far every direction moves under each of `forces`, or what keeps that from being known.
+    /// Loose is the first direction, in the order of `told_by`, that a stiffness of `loose` or
+    /// less holds while those before it can follow and those after it can't move.
+    pub fn solve(&self, forces: &[&[f64]], loose: f64) -> Result<Vec<Vec<f64>>, Trouble> {
         let near = Neighbours::new(self.nodes.len(), self.members);
         let plan = Plan::new(self, &near, &by_halves(self.nodes, &near))?;
         let found = plan.factor(loose);
         if let Ok(factor) = &found
             && !plan.may_be_loose(factor, loose)
         {
-            return Ok(plan.moves(factor, force));
+            return Ok(plan.all_moves(factor, forces));
         }
-        // Which direction is found to be loose, and whether any is in a truss that hardly holds,
-        // depends on the order. The order of the numbers decides, so that the answer doesn't change
-        // with the way a truss is parted, unless that takes too long.
-        let numbers: Vec<u32> = (0..self.nodes.len() as u32).collect();
-        let sets: Vec<_> = numbers.chunks(FEW).map(<[u32]>::to_vec).collect();
-        let by_number = Plan::new(self, &near, &sets);
-        match by_number
+        // Which direction is found to be loose, and whether any is in a structure that hardly
+        // holds, depends on the order. The order given decides, so that the answer doesn't change
+        // with the way a structure is parted, unless that takes too long.
+        let sets: Vec<_> = self.told_by.chunks(FEW).map(<[u32]>::to_vec).collect();
+        let in_order = Plan::new(self, &near, &sets);
+        match in_order
             .ok()
             .filter(|plan| plan.work() <= MOST_WORK_TO_TELL)
         {
-            Some(by_number) => {
+            Some(in_order) => {
                 drop(found);
-                Ok(by_number.moves(&by_number.factor(loose)?, force))
+                Ok(in_order.all_moves(&in_order.factor(loose)?, forces))
             }
-            None => Ok(plan.moves(&found?, force)),
+            None => Ok(plan.all_moves(&found?, forces)),
         }
     }
 }
@@ -637,6 +651,7 @@ mod tests {
         member_k: Vec<(DVec3, f64, f64)>,
         blocks: Vec<[[f64; 3]; 3]>,
         restrained: Vec<bool>,
+        numbers: Vec<u32>,
     }
 
     impl Truss {
@@ -654,12 +669,14 @@ mod tests {
                 }
             }
             let restrained = nodes.iter().flat_map(|&p| [held(p); 3]).collect();
+            let numbers = (0..nodes.len() as u32).collect();
             Self {
                 nodes,
                 members,
                 member_k,
                 blocks,
                 restrained,
+                numbers,
             }
         }
 
@@ -692,14 +709,30 @@ mod tests {
             Self::new(nodes, members, |p| p.z == 0.0)
         }
 
-        fn stiffness(&self) -> Stiffness<'_> {
+        fn coupling(&self) -> impl Fn(usize, usize, usize, usize) -> f64 + Sync + '_ {
+            |member, _, b, a| {
+                let (dir, k, _) = self.member_k[member];
+                -k * dir[b] * dir[a]
+            }
+        }
+
+        fn stiffness<'a>(
+            &'a self,
+            coupling: &'a (dyn Fn(usize, usize, usize, usize) -> f64 + Sync),
+        ) -> Stiffness<'a, 3> {
             Stiffness {
                 nodes: &self.nodes,
                 members: &self.members,
-                member_k: &self.member_k,
+                coupling,
                 blocks: &self.blocks,
                 restrained: &self.restrained,
+                told_by: &self.numbers,
             }
+        }
+
+        fn solve(&self, force: &[f64]) -> Result<Vec<f64>, Trouble> {
+            let moves = self.stiffness(&self.coupling()).solve(&[force], 1e-9)?;
+            Ok(moves.into_iter().next().unwrap())
         }
 
         /// The force it takes to move every direction by `moves`.
@@ -726,7 +759,7 @@ mod tests {
             let moves: Vec<f64> = held
                 .map(|&held| if held { 0.0 } else { rng.next_f64() - 0.5 })
                 .collect();
-            let found = truss.stiffness().solve(&truss.force(&moves), 1e-9).unwrap();
+            let found = truss.solve(&truss.force(&moves)).unwrap();
             let off = moves
                 .iter()
                 .zip(&found)
@@ -740,7 +773,8 @@ mod tests {
     fn all_cores_give_what_one_does_to_the_last_bit() {
         let truss = Truss::lattice([11, 11, 11]);
         let near = Neighbours::new(truss.nodes.len(), &truss.members);
-        let matrix = truss.stiffness();
+        let coupling = truss.coupling();
+        let matrix = truss.stiffness(&coupling);
         let plan = Plan::new(&matrix, &near, &by_halves(&truss.nodes, &near)).unwrap();
         assert!(plan.work() > 40 * WORK_EACH, "shared out: {}", plan.work());
         let factor = |cores| parallel::with_cores(cores, || plan.factor(1e-9).unwrap());
@@ -759,7 +793,8 @@ mod tests {
             all.into_iter().eq(0..truss.nodes.len() as u32),
             "every node once"
         );
-        let matrix = truss.stiffness();
+        let coupling = truss.coupling();
+        let matrix = truss.stiffness(&coupling);
         let halves = Plan::new(&matrix, &near, &sets).unwrap().work();
         let numbers: Vec<_> = (0..truss.nodes.len() as u32).map(|n| vec![n]).collect();
         let by_number = Plan::new(&matrix, &near, &numbers).unwrap().work();
@@ -784,7 +819,7 @@ mod tests {
         }
         let truss = Truss::new(truss.nodes, truss.members, |p| p.z == 0.0);
         let force = vec![0.0; truss.restrained.len()];
-        let found = truss.stiffness().solve(&force, 1e-9).unwrap_err();
+        let found = truss.solve(&force).unwrap_err();
         let Trouble::Loose(g) = found else {
             panic!("{found:?}")
         };
@@ -793,7 +828,7 @@ mod tests {
         let nodes = vec![DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z];
         let members = vec![[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
         let truss = Truss::new(nodes, members, |p| p == DVec3::ZERO);
-        let found = truss.stiffness().solve(&[0.0; 12], 1e-9);
+        let found = truss.solve(&[0.0; 12]);
         assert_eq!(found, Err(Trouble::Loose(6)));
     }
 
@@ -809,9 +844,6 @@ mod tests {
         let members: Vec<_> = links.filter(|[a, b]| a != b).collect();
         let truss = Truss::new(nodes, members, |_| false);
         let force = vec![0.0; 3 * count];
-        assert_eq!(
-            truss.stiffness().solve(&force, 1e-9),
-            Err(Trouble::TooLarge)
-        );
+        assert_eq!(truss.solve(&force), Err(Trouble::TooLarge));
     }
 }

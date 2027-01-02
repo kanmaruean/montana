@@ -11,9 +11,9 @@
 //! that lie inside a member as nodes, split members at the nodes on them, map supports and loads
 //! onto nodes, build each member's 12 x 12 stiffness in its own axes (condensing released end
 //! rotations), turn it into global axes, restrain node directions that nothing stiffens and that
-//! carry no load (as `analyze_truss` does), solve `K u = F` with a profile (skyline) Cholesky
-//! factorisation on a reverse Cuthill-McKee node order, then recover end forces, internal forces
-//! and deflections along each member, utilisation and support reactions.
+//! carry no load (as `analyze_truss` does), solve `K u = F` with the sparse Cholesky
+//! factorisation of `fea/fronts.rs`, then recover end forces, internal forces and deflections
+//! along each member, utilisation and support reactions.
 //!
 //! Several load sets (load combinations) share one stiffness matrix: [`analyze_frame_sets`]
 //! factorises it once and solves for each set, and a [`FrameEnvelope`] picks the worst of the
@@ -38,15 +38,13 @@ use std::f64::consts::PI;
 use glam::DVec3;
 
 use crate::error::{CoreError, Result};
-use crate::fea::{GRAVITY_M_S2, NodeIndex};
+use crate::fea::fronts::{self, Stiffness, Trouble};
+use crate::fea::{GRAVITY_M_S2, NodeBoxes, NodeIndex};
 use crate::stop;
 
 mod envelope;
 
 pub use envelope::FrameEnvelope;
-
-/// Largest number of stored entries in the factorised stiffness matrix (about 200 MB).
-pub const MAX_PROFILE_ENTRIES: usize = 25_000_000;
 
 /// Evenly spaced points along each member at which internal forces and deflections are reported
 /// (both ends included); the points where a bending moment peaks under a line load are added.
@@ -581,8 +579,9 @@ fn mechanism_at(set: &str, node: DVec3, dir: &[f64; 6]) -> CoreError {
     ))
 }
 
-/// Reverse Cuthill-McKee order of the nodes, so the stiffness matrix has a narrow profile.
-fn rcm_order(n_nodes: usize, members: &[[usize; 2]]) -> Vec<usize> {
+/// Reverse Cuthill-McKee order of the nodes, in which nodes near each other have numbers near each
+/// other. It decides where a frame that isn't stable is told to be loose.
+fn rcm_order(n_nodes: usize, members: &[[usize; 2]]) -> Vec<u32> {
     let mut adj = vec![Vec::new(); n_nodes];
     for &[a, b] in members {
         adj[a].push(b);
@@ -595,11 +594,16 @@ fn rcm_order(n_nodes: usize, members: &[[usize; 2]]) -> Vec<usize> {
     let mut visited = vec![false; n_nodes];
     let mut order = Vec::with_capacity(n_nodes);
     // Start each connected part at an unvisited node of smallest degree.
-    while let Some(start) = (0..n_nodes).filter(|&i| !visited[i]).min_by_key(|&i| (adj[i].len(), i)) {
+    let mut starts: Vec<usize> = (0..n_nodes).collect();
+    starts.sort_by_key(|&i| adj[i].len());
+    for start in starts {
+        if visited[start] {
+            continue;
+        }
         let mut queue = VecDeque::from([start]);
         visited[start] = true;
         while let Some(n) = queue.pop_front() {
-            order.push(n);
+            order.push(n as u32);
             let mut next: Vec<usize> = adj[n].iter().copied().filter(|&m| !visited[m]).collect();
             next.sort_by_key(|&m| (adj[m].len(), m));
             for m in next {
@@ -624,12 +628,13 @@ const STRAIGHT_SIN: f64 = 0.01;
 /// other member end holds: a support, a corner, or a third member.
 ///
 /// `end_nodes` are the nodes at input member ends, `source_ends` the end nodes of the input
-/// member each piece came from, `span_of` the span each piece is in.
+/// member each piece came from, `supported` whether each node has a support, `span_of` the span
+/// each piece is in.
 fn buckling_lengths(
     end_nodes: &[DVec3],
     members: &[[usize; 2]],
     source_ends: &[[usize; 2]],
-    support_nodes: &[usize],
+    supported: &[bool],
     span_of: &[usize],
     mut span_len: Vec<f64>,
 ) -> Vec<f64> {
@@ -651,7 +656,7 @@ fn buckling_lengths(
     let mut run: Vec<usize> = (0..span_len.len()).collect();
     for (n, list) in at_node.iter().enumerate() {
         let &[m1, m2] = list.as_slice() else { continue };
-        if support_nodes.contains(&n) {
+        if supported[n] {
             continue;
         }
         // Directions of the whole input members: a piece can be so short that a load point within
@@ -670,6 +675,13 @@ fn buckling_lengths(
         }
     }
     span_of.iter().map(|&s| span_len[root(&mut run, s)]).collect()
+}
+
+/// Where `p` lies between `a` and `b`, as a fraction of the way, if it is within `tol` of the line.
+fn along(a: DVec3, b: DVec3, p: DVec3, tol: f64) -> Option<f64> {
+    let axis = b - a;
+    let t = (p - a).dot(axis) / axis.length_squared();
+    (t > 0.0 && t < 1.0 && (a + axis * t).distance(p) <= tol).then_some(t)
 }
 
 /// Run a linear-elastic analysis of a 3D frame with rigid joints.
@@ -746,21 +758,22 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
     // from `holding_nodes` on only carry a load and don't hold the member against buckling.
     let mut holding_nodes = end_nodes;
     let load_points = input.loads.iter().chain(sets.iter().flat_map(|s| &s.loads)).map(|l| l.point);
-    let extra = input.supports.iter().map(|s| s.point).chain(load_points);
-    for (i, p) in extra.enumerate() {
-        if !p.is_finite() {
-            return Err(CoreError::NonFiniteCoordinate { context: "frame support or load point" });
-        }
-        if index.find(p).is_some() {
-            continue;
-        }
-        let on_member = raw.iter().any(|&[a, b]| {
+    let extra: Vec<DVec3> = input.supports.iter().map(|s| s.point).chain(load_points).collect();
+    if extra.iter().any(|p| !p.is_finite()) {
+        return Err(CoreError::NonFiniteCoordinate { context: "frame support or load point" });
+    }
+    let lengths: Vec<f64> = raw.iter().map(|&[a, b]| index.nodes[a].distance(index.nodes[b])).collect();
+    let mut on_member = vec![false; extra.len()];
+    if extra.iter().any(|&p| index.find(p).is_none()) {
+        let near = NodeBoxes::new(&extra, lengths.iter().copied(), tol);
+        for &[a, b] in &raw {
+            stop::check();
             let (pa, pb) = (index.nodes[a], index.nodes[b]);
-            let axis = pb - pa;
-            let t = (p - pa).dot(axis) / axis.length_squared();
-            t > 0.0 && t < 1.0 && (pa + axis * t).distance(p) <= tol
-        });
-        if on_member {
+            near.each_around(pa, pb, |i| on_member[i] = on_member[i] || along(pa, pb, extra[i], tol).is_some());
+        }
+    }
+    for (i, p) in extra.into_iter().enumerate() {
+        if on_member[i] && index.find(p).is_none() {
             index.insert(p);
             if i < input.supports.len() {
                 holding_nodes = index.nodes.len();
@@ -777,22 +790,20 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
     // and the length of each span. Step 5 joins spans that continue in a straight line.
     let mut span_of: Vec<usize> = Vec::new();
     let mut span_len: Vec<f64> = Vec::new();
+    let candidates = if input.split_at_nodes { 0 } else { end_nodes };
+    let near = NodeBoxes::new(&nodes[candidates..], lengths.iter().copied(), tol);
     for (si, &[ia, ib]) in raw.iter().enumerate() {
+        stop::check();
         let (pa, pb) = (nodes[ia], nodes[ib]);
-        let axis = pb - pa;
-        let len2 = axis.length_squared();
-        let candidates = if input.split_at_nodes { 0 } else { end_nodes };
+        let len = pa.distance(pb);
         let mut stops: Vec<(f64, usize)> = Vec::new();
-        for (k, &p) in nodes.iter().enumerate().skip(candidates) {
-            if k == ia || k == ib {
-                continue;
+        near.each_around(pa, pb, |k| {
+            let k = candidates + k;
+            if k != ia && k != ib {
+                stops.extend(along(pa, pb, nodes[k], tol).map(|t| (t, k)));
             }
-            let t = (p - pa).dot(axis) / len2;
-            if t > 0.0 && t < 1.0 && (pa + axis * t).distance(p) <= tol {
-                stops.push((t, k));
-            }
-        }
-        stops.sort_by(|x, y| x.0.total_cmp(&y.0));
+        });
+        stops.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let mut prev = ia;
         let mut held_at = 0.0;
         for (t, k) in stops.into_iter().chain(std::iter::once((1.0, ib))) {
@@ -805,7 +816,7 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
             prev = k;
             if k < holding_nodes {
                 span_of.resize(members.len(), span_len.len());
-                span_len.push((t - held_at) * len2.sqrt());
+                span_len.push((t - held_at) * len);
                 held_at = t;
             }
         }
@@ -831,6 +842,7 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
 
     // 4. Supports.
     let mut restrained = vec![false; n_dof];
+    let mut supported = vec![false; n_nodes];
     let mut support_nodes: Vec<usize> = Vec::with_capacity(input.supports.len());
     for (si, s) in input.supports.iter().enumerate() {
         let node = index.find(s.point).ok_or_else(|| {
@@ -839,7 +851,7 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
                 s.point
             ))
         })?;
-        if support_nodes.contains(&node) {
+        if std::mem::replace(&mut supported[node], true) {
             return Err(invalid(format!(
                 "support {si} at {} repeats a node that already has a support",
                 s.point
@@ -858,7 +870,7 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
 
     // 5. Euler length of each piece: its span plus the spans that continue it in a straight line.
     let end_node_pairs: Vec<[usize; 2]> = member_source.iter().map(|&si| raw[si]).collect();
-    let buckling_len = buckling_lengths(&nodes[..end_nodes], &members, &end_node_pairs, &support_nodes, &span_of, span_len);
+    let buckling_len = buckling_lengths(&nodes[..end_nodes], &members, &end_node_pairs, &supported, &span_of, span_len);
 
     // 6. Member models, and the loads of each set on them and on the nodes.
     let models: Vec<MemberModel> = members
@@ -949,7 +961,6 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
 
     // 8. Restrain node directions that nothing stiffens (unless loaded).
     let mut auto_restrained = 0;
-    let mut springs: Vec<(usize, [f64; 6])> = Vec::new();
     for node in 0..n_nodes {
         let mut block = blocks[node];
         for a in 0..6 {
@@ -975,107 +986,43 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
             if let Some(a) = (0..6).find(|&a| dir[a].abs() > 1.0 - 1e-12) {
                 restrained[6 * node + a] = true;
             } else {
-                springs.push((node, dir));
+                for i in 0..6 {
+                    for j in 0..6 {
+                        blocks[node][i][j] += max_diag * dir[i] * dir[j];
+                    }
+                }
             }
             auto_restrained += 1;
         }
     }
 
-    // 9. Number free DOFs in RCM node order and build the profile.
-    let order = rcm_order(n_nodes, &members);
-    let mut slot = vec![usize::MAX; n_dof];
-    let mut free: Vec<usize> = Vec::new();
-    for &node in &order {
-        for d in 0..6 {
-            let g = 6 * node + d;
-            if !restrained[g] {
-                slot[g] = free.len();
-                free.push(g);
-            }
-        }
-    }
-    let nf = free.len();
-    let mut first = (0..nf).collect::<Vec<usize>>();
-    let node_slots = |node: usize, slot: &[usize]| (0..6).map(|d| slot[6 * node + d]).filter(|&s| s != usize::MAX).collect::<Vec<_>>();
-    for node in 0..n_nodes {
-        let own = node_slots(node, &slot);
-        if let Some(&lo) = own.iter().min() {
-            for &r in &own {
-                first[r] = first[r].min(lo);
-            }
-        }
-    }
-    for &[a, b] in &members {
-        let both: Vec<usize> = node_slots(a, &slot).into_iter().chain(node_slots(b, &slot)).collect();
-        if let Some(&lo) = both.iter().min() {
-            for &r in &both {
-                first[r] = first[r].min(lo);
-            }
-        }
-    }
-    let mut ptr = Vec::with_capacity(nf + 1);
-    let mut total = 0usize;
-    for r in 0..nf {
-        ptr.push(total);
-        total += r - first[r] + 1;
-    }
-    ptr.push(total);
-    if total > MAX_PROFILE_ENTRIES {
-        return Err(invalid(format!(
-            "frame is too large for the solver: {nf} free degrees of freedom need {total} matrix entries (at most {MAX_PROFILE_ENTRIES})"
-        )));
-    }
-    let at = |r: usize, c: usize| ptr[r] + (c - first[r]);
-    let mut sky = vec![0.0f64; total];
-    for (g, &[a, b]) in member_kg.iter().zip(&members) {
-        let dofs: Vec<usize> = (0..12).map(|i| slot[6 * [a, b][i / 6] + i % 6]).collect();
-        for i in 0..12 {
-            for j in 0..12 {
-                let (r, c) = (dofs[i], dofs[j]);
-                if r != usize::MAX && c != usize::MAX && c <= r {
-                    sky[at(r, c)] += g[i][j];
-                }
-            }
-        }
-    }
-    for (node, dir) in &springs {
-        for i in 0..6 {
-            for j in 0..6 {
-                let (r, c) = (slot[6 * node + i], slot[6 * node + j]);
-                if r != usize::MAX && c != usize::MAX && c <= r {
-                    sky[at(r, c)] += max_diag * dir[i] * dir[j];
-                }
-            }
-        }
-    }
+    // 9. Solve for the loads of each set by Cholesky factorisation.
+    let stiffness = Stiffness {
+        nodes: &nodes,
+        members: &members,
+        coupling: &|member, end, b, a| {
+            let g = &member_kg[member];
+            if end == 0 { g[6 + b][a] } else { g[b][6 + a] }
+        },
+        blocks: &blocks,
+        restrained: &restrained,
+        told_by: &rcm_order(n_nodes, &members),
+    };
+    let forces: Vec<&[f64]> = applied.iter().map(|loads| loads.scaled.as_slice()).collect();
+    let moves = stiffness.solve(&forces, 1e-10 * max_diag).map_err(|trouble| match trouble {
+        Trouble::TooLarge => invalid(format!(
+            "frame is too large for the solver: with {n_nodes} nodes and {} members it needs more than {:.1} GB of memory; analyse a part of it, or use fewer and longer members",
+            members.len(),
+            (fronts::MOST_NUMBERS * size_of::<f64>()) as f64 * 1e-9
+        )),
+        Trouble::Loose(g) => invalid(format!(
+            "the frame is a mechanism: it can move without bending or stretching any member (first found at node {} in {}); add a member, a brace or a support, or remove a release",
+            nodes[g / 6],
+            DOF_NAMES[g % 6]
+        )),
+    })?;
 
-    // 10. Profile Cholesky factorisation.
-    for i in 0..nf {
-        for j in first[i]..=i {
-            stop::check();
-            let k0 = first[i].max(first[j]);
-            let mut s = sky[at(i, j)];
-            let (ri, rj) = (at(i, k0), at(j, k0));
-            for k in 0..(j - k0) {
-                s -= sky[ri + k] * sky[rj + k];
-            }
-            if j < i {
-                sky[at(i, j)] = s / sky[at(j, j)];
-            } else {
-                if s.is_nan() || s <= 1e-10 * max_diag {
-                    let g = free[i];
-                    return Err(invalid(format!(
-                        "the frame is a mechanism: it can move without bending or stretching any member (first found at node {} in {}); add a member, a brace or a support, or remove a release",
-                        nodes[g / 6],
-                        DOF_NAMES[g % 6]
-                    )));
-                }
-                sky[at(i, i)] = s.sqrt();
-            }
-        }
-    }
-
-    // 11. Solve for each load set and work out the results.
+    // 10. Work out the results for each load set.
     let split = SplitFrame {
         input,
         nodes,
@@ -1086,30 +1033,11 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
         support_nodes,
         auto_restrained_dofs: auto_restrained,
     };
-    let mut results = Vec::with_capacity(sets.len());
-    for loads in &applied {
-        let mut x: Vec<f64> = free.iter().map(|&g| loads.scaled[g]).collect();
-        for i in 0..nf {
-            let mut v = x[i];
-            for c in first[i]..i {
-                v -= sky[at(i, c)] * x[c];
-            }
-            x[i] = v / sky[at(i, i)];
-        }
-        for i in (0..nf).rev() {
-            x[i] /= sky[at(i, i)];
-            let xi = x[i];
-            for c in first[i]..i {
-                x[c] -= sky[at(i, c)] * xi;
-            }
-        }
-        let mut u = vec![0.0f64; n_dof];
-        for (r, &g) in free.iter().enumerate() {
-            u[g] = x[r] * scale(g);
-        }
-        results.push(split.result(loads, &u));
-    }
-    Ok(results)
+    let result = |(loads, mut u): (&AppliedLoads, Vec<f64>)| {
+        u.iter_mut().enumerate().for_each(|(g, v)| *v *= scale(g));
+        split.result(loads, &u)
+    };
+    Ok(applied.iter().zip(moves).map(result).collect())
 }
 
 /// The loads of one set, ready for the solver.
@@ -1162,6 +1090,7 @@ impl SplitFrame<'_> {
             auto_restrained_dofs: self.auto_restrained_dofs,
         };
         for (mi, &[a, b]) in self.members.iter().enumerate() {
+            stop::check();
             let (model, load) = (&self.models[mi], &loads.on_members[mi]);
             let s = &self.input.members[self.member_source[mi]].section;
             let mut dg = [0.0; 12];

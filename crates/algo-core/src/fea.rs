@@ -19,7 +19,7 @@ use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
 use crate::stop;
 
-mod fronts;
+pub(crate) mod fronts;
 
 use fronts::{Stiffness, Trouble};
 
@@ -152,7 +152,7 @@ impl NodeIndex {
 }
 
 /// Nodes by the box of space they lie in, for finding those near a member.
-struct NodeBoxes {
+pub(crate) struct NodeBoxes {
     tol: f64,
     /// Side of the boxes: the usual length of a member, so that one passes through few of them.
     side: f64,
@@ -161,8 +161,9 @@ struct NodeBoxes {
 }
 
 impl NodeBoxes {
-    fn new(nodes: &[DVec3], members: &[([usize; 2], usize)], tol: f64) -> Self {
-        let mut lengths: Vec<f64> = members.iter().map(|&([a, b], _)| nodes[a].distance(nodes[b])).collect();
+    /// `lengths` are those of the members, at least one.
+    pub(crate) fn new(nodes: &[DVec3], lengths: impl Iterator<Item = f64>, tol: f64) -> Self {
+        let mut lengths: Vec<f64> = lengths.collect();
         let middle = lengths.len() / 2;
         let side = lengths.select_nth_unstable_by(middle, f64::total_cmp).1.max(2.0 * tol);
         let mut boxes: HashMap<_, Vec<usize>> = HashMap::new();
@@ -173,7 +174,7 @@ impl NodeBoxes {
     }
 
     /// Calls `f` for every node within the tolerance of the line from `a` to `b`, and some others.
-    fn each_around(&self, a: DVec3, b: DVec3, mut f: impl FnMut(usize)) {
+    pub(crate) fn each_around(&self, a: DVec3, b: DVec3, mut f: impl FnMut(usize)) {
         // Twice the tolerance, so that rounding leaves none out.
         let margin = DVec3::splat(2.0 * self.tol);
         let lo = ((a.min(b) - margin) / self.side).floor();
@@ -253,7 +254,10 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
 
     // 2. Split members at nodes lying on their interior.
     let nodes = index.nodes.clone();
-    let near = input.split_at_nodes.then(|| NodeBoxes::new(&nodes, &raw, tol));
+    let near = input.split_at_nodes.then(|| {
+        let lengths = raw.iter().map(|&([a, b], _)| nodes[a].distance(nodes[b]));
+        NodeBoxes::new(&nodes, lengths, tol)
+    });
     let mut members: Vec<[usize; 2]> = Vec::new();
     let mut member_source: Vec<usize> = Vec::new();
     for ([ia, ib], si) in raw {
@@ -407,11 +411,15 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
     let stiffness = Stiffness {
         nodes: &nodes,
         members: &members,
-        member_k: &member_k,
+        coupling: &|member, _, b, a| {
+            let (dir, k, _) = member_k[member];
+            -k * dir[b] * dir[a]
+        },
         blocks: &blocks,
         restrained: &restrained,
+        told_by: &(0..n_nodes as u32).collect::<Vec<_>>(),
     };
-    let u = stiffness.solve(&force, 1e-10 * max_diag).map_err(|trouble| match trouble {
+    let moves = stiffness.solve(&[&force], 1e-10 * max_diag).map_err(|trouble| match trouble {
         Trouble::TooLarge => invalid(format!(
             "truss is too large for the solver: with {n_nodes} nodes and {} members it needs more than {:.1} GB of memory; analyse a part of it, or use fewer and longer members",
             members.len(),
@@ -430,6 +438,7 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
         }
     })?;
 
+    let u = &moves[0];
     let displacements: Vec<DVec3> = (0..n_nodes)
         .map(|n| DVec3::new(u[3 * n], u[3 * n + 1], u[3 * n + 2]))
         .collect();

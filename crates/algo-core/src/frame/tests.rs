@@ -690,3 +690,98 @@ fn errors_name_the_load_set() {
     let err = analyze_frame_sets(&inp, &[push("pull", DVec3::X), push("lift", DVec3::Z)]).unwrap_err().to_string();
     assert!(err.contains("load combination 'lift': the frame is a mechanism"), "{err}");
 }
+
+/// A building of `bays` x `bays` bays and `floors` floors with a load on every beam and wind at the
+/// top, its columns drawn in one piece each.
+fn building(bays: usize, floors: usize) -> FrameInput {
+    let p = |x: usize, y: usize, z: usize| DVec3::new(x as f64 * 6.0, y as f64 * 5.0, z as f64 * 3.5);
+    let mut inp = frame(Vec::new());
+    for (x, y) in (0..=bays).flat_map(|x| (0..=bays).map(move |y| (x, y))) {
+        inp.members.push(member(p(x, y, 0), p(x, y, floors)));
+        inp.supports.push(fixed(p(x, y, 0)));
+        for z in 1..=floors {
+            for (x2, y2) in [(x + 1, y), (x, y + 1)].into_iter().filter(|&(x, y)| x.max(y) <= bays) {
+                let mut beam = member(p(x, y, z), p(x2, y2, z));
+                beam.line_load_n_m = DVec3::new(0.0, 0.0, -4_000.0);
+                inp.members.push(beam);
+            }
+        }
+        inp.loads.push(load(p(x, y, floors), DVec3::new(2_000.0, 700.0, 0.0)));
+    }
+    inp
+}
+
+#[test]
+fn a_big_building_is_in_balance_at_every_node() {
+    let (bays, floors) = (9, 9);
+    let inp = building(bays, floors);
+    let windy = FrameLoadSet { self_weight: 1.35, ..Default::default() };
+    let on = |cores| {
+        let sets = [FrameLoadSet::default(), windy.clone()];
+        crate::parallel::with_cores(cores, || analyze_frame_sets(&inp, &sets).unwrap())
+    };
+    let results = on(4);
+    for r in &results {
+        assert_eq!((r.nodes.len(), r.members.len()), (1000, 900 + 2 * 9 * 90));
+        let mut left = vec![[DVec3::ZERO; 2]; r.nodes.len()];
+        for (mi, &[a, b]) in r.members.iter().enumerate() {
+            let ends = [(a, r.stations[mi][0], 1.0), (b, *r.stations[mi].last().unwrap(), -1.0)];
+            for (node, st, side) in ends {
+                let [x, y, z] = r.axes[mi];
+                left[node][0] += side * (x * st.n + y * st.vy + z * st.vz);
+                left[node][1] += side * (x * st.t + y * st.my + z * st.mz);
+            }
+        }
+        for l in &inp.loads {
+            left[node_at(r, l.point)][0] += l.force_n;
+        }
+        for (s, (force, moment)) in inp.supports.iter().zip(r.reactions_n.iter().zip(&r.reaction_moments_nm)) {
+            let node = node_at(r, s.point);
+            left[node][0] += *force;
+            left[node][1] += *moment;
+        }
+        let most = left.iter().flatten().map(|v| v.length()).fold(0.0, f64::max);
+        assert!(most < 1e-5, "{most} N or N·m left over");
+    }
+    // To the last bit the same on any number of cores.
+    for (one, four) in on(1).iter().zip(&results) {
+        assert!(one.stations == four.stations && one.station_displacements == four.station_displacements);
+        assert!(one.utilization == four.utilization && one.reactions_n == four.reactions_n);
+    }
+}
+
+#[test]
+fn where_a_frame_is_loose_does_not_depend_on_how_it_is_parted() {
+    // Every joint is a hinge, so the building can lean over. The node told is the one that the
+    // solver before this one told, which went through the nodes in reverse Cuthill-McKee order.
+    let mut inp = building(3, 5);
+    for m in &mut inp.members {
+        m.release = [true; 2];
+    }
+    // Columns in pieces, each with its own hinges.
+    let whole = std::mem::take(&mut inp.members);
+    for m in whole {
+        let floors = if m.ends[0].z == m.ends[1].z { 1 } else { 5 };
+        for k in 0..floors {
+            let at = |k: usize| m.ends[0].lerp(m.ends[1], k as f64 / floors as f64);
+            inp.members.push(FrameMember { ends: [at(k), at(k + 1)], ..m.clone() });
+        }
+    }
+    let told = analyze_frame(&inp).unwrap_err().to_string();
+    assert!(told.contains("the frame is a mechanism") && told.contains("first found at node [0, 15, 17.5] in x"), "{told}");
+}
+
+#[test]
+fn a_frame_that_takes_too_much_memory_is_refused() {
+    // Members between any two nodes: no few nodes part them.
+    let count = 8_000;
+    let mut rng = crate::random::Rng::new(1);
+    let nodes: Vec<DVec3> = (0..count).map(|_| rng.in_box(DVec3::ZERO, DVec3::splat(100.0))).collect();
+    let links = (0..10 * count).map(|k| (k % count, rng.below(count as u64) as usize));
+    let links: std::collections::BTreeSet<_> = links.filter(|(a, b)| a < b).collect();
+    let mut inp = frame(links.into_iter().map(|(a, b)| member(nodes[a], nodes[b])).collect());
+    inp.supports = vec![fixed(nodes[0])];
+    inp.split_at_nodes = false;
+    let told = analyze_frame(&inp).unwrap_err().to_string();
+    assert!(told.contains("too large for the solver: with 7999 nodes"), "{told}");
+}
