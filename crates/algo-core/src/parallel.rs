@@ -63,7 +63,7 @@ pub(crate) fn parts(len: usize, threads: usize) -> Vec<Range<usize>> {
 
 /// Runs `work` on `threads` threads, this one among them. A panic goes on as it was, and so does a
 /// stop (see [`crate::stop`]).
-fn run(threads: usize, work: impl Fn() + Sync) {
+pub(crate) fn run(threads: usize, work: impl Fn() + Sync) {
     if threads < 2 {
         return work();
     }

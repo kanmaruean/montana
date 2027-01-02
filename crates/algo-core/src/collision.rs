@@ -14,6 +14,11 @@ use crate::fea::NodeIndex;
 
 /// Triangles per leaf of the tree.
 const LEAF_SIZE: usize = 4;
+/// Nodes waiting while the tree is searched: one for each level, and the tree halves its triangles
+/// at each.
+const MOST_WAITING: usize = 64;
+/// Generous bound on the rounding of a distance, as a share of the largest coordinate.
+const ROUNDING: f64 = 1e-14;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Feature {
@@ -34,18 +39,37 @@ struct Node {
     count: usize,
 }
 
+/// A point of the surface: squared distance, place, triangle and what it lies on there.
+type Nearest = (f64, DVec3, usize, Feature);
+
+/// What a particle found of an obstacle when it last looked.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Seen {
+    /// Where it was then, and the nearest triangle.
+    last: DVec3,
+    nearest: usize,
+    /// All triangles that can be the nearest within [`Obstacle::stay`] of `from`, or none yet.
+    around: Vec<usize>,
+    from: DVec3,
+}
+
 /// A closed mesh that particles stay outside of.
 #[derive(Debug, Clone)]
 pub(crate) struct Obstacle {
     verts: Vec<DVec3>,
     tris: Vec<[usize; 3]>,
     face_normal: Vec<DVec3>,
-    edge_normal: HashMap<(usize, usize), DVec3>,
+    /// For each triangle, of its edges from corner `k` to corner `k + 1`.
+    edge_normals: Vec<[DVec3; 3]>,
     vertex_normal: Vec<DVec3>,
     order: Vec<usize>,
     nodes: Vec<Node>,
     min: DVec3,
     max: DVec3,
+    /// How far a particle can move before it looks for the triangles around it again.
+    stay: f64,
+    /// How far off a distance worked out from the corners' coordinates can be.
+    rounding: f64,
 }
 
 fn invalid(msg: impl Into<String>) -> CoreError {
@@ -63,7 +87,9 @@ pub(crate) fn distance_to_triangle(p: DVec3, [a, b, c]: [DVec3; 3]) -> f64 {
 }
 
 /// Closest point on triangle `abc` to `p`, and which feature it lies on (Ericson, Real-Time
-/// Collision Detection, 5.1.5).
+/// Collision Detection, 5.1.5). Handing its result over in memory takes as long as finding it, so
+/// it has to be inlined.
+#[inline(always)]
 fn closest_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> (DVec3, Feature) {
     let ab = b - a;
     let ac = c - a;
@@ -167,12 +193,22 @@ impl Obstacle {
                 }
             }
         }
+        let edge_normals = tris
+            .iter()
+            .map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].map(|(a, b)| edge_normal[&(a.min(b), a.max(b))]))
+            .collect();
+        let min = verts.iter().copied().fold(DVec3::INFINITY, DVec3::min);
+        let max = verts.iter().copied().fold(DVec3::NEG_INFINITY, DVec3::max);
+        // A tenth of a middling edge.
+        let area: f64 = tris.iter().map(|t| (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]).length()).sum();
         let mut obstacle = Self {
-            min: verts.iter().copied().fold(DVec3::INFINITY, DVec3::min),
-            max: verts.iter().copied().fold(DVec3::NEG_INFINITY, DVec3::max),
+            stay: 0.1 * (area / tris.len() as f64).sqrt(),
+            min,
+            max,
+            rounding: ROUNDING * min.abs().max(max.abs()).max_element(),
             verts,
             face_normal,
-            edge_normal,
+            edge_normals,
             vertex_normal,
             order: (0..tris.len()).collect(),
             tris,
@@ -236,60 +272,128 @@ impl Obstacle {
         self.tris.len()
     }
 
+    /// Angle-weighted pseudonormal of a feature of triangle `t`.
+    fn normal(&self, t: usize, feature: Feature) -> DVec3 {
+        match feature {
+            Feature::Face => self.face_normal[t],
+            Feature::Edge(k) => self.edge_normals[t][k],
+            Feature::Vertex(k) => self.vertex_normal[self.tris[t][k]],
+        }
+    }
+
+    #[inline(always)]
+    fn closest_on(&self, t: usize, p: DVec3) -> (DVec3, Feature) {
+        let [a, b, c] = self.tris[t].map(|i| self.verts[i]);
+        closest_on_triangle(p, a, b, c)
+    }
+
+    /// The point of the surface closest to `p`: its squared distance, itself, its triangle and
+    /// what it lies on there.
+    fn nearest(&self, p: DVec3, seen: &mut Seen, work: &mut u64) -> Nearest {
+        let rounding = 2.0 * (self.rounding + ROUNDING * p.abs().max_element());
+        if !seen.around.is_empty() && p.distance(seen.from) < self.stay {
+            *work += seen.around.len() as u64;
+            if let Some(found) = self.nearest_of(&seen.around, p, rounding) {
+                return found;
+            }
+        } else {
+            seen.around.clear();
+        }
+        // Nothing further away than the last one can be the nearest. It isn't taken for the best
+        // so far, as of several at the same distance the first in the tree counts.
+        let limit = (self.closest_on(seen.nearest, p).0.distance(p) + rounding).powi(2);
+        let mut best = (f64::INFINITY, DVec3::ZERO, 0usize, Feature::Face);
+        self.search(p, limit, work, |t, best_yet| {
+            let (q, f) = self.closest_on(t, p);
+            let d = p.distance_squared(q);
+            if d < best.0 {
+                best = (d, q, t, f);
+                *best_yet = d;
+            }
+        });
+        // A particle that hardly moves stays near the same few triangles.
+        if seen.around.is_empty() && p.distance(seen.last) < 0.1 * self.stay {
+            let limit = (best.0.sqrt() + 2.0 * self.stay + 4.0 * rounding).powi(2);
+            self.search(p, limit, work, |t, _| {
+                if self.closest_on(t, p).0.distance_squared(p) <= limit {
+                    seen.around.push(t);
+                }
+            });
+            seen.from = p;
+        }
+        seen.last = p;
+        seen.nearest = best.2;
+        best
+    }
+
+    /// The same from a few triangles that hold the nearest one, or `None` if it is so close to
+    /// call between two that the order of the tree decides.
+    fn nearest_of(&self, tris: &[usize], p: DVec3, rounding: f64) -> Option<Nearest> {
+        let mut best = (f64::INFINITY, DVec3::ZERO, 0usize, Feature::Face);
+        let mut rival = f64::INFINITY;
+        for &t in tris {
+            let (q, f) = self.closest_on(t, p);
+            let d = p.distance_squared(q);
+            let (near, far) = if d < best.0 { (d, best.0) } else { (best.0, d) };
+            if far < rival && far <= (near.sqrt() + rounding).powi(2) && (q != best.1 || self.normal(t, f) != self.normal(best.2, best.3)) {
+                rival = far;
+            }
+            if d < best.0 {
+                best = (d, q, t, f);
+            }
+        }
+        (rival > (best.0.sqrt() + rounding).powi(2)).then_some(best)
+    }
+
+    /// Goes through the triangles in boxes no further from `p` than the root of `limit`, nearer
+    /// ones first, skipping boxes that aren't nearer than the best yet, which `visit` lowers.
+    fn search(&self, p: DVec3, limit: f64, work: &mut u64, mut visit: impl FnMut(usize, &mut f64)) {
+        let mut best = f64::INFINITY;
+        let mut waiting = [(0.0, 0usize); MOST_WAITING];
+        let mut count = 1;
+        while count > 0 {
+            count -= 1;
+            let (distance, ni) = waiting[count];
+            if distance >= best {
+                continue;
+            }
+            *work += 1;
+            let node = &self.nodes[ni];
+            if node.count > 0 {
+                for &t in &self.order[node.first..node.first + node.count] {
+                    *work += 1;
+                    visit(t, &mut best);
+                }
+                continue;
+            }
+            // Visit the nearer child first so the far one is more often pruned.
+            let child = |i: usize| (box_distance_sq(p, self.nodes[i].min, self.nodes[i].max), i);
+            let (l, r) = (child(node.first), child(node.first + 1));
+            let (near, far) = if l.0 <= r.0 { (l, r) } else { (r, l) };
+            for next in [far, near] {
+                if next.0 < best && next.0 <= limit {
+                    waiting[count] = next;
+                    count += 1;
+                }
+            }
+        }
+    }
+
     /// Where a particle at `p` should go to sit outside the obstacle with at least `clearance`
     /// to its surface, or `None` if it already does. Also returns the work done (tree nodes and
     /// triangles visited) and how far the particle can move before it could need pushing (0
     /// when it is pushed).
-    pub(crate) fn push_out(&self, p: DVec3, clearance: f64) -> (Option<DVec3>, u64, f64) {
+    ///
+    /// `seen` is what was found for this particle before, or nothing yet. It saves work, and never
+    /// changes what comes out.
+    pub(crate) fn push_out(&self, p: DVec3, clearance: f64, seen: &mut Seen) -> (Option<DVec3>, u64, f64) {
         let to_box = box_distance_sq(p, self.min, self.max).sqrt();
         if to_box > clearance {
             return (None, 1, to_box - clearance);
         }
         let mut work = 0u64;
-        let mut best = (f64::INFINITY, DVec3::ZERO, 0usize, Feature::Face);
-        let mut stack = vec![0usize];
-        while let Some(ni) = stack.pop() {
-            work += 1;
-            let node = self.nodes[ni];
-            if box_distance_sq(p, node.min, node.max) >= best.0 {
-                continue;
-            }
-            if node.count > 0 {
-                for &t in &self.order[node.first..node.first + node.count] {
-                    work += 1;
-                    let [a, b, c] = self.tris[t].map(|i| self.verts[i]);
-                    let (q, f) = closest_on_triangle(p, a, b, c);
-                    let d = p.distance_squared(q);
-                    if d < best.0 {
-                        best = (d, q, t, f);
-                    }
-                }
-            } else {
-                // Visit the nearer child first so the far one is more often pruned.
-                let (l, r) = (node.first, node.first + 1);
-                let (dl, dr) = (
-                    box_distance_sq(p, self.nodes[l].min, self.nodes[l].max),
-                    box_distance_sq(p, self.nodes[r].min, self.nodes[r].max),
-                );
-                if dl <= dr {
-                    stack.push(r);
-                    stack.push(l);
-                } else {
-                    stack.push(l);
-                    stack.push(r);
-                }
-            }
-        }
-        let (d2, q, t, feature) = best;
-        let tri = self.tris[t];
-        let pseudo = match feature {
-            Feature::Face => self.face_normal[t],
-            Feature::Edge(k) => {
-                let (a, b) = (tri[k], tri[(k + 1) % 3]);
-                self.edge_normal[&(a.min(b), a.max(b))]
-            }
-            Feature::Vertex(k) => self.vertex_normal[tri[k]],
-        };
+        let (d2, q, t, feature) = self.nearest(p, seen, &mut work);
+        let pseudo = self.normal(t, feature);
         let to_p = p - q;
         let inside = to_p.dot(pseudo) < 0.0;
         let dist = d2.sqrt();
@@ -339,17 +443,17 @@ mod tests {
             let (v, f) = cube(flip);
             let o = Obstacle::new(&v, &f, 1e-9, "obstacle 0").unwrap();
             assert_eq!(o.triangle_count(), 12);
-            let (t, _, _) = o.push_out(DVec3::new(0.5, 0.5, 0.9), 0.1);
+            let (t, _, _) = o.push_out(DVec3::new(0.5, 0.5, 0.9), 0.1, &mut Seen::default());
             assert!((t.unwrap() - DVec3::new(0.5, 0.5, 1.1)).length() < 1e-12, "{t:?}");
-            let (t, _, _) = o.push_out(DVec3::new(0.1, 0.5, 0.5), 0.0);
+            let (t, _, _) = o.push_out(DVec3::new(0.1, 0.5, 0.5), 0.0, &mut Seen::default());
             assert!((t.unwrap() - DVec3::new(0.0, 0.5, 0.5)).length() < 1e-12);
             // Outside but within clearance of an edge: pushed out along the diagonal.
-            let (t, _, _) = o.push_out(DVec3::new(1.05, 0.5, 1.05), 0.2);
+            let (t, _, _) = o.push_out(DVec3::new(1.05, 0.5, 1.05), 0.2, &mut Seen::default());
             let t = t.unwrap();
             assert!(((t - DVec3::new(1.0, 0.5, 1.0)).length() - 0.2).abs() < 1e-12);
             // Far outside: untouched; also outside near a corner beyond clearance.
-            assert!(o.push_out(DVec3::new(3.0, 0.5, 0.5), 0.1).0.is_none());
-            assert!(o.push_out(DVec3::new(1.2, 1.2, 1.2), 0.1).0.is_none());
+            assert!(o.push_out(DVec3::new(3.0, 0.5, 0.5), 0.1, &mut Seen::default()).0.is_none());
+            assert!(o.push_out(DVec3::new(1.2, 1.2, 1.2), 0.1, &mut Seen::default()).0.is_none());
         }
     }
 
@@ -368,9 +472,49 @@ mod tests {
         let m = crate::geometry::Mesh::sphere(DVec3::ZERO, 1.0, 32, 16).unwrap();
         let o = Obstacle::new(m.vertices(), m.faces(), 1e-9, "obstacle 0").unwrap();
         for p in [DVec3::new(0.3, 0.2, 0.1), DVec3::new(0.0, 0.0, 0.95), DVec3::new(-0.7, 0.1, -0.5)] {
-            let t = o.push_out(p, 0.05).0.unwrap();
+            let t = o.push_out(p, 0.05, &mut Seen::default()).0.unwrap();
             assert!((t.length() - 1.05).abs() < 0.02, "{t:?}");
         }
-        assert!(o.push_out(DVec3::new(0.0, 0.0, 1.2), 0.05).0.is_none());
+        assert!(o.push_out(DVec3::new(0.0, 0.0, 1.2), 0.05, &mut Seen::default()).0.is_none());
+    }
+
+    #[test]
+    fn what_a_particle_has_seen_never_changes_what_it_finds() {
+        use crate::geometry::Mesh;
+        let ball = |centre, rings| Mesh::sphere(centre, 1.0, 2 * rings, rings).unwrap();
+        // Far from the origin too, where triangles beside each other are hard to tell apart.
+        for m in [
+            ball(DVec3::ZERO, 12),
+            ball(DVec3::new(1e5, -3e5, 2e4), 12),
+            ball(DVec3::ZERO, 4),
+            Mesh::box_centered(DVec3::ONE, DVec3::splat(2.0)).unwrap(),
+        ] {
+            let o = Obstacle::new(m.vertices(), m.faces(), 1e-9, "obstacle 0").unwrap();
+            let (mut with, mut without) = (0, 0);
+            for walk in 0..600 {
+                // Places all over the sphere of directions, one after the other.
+                let direction = |k: usize| {
+                    let z = ((walk * 100 + k) as f64 * 0.7548776662).fract() * 2.0 - 1.0;
+                    let (s, c) = ((walk * 100 + k) as f64 * 2.399963).sin_cos();
+                    DVec3::new(s, c, 0.0) * (1.0 - z * z).sqrt() + DVec3::Z * z
+                };
+                // On an edge and above it, or about the middle, as far from one side as another.
+                let edge = m.faces()[walk % m.faces().len()].map(|i| m.vertices()[i as usize]);
+                let from = edge[0].lerp(edge[1], direction(0).z.abs()) + direction(1) * (walk % 3) as f64 * 0.02;
+                let from = if walk % 4 == 3 { (o.min + o.max) * 0.5 + DVec3::X * 0.75 * o.stay } else { from };
+                let mut seen = Seen::default();
+                for k in 0..40 {
+                    // First it stays, then it goes as far as what it has seen holds, and at last on.
+                    let by = o.stay * match k { 0..4 => 0.0, 4..12 => 0.3, 12..30 => 0.999, _ => 2.5 };
+                    let p = from + direction(k) * by;
+                    let found = o.push_out(p, 0.05, &mut seen);
+                    let fresh = o.push_out(p, 0.05, &mut Seen::default());
+                    assert_eq!((found.0, found.2), (fresh.0, fresh.2), "walk {walk}, step {k}");
+                    with += found.1;
+                    without += fresh.1;
+                }
+            }
+            assert!(with < without, "{with} {without}");
+        }
     }
 }
