@@ -48,6 +48,13 @@ pub trait NodeOp: Send + Sync {
         &self,
         inputs: &BTreeMap<String, DataTree<Value>>,
     ) -> std::result::Result<BTreeMap<String, DataTree<Value>>, CoreError>;
+
+    /// The inputs for a rougher mesh that takes less time, with cells up to `times` as big; see
+    /// [`crate::rough`]. Only for operators whose outputs are all meshes. `None` when there is no
+    /// rougher one, as for most operators, or when it would lose thin parts.
+    fn coarser(&self, _inputs: &BTreeMap<String, DataTree<Value>>, _times: f64) -> Option<BTreeMap<String, DataTree<Value>>> {
+        None
+    }
 }
 
 /// Registry of all available parametric node operators.

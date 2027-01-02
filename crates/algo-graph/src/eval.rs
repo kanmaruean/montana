@@ -9,6 +9,7 @@ use crate::error::{GraphError, Result, ValidationIssue, ValidationReport};
 use crate::groups::{self, GroupPlan, GroupScope};
 use crate::loops::{self, LOOP_END_OP, LoopPlan};
 use crate::registry::{NodeMeta, NodeRegistry, json_to_tree};
+use crate::rough::{full_time, meshes_after, rough_signature, times_for};
 use crate::schema::{Endpoint, GraphDoc, GraphView, NodeSpecDoc};
 
 /// Result of evaluating a validated graph.
@@ -1005,6 +1006,8 @@ struct CachedNode {
     moved: Vec<(String, f64)>,
     /// How long the run that gave them took.
     took: Duration,
+    /// How long a run in full takes, for nodes that gave a rough mesh since (see [`crate::rough`]).
+    in_full: Duration,
 }
 
 impl EvalCache {
@@ -1065,6 +1068,16 @@ impl EvalCache {
             }
         }
         None
+    }
+
+    /// The values of an output with this signature, if they are still here: of a node of the graph,
+    /// or inside a group node (see [`Self::output_inside`]).
+    pub fn output_at(&self, at: &Endpoint, signature: u64) -> Option<&DataTree<Value>> {
+        if self.nodes.get(&at.node_id).is_some_and(|n| n.signature == signature) {
+            return self.output(&at.node_id, &at.port);
+        }
+        let (tree, found) = self.output_inside(&at.node_id, &at.port)?;
+        (found == signature).then_some(tree)
     }
 
     /// Number of nodes with results kept.
@@ -1150,7 +1163,7 @@ fn node_signatures(ev: &Evaluator<'_>, given: &GivenSignatures) -> BTreeMap<Stri
 /// With declared `outputs`, only the nodes those outputs depend on run (the others are listed in
 /// `EvalOutput::skipped_nodes`); validation still covers every node.
 pub fn evaluate(doc: &GraphDoc, registry: &NodeRegistry) -> Result<EvalOutput> {
-    evaluate_inner(doc, registry, None)
+    evaluate_inner(doc, registry, None, None)
 }
 
 /// [`evaluate`], reusing the results of nodes that did not change since the last evaluation with
@@ -1161,13 +1174,16 @@ pub fn evaluate_cached(
     registry: &NodeRegistry,
     cache: &mut EvalCache,
 ) -> Result<EvalOutput> {
-    evaluate_inner(doc, registry, Some(cache))
+    evaluate_inner(doc, registry, Some(cache), None)
 }
 
-fn evaluate_inner(
+/// [`evaluate`], with a cache to keep results in, and with the time a node may take before it gives
+/// a rough mesh (see [`crate::rough::evaluate_rough`]).
+pub(crate) fn evaluate_inner(
     doc: &GraphDoc,
     registry: &NodeRegistry,
     cache: Option<&mut EvalCache>,
+    rough: Option<Duration>,
 ) -> Result<EvalOutput> {
     let (report, order, scope) = validate_scoped(doc, registry);
     if !report.valid {
@@ -1185,6 +1201,7 @@ fn evaluate_inner(
         given: BTreeMap::new(),
         passes: 0,
         moved: BTreeMap::new(),
+        rough,
     };
     let mut values: BTreeMap<(String, String), DataTree<Value>> = BTreeMap::new();
     ev.run_level(cache, &BTreeMap::new(), &mut values)?;
@@ -1273,6 +1290,8 @@ pub(crate) struct Evaluator<'a> {
     pub passes: u64,
     /// See [`EvalOutput::moved`].
     pub moved: BTreeMap<String, f64>,
+    /// In a run for a quick look: how long a node may take before it gives a rough mesh.
+    pub rough: Option<Duration>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -1284,7 +1303,7 @@ impl<'a> Evaluator<'a> {
         values: &mut BTreeMap<(String, String), DataTree<Value>>,
     ) -> Result<()> {
         let (plan, order) = (self.plan, self.order);
-        let signatures = match cache.as_deref_mut() {
+        let mut signatures = match cache.as_deref_mut() {
             Some(cache) => {
                 let sigs = node_signatures(self, given);
                 cache.ran.clear();
@@ -1310,6 +1329,22 @@ impl<'a> Evaluator<'a> {
                 self.eval_node(node_id, values)?;
                 continue;
             };
+            let started = Instant::now();
+            let kept = cache.nodes.get(node_id).map(|n| (n.signature, n.in_full));
+            let in_full = kept.map(|(_, t)| t);
+            let mut rough = None;
+            if kept.is_some_and(|(sig, _)| sig != signatures[node_id]) {
+                rough = in_full.and_then(|t| self.rough_inputs(node_id, t, values));
+            }
+            // Everything made from a rough mesh gets another signature too.
+            if let Some(rough) = &rough {
+                for id in rough.after.iter().chain([node_id]) {
+                    if let Some(sig) = signatures.get_mut(id) {
+                        *sig = rough_signature(*sig, node_id, rough.times);
+                    }
+                }
+                cache.signatures = signatures.clone();
+            }
             let signature = signatures[node_id];
             if let Some(hit) = cache.nodes.get(node_id)
                 && hit.signature == signature
@@ -1322,15 +1357,20 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             cache.nodes.remove(node_id);
-            let started = Instant::now();
             if let Some(group) = self.group_of(self.node_lookup[node_id.as_str()]) {
                 let given = self.given_signatures(node_id, group, &signatures, given);
                 let inner = cache.inside.entry(node_id.clone()).or_default();
                 self.eval_group(node_id, group, values, Some((inner, given)))?;
+            } else if let Some(rough) = &rough {
+                self.run_op(node_id, &rough.inputs, values)?;
             } else {
                 self.eval_node(node_id, values)?;
             }
             let took = started.elapsed();
+            let in_full = match (&rough, in_full) {
+                (Some(rough), Some(last)) => last.max(full_time(took, rough.times)),
+                _ => took,
+            };
             // A plain node sets only its own outputs; a loop_end also sets its loop_start's and its
             // body's, as they stand after the last pass.
             let touched = |id: &str| {
@@ -1358,11 +1398,27 @@ impl<'a> Evaluator<'a> {
                     values: added,
                     moved,
                     took,
+                    in_full,
                 },
             );
             cache.ran.push(node_id.clone());
         }
         Ok(())
+    }
+
+    /// The inputs that make a node's mesh rough, in a run for a quick look: when it took `in_full`,
+    /// has a rougher mesh to give and nothing is worked out from that.
+    fn rough_inputs(
+        &self,
+        node_id: &str,
+        in_full: Duration,
+        values: &BTreeMap<(String, String), DataTree<Value>>,
+    ) -> Option<Rough> {
+        let times = times_for(in_full, self.rough?)?;
+        let op = self.registry.get(&self.node_lookup[node_id].op)?;
+        let inputs = op.coarser(&self.gather_inputs(node_id, values).ok()?, times)?;
+        let after = meshes_after(self, node_id)?;
+        Some(Rough { inputs, times, after })
     }
 
     fn group_of(&self, node: &NodeSpecDoc) -> Option<&'a GroupPlan<'a>> {
@@ -1433,6 +1489,7 @@ impl<'a> Evaluator<'a> {
             given,
             passes: self.passes,
             moved: BTreeMap::new(),
+            rough: None,
         };
         let mut inner_values = BTreeMap::new();
         let result = match cache {
@@ -1526,10 +1583,21 @@ impl<'a> Evaluator<'a> {
             return self.eval_group(node_id, group, values, None);
         }
         let node_inputs = self.gather_inputs(node_id, values)?;
+        self.run_op(node_id, &node_inputs, values)
+    }
+
+    /// Run a node's operator on `node_inputs` and store its outputs.
+    fn run_op(
+        &mut self,
+        node_id: &str,
+        node_inputs: &BTreeMap<String, DataTree<Value>>,
+        values: &mut BTreeMap<(String, String), DataTree<Value>>,
+    ) -> Result<()> {
+        let node = self.node_lookup[node_id];
         let op = self.registry.get(&node.op).expect("validated op");
         // A bug or an extreme input inside an operation must not take the whole process down
         // (the MCP server, the preview window or an optimizer run): report it on the node.
-        let produced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op.eval(&node_inputs))) {
+        let produced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op.eval(node_inputs))) {
             Ok(result) => result.map_err(|err| self.eval_error(node_id, err.to_string()))?,
             Err(payload) => {
                 return Err(self.eval_error(
@@ -1559,7 +1627,7 @@ impl<'a> Evaluator<'a> {
             let solids = trees.values().flat_map(DataTree::iter_items);
             solids.fold(0.0_f64, |by, v| if let Value::Brep(b) = v { by.max(b.moved_by()) } else { by })
         };
-        let (before, after) = (farthest(&node_inputs), farthest(&produced));
+        let (before, after) = (farthest(node_inputs), farthest(&produced));
         if after > before && node.op != "scale_brep" {
             self.note_moved(node.id.clone(), after - before);
         }
@@ -1574,6 +1642,15 @@ impl<'a> Evaluator<'a> {
         let farthest = self.moved.entry(at).or_insert(by);
         *farthest = farthest.max(by);
     }
+}
+
+/// How a node runs for a quick look, see [`Evaluator::rough_inputs`].
+struct Rough {
+    inputs: BTreeMap<String, DataTree<Value>>,
+    /// Cells up to this many times as big.
+    times: f64,
+    /// The nodes that use its mesh, directly or not.
+    after: BTreeSet<String>,
 }
 
 /// The text of a caught panic, for an error message.

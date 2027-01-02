@@ -21,6 +21,7 @@ use crate::climate::{
     EnergyBalanceNode, SolarRadiationNode, SunHoursNode, SunPathNode, SunPositionNode, WeatherClearSkyNode,
     WeatherDataNode,
 };
+use crate::rough::{ACROSS_STRUT, coarser_cells, smallest};
 use crate::script::{ScriptListNode, ScriptNode};
 use crate::lattice::{LatticeMeshNode, PopulateSolidNode, TpmsLatticeNode, UnitCellLatticeNode, VoronoiLatticeNode};
 
@@ -1974,6 +1975,10 @@ impl NodeOp for MultiPipeNode {
         let mut out = BTreeMap::new();
         out.insert("mesh".to_string(), out_tree);
         Ok(out)
+    }
+
+    fn coarser(&self, inputs: &BTreeMap<String, DataTree<Value>>, times: f64) -> Option<BTreeMap<String, DataTree<Value>>> {
+        coarser_cells(inputs, times, 2.0 * smallest(inputs, "radius") / ACROSS_STRUT)
     }
 }
 
