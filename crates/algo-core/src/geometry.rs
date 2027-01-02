@@ -438,17 +438,68 @@ const VERTICES_EACH: usize = 10_000;
 
 /// An edge between vertices `a <= b`, and how many faces run along it from `a` to `b` and back.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct EdgeUse {
-    a: u32,
-    b: u32,
-    forward: u32,
-    back: u32,
+pub(crate) struct EdgeUse {
+    pub a: u32,
+    pub b: u32,
+    pub forward: u32,
+    pub back: u32,
 }
 
 impl EdgeUse {
     fn count(&self) -> u32 {
         self.forward + self.back
     }
+
+    /// Whether two faces run along the edge, one each way.
+    pub fn is_paired(&self) -> bool {
+        (self.forward, self.back) == (1, 1)
+    }
+}
+
+/// The sides of triangles, each from a vertex to the next.
+pub(crate) fn sides_of(faces: &[[u32; 3]]) -> impl Iterator<Item = (u32, u32)> {
+    faces.iter().flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+}
+
+/// Every edge between `n` vertices once, in the order of its lower and then its higher vertex,
+/// with how often `sides` of faces run along it each way.
+pub(crate) fn edge_uses<I: Iterator<Item = (u32, u32)>>(n: usize, sides: impl Fn() -> I) -> Vec<EdgeUse> {
+    // The sides, sorted by their lower vertex: the higher one, and the way round in the lowest bit.
+    let mut starts = vec![0usize; n + 1];
+    for (u, v) in sides() {
+        starts[u.min(v) as usize + 1] += 1;
+    }
+    for i in 0..n {
+        starts[i + 1] += starts[i];
+    }
+    let mut free = starts.clone();
+    let mut ends = vec![0u64; starts[n]];
+    for (u, v) in sides() {
+        let place = &mut free[u.min(v) as usize];
+        ends[*place] = u64::from(u.max(v)) << 1 | u64::from(u > v);
+        *place += 1;
+    }
+    let threads = threads_for(starts[n], 3 * FACES_EACH);
+    let found = map(&parts(n, threads), threads, |vertices| {
+        let mut edges: Vec<EdgeUse> = Vec::with_capacity(starts[vertices.end] - starts[vertices.start]);
+        let mut here = Vec::new();
+        for a in vertices.clone() {
+            here.clear();
+            here.extend_from_slice(&ends[starts[a]..starts[a + 1]]);
+            here.sort_unstable();
+            let first = edges.len();
+            for end in &here {
+                let b = (end >> 1) as u32;
+                if edges.len() == first || edges.last().is_some_and(|e| e.b != b) {
+                    edges.push(EdgeUse { a: a as u32, b, forward: 0, back: 0 });
+                }
+                let edge = edges.last_mut().expect("one was just put there");
+                if end & 1 == 0 { edge.forward += 1 } else { edge.back += 1 }
+            }
+        }
+        edges
+    });
+    found.concat()
 }
 
 /// Validated indexed triangle mesh in double precision.
@@ -1061,45 +1112,7 @@ impl Mesh {
     /// Every edge once, in the order of its lower and then its higher vertex, with how often faces
     /// run along it each way.
     fn edge_uses(&self) -> Vec<EdgeUse> {
-        let n = self.vertices.len();
-        let sides = || self.faces.iter().flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)]);
-        // The sides of the faces, sorted by their lower vertex: the higher one, and the way round
-        // in the lowest bit.
-        let mut starts = vec![0usize; n + 1];
-        for (u, v) in sides() {
-            starts[u.min(v) as usize + 1] += 1;
-        }
-        for i in 0..n {
-            starts[i + 1] += starts[i];
-        }
-        let mut free = starts.clone();
-        let mut ends = vec![0u64; self.faces.len() * 3];
-        for (u, v) in sides() {
-            let place = &mut free[u.min(v) as usize];
-            ends[*place] = u64::from(u.max(v)) << 1 | u64::from(u > v);
-            *place += 1;
-        }
-        let threads = threads_for(self.faces.len(), FACES_EACH);
-        let found = map(&parts(n, threads), threads, |vertices| {
-            let mut edges: Vec<EdgeUse> = Vec::with_capacity(starts[vertices.end] - starts[vertices.start]);
-            let mut here = Vec::new();
-            for a in vertices.clone() {
-                here.clear();
-                here.extend_from_slice(&ends[starts[a]..starts[a + 1]]);
-                here.sort_unstable();
-                let first = edges.len();
-                for end in &here {
-                    let b = (end >> 1) as u32;
-                    if edges.len() == first || edges.last().is_some_and(|e| e.b != b) {
-                        edges.push(EdgeUse { a: a as u32, b, forward: 0, back: 0 });
-                    }
-                    let edge = edges.last_mut().expect("one was just put there");
-                    if end & 1 == 0 { edge.forward += 1 } else { edge.back += 1 }
-                }
-            }
-            edges
-        });
-        found.concat()
+        edge_uses(self.vertices.len(), || sides_of(&self.faces))
     }
 
     /// Compute geometric and topological diagnostics (watertightness, surface area, bbox).
@@ -1125,7 +1138,7 @@ impl Mesh {
         for e in self.edge_uses() {
             if e.count() == 1 {
                 open_boundary_edges += 1;
-            } else if (e.forward, e.back) != (1, 1) {
+            } else if !e.is_paired() {
                 // Consistent manifold orientation requires one (a, b) and one (b, a).
                 non_manifold_edges += 1;
             }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use glam::DVec3;
 
 /// The area below which [`crate::Mesh::stats`] calls a triangle degenerate.
-const NO_AREA: f64 = 1e-12;
+pub(crate) const NO_AREA: f64 = 1e-12;
 
 /// Turns over the long sides of triangles without area where that gives two good triangles.
 pub(crate) fn turn_over(vertices: &[DVec3], faces: &mut [[u32; 3]]) {

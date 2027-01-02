@@ -36,8 +36,10 @@ const HAIR_WIDTH: f64 = 1e-6;
 
 /// Meshes again, as narrow strips, the faces of `shell` whose mesh in `meshed` covers the whole
 /// surface only because their boundary polygon came out flat or turned over, and those whose mesh
-/// ends in other points than their boundary's where a strip is as near the surface as `tol`.
-pub(crate) fn mesh_thin_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) {
+/// ends in other points than their boundary's where a strip is as near the surface as `tol`. Says
+/// whether that went by the points of the boundaries alone, and not by the curves between them.
+pub(crate) fn mesh_thin_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) -> bool {
+    let mut by_points = true;
     for (face, meshed_face) in shell.face_iter().zip(meshed.face_iter()) {
         stop::check();
         let surface = face.surface();
@@ -65,7 +67,9 @@ pub(crate) fn mesh_thin_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) {
         let Some(params) = parameters_along(&surface, &points) else {
             continue;
         };
-        if covers_surface && turn(&params) <= 0.0 && is_outer_boundary(face, &surface) {
+        let turned_over = covers_surface && turn(&params) <= 0.0;
+        by_points &= !turned_over;
+        if turned_over && is_outer_boundary(face, &surface) {
             meshed_face.set_surface(Some(strip(&surface, &points, &params)));
         } else if divided && turn(&params) > 0.0 {
             let strip = strip(&surface, &points, &params);
@@ -74,6 +78,7 @@ pub(crate) fn mesh_thin_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) {
             }
         }
     }
+    by_points
 }
 
 /// Whether `count` sides of a mesh's triangles have no other triangle on them, as when it ends in

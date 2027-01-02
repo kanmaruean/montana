@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::f64::consts::{PI, TAU};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use glam::DVec3;
 use truck_modeling::{
@@ -14,6 +15,7 @@ use crate::brep::{
 };
 use crate::error::{CoreError, Result};
 use crate::geometry::Polyline;
+use crate::parallel::{map, threads_for};
 use crate::stop;
 
 use super::{BBox3, BoolOp, Found, boolean};
@@ -1779,11 +1781,27 @@ pub(crate) fn pipe_network_merged(
             tol,
         };
 
+        // Each joint is cut on its own, so they are shared out to all cores, the largest first: one
+        // can take as long as all the others. When one can't be solved, those after it needn't be.
+        let failed = AtomicUsize::new(usize::MAX);
+        let mut order: Vec<usize> = (0..clusters.len()).collect();
+        order.sort_by_key(|&k| Reverse(clusters[k].len()));
+        let mut joints = map(&order, threads_for(clusters.len(), 1), |&k| {
+            if k > failed.load(Ordering::Relaxed) {
+                return None;
+            }
+            let cluster_set: HashSet<usize> = clusters[k].iter().copied().collect();
+            let found = solve_cluster(&ctx, &clusters[k], &cluster_set);
+            if found.is_err() {
+                failed.fetch_min(k, Ordering::Relaxed);
+            }
+            Some((k, found))
+        });
+        joints.sort_by_key(|joint| joint.as_ref().map(|(k, _)| *k));
         let mut cluster_solids = Vec::with_capacity(clusters.len());
         let mut moved_by = 0.0_f64;
-        for cluster_nodes in &clusters {
-            let cluster_set: HashSet<usize> = cluster_nodes.iter().copied().collect();
-            let found = solve_cluster(&ctx, cluster_nodes, &cluster_set)?;
+        for (_, found) in joints.into_iter().flatten() {
+            let found = found?;
             moved_by = moved_by.max(found.moved_by);
             cluster_solids.push(found.solid);
         }
