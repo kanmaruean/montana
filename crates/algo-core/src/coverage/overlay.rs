@@ -6,6 +6,7 @@ use glam::DVec2;
 
 use crate::curve_offset::{Bands, Nodes, area, chain, cross, drop_loose_ends, meetings, without_flat_cuts};
 use crate::error::{CoreError, Result};
+use crate::stop;
 
 /// A closed outline, counter-clockwise; a hole in a shape runs clockwise.
 pub(crate) type Loop = Vec<DVec2>;
@@ -70,6 +71,7 @@ impl Overlay {
             let at = |t: f64| if t >= 1.0 { b } else { a + (b - a) * t };
             cuts.sort_by(f64::total_cmp);
             for w in cuts.windows(2) {
+                stop::check();
                 if (w[1] - w[0]) * len <= tol {
                     continue;
                 }

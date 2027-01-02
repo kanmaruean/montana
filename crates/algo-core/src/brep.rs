@@ -20,6 +20,7 @@ use crate::geometry::{Mesh, Polyline};
 use crate::plane::RigidMove;
 use crate::ruled_face::{Parting, part_shared_sides};
 use crate::step_revolution::{balls_as_spheres, turn_over, unstretched};
+use crate::stop;
 use crate::surface_search::{Searched, mesh_by_truck};
 
 pub(crate) fn to_pt3(v: DVec3) -> Point3 {
@@ -1432,6 +1433,7 @@ fn weld_and_patch(solid: &Solid, meshed: &[MeshedShell]) -> Result<(Vec<DVec3>, 
         3.0e-6
     };
     let (mut vertices, mut faces) = weld_positions(&poly, &interior, &position_face, weld_tol)?;
+    stop::check();
     let open = open_sides(&faces);
     if open > 0 && move_onto_edges(&mut poly, meshed, &interior, &position_face, weld_tol, diag * LOOSEST_EDGE) {
         let (moved, joined) = weld_positions(&poly, &interior, &position_face, weld_tol)?;
@@ -1441,7 +1443,9 @@ fn weld_and_patch(solid: &Solid, meshed: &[MeshedShell]) -> Result<(Vec<DVec3>, 
     }
 
     reconcile_manifold_winding(&mut faces);
+    stop::check();
     resolve_overloaded_edges(&vertices, &mut faces);
+    stop::check();
     let laid_over = close_tessellation_pinholes(solid, &vertices, &mut faces);
     Ok((vertices, faces, laid_over))
 }
@@ -1532,6 +1536,7 @@ fn weld_positions(
     // point that happens to land exactly on a seam would otherwise fold the faces together.
     let mut inside_face: Vec<Option<usize>> = Vec::with_capacity(positions.len());
     for (pi, p) in positions.iter().enumerate() {
+        stop::check();
         let v = DVec3::new(p.x, p.y, p.z);
         let own_inside = interior[pi].then_some(position_face[pi]);
         let key = (quant(v.x), quant(v.y), quant(v.z));
@@ -1711,6 +1716,7 @@ fn has_tip(surface: &Surface) -> bool {
 }
 
 pub(crate) fn triangulate_shell_robust(shell: &Shell, tol: f64) -> MeshedShell {
+    stop::check();
     // Internal callers mesh at fractions of a fine tolerance (boolean retries, closing retries);
     // truck panics below its floor, so they get the floor instead.
     let tol = tol.max(Brep::MIN_TESSELLATION_TOL);
@@ -1726,13 +1732,14 @@ fn triangulate_faces<C: PolylineableCurve>(
 ) -> MeshedShell {
     let meshed = mesh_by_truck(shell, tol);
     for (dst, orig) in meshed.face_iter().zip(shell.face_iter()) {
+        stop::check();
         // Near a tip truck finds no parameters for a point, or those of a point on the far side of
         // the axis, and then meshes far more than the face.
         let surface = orig.surface();
         let astray = dst.surface().is_none_or(|mesh| crate::surface_search::runs_past_axis(&surface, &mesh));
         if astray || has_tip(&surface) {
             let single = truck_topology::Shell::from(vec![orig.clone()])
-                .mapped(|p| *p, C::clone, |s| Searched(s.clone()))
+                .mapped(|p| *p, C::clone, |s| Searched::here(s.clone()))
                 .robust_triangulation(tol);
             if let Some(mut poly) = single.face_iter().next().and_then(|f| f.surface()) {
                 snap_robust_face_boundaries(orig, &mut poly, tol);
@@ -1980,6 +1987,7 @@ fn resolve_overloaded_edges(vertices: &[DVec3], faces: &mut [[u32; 3]]) {
     let mut all_edges: HashMap<(u32, u32), usize> = HashMap::with_capacity(faces.len() * 3 / 2);
 
     for (fi, &[a, b, c]) in faces.iter().enumerate() {
+        stop::check();
         for (u, v, opp) in [(a, b, c), (b, c, a), (c, a, b)] {
             let (key, fwd) = if u < v { ((u, v), true) } else { ((v, u), false) };
             *all_edges.entry(key).or_insert(0) += 1;
@@ -2132,6 +2140,7 @@ fn close_tessellation_pinholes(solid: &Solid, vertices: &[DVec3], faces: &mut Ve
     let mut laid_over = false;
     let mut used_edges: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     for &(start_u, start_v) in &open_edges {
+        stop::check();
         if used_edges.contains(&(start_u, start_v)) {
             continue;
         }
@@ -2250,6 +2259,7 @@ fn reconcile_manifold_winding(faces: &mut [[u32; 3]]) {
 
         let mut comp = Vec::new();
         while let Some(curr) = queue.pop_front() {
+            stop::check();
             comp.push(curr);
             for &(nbr, same_flip) in &adj[curr] {
                 let desired = if same_flip { flip[curr] } else { !flip[curr] };

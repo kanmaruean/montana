@@ -9,6 +9,7 @@ use super::{Collector, ReadSpec, ScanFile, bad, greys};
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
 use crate::import::triangulate_polygon;
+use crate::stop;
 
 /// Most corners of one face; more is a broken file.
 const MAX_CORNERS: usize = 4_096;
@@ -338,6 +339,7 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
                     ])
                     .filter(|&i| colors.is_none() && element.properties[i].counted_by.is_none());
                 for i in 0..element.count {
+                    stop::check();
                     numbers
                         .row(element, &mut row, None, &mut list)
                         .ok_or_else(|| cut_off(i))?;
@@ -366,6 +368,7 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
                 let colors = Colors::of(element);
                 let mut ids: Vec<u32> = Vec::new();
                 for i in 0..element.count {
+                    stop::check();
                     numbers
                         .row(element, &mut row, wanted, &mut list)
                         .ok_or_else(|| cut_off(i))?;
@@ -408,6 +411,7 @@ pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
                     unread.push(format!("{} '{}'", element.count, element.name));
                 }
                 for i in 0..element.count {
+                    stop::check();
                     // Elements of no size would go on for as long as the file says.
                     if element.properties.is_empty() {
                         break;

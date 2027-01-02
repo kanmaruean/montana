@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use glam::DVec3;
 use ruststep::ast::{EntityInstance, Name, Parameter, Record};
@@ -37,6 +36,7 @@ use crate::geometry::Mesh;
 use crate::import::triangulate_polygon;
 use crate::limited_mesh::{can_mesh, mesh_face};
 use crate::step_revolution::{as_nurbs, widest_gap};
+use crate::stop::{self, catch_failure};
 use crate::surface_search::{distance_off, search_nearest_parameter};
 
 mod faulty;
@@ -113,7 +113,7 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
         .replace(",.PCURVE_S1.)", ",.CURVE_3D.)")
         .replace(",.PCURVE_S2.)", ",.CURVE_3D.)");
     let body = body.as_str();
-    let mut exchange = catch_unwind(|| ruststep::parser::parse(body))
+    let mut exchange = catch_failure(|| ruststep::parser::parse(body))
         .map_err(|_| bad_file("the STEP parser failed on it"))?
         .map_err(|e| {
             // The parser's message runs over many lines, quoting the file; its gist is enough.
@@ -226,9 +226,10 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
         return finish(out);
     }
 
-    let table = catch_unwind(|| Table::from_data_section(data))
+    let table = catch_failure(|| Table::from_data_section(data))
         .map_err(|_| bad_file("its entities could not be read"))?;
     for id in exact_ids {
+        stop::check();
         let kind = &kinds[&id];
         let Some(shell) = table.shell.get(&id) else {
             out.notes
@@ -245,7 +246,7 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
                 "shell #{id}: some of its inner voids could not be read and are left out"
             ));
         }
-        let res = catch_unwind(AssertUnwindSafe(|| {
+        let res = catch_failure(|| {
             import_shell(
                 &table,
                 shell,
@@ -255,7 +256,7 @@ fn read(text: &str, scale: f64, solids_only: bool) -> Result<StepImport> {
                 &instances[&id],
                 solids_only,
             )
-        }));
+        });
         match res {
             Ok(Ok(Imported::Solid(breps, approx, gap))) => {
                 if approx > 0 {
@@ -1147,7 +1148,7 @@ fn import_shell(
     let mut boundaries = Vec::new();
     for s in &shells {
         // Where the kernel fails on a shell, there is still its mesh.
-        let exact = catch_unwind(AssertUnwindSafe(|| exact_shell(s)))
+        let exact = catch_failure(|| exact_shell(s))
             .unwrap_or_else(|_| Err("the CAD kernel failed on it".into()));
         match exact {
             Ok((ks, approx)) => {

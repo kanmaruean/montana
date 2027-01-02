@@ -17,6 +17,7 @@ pub mod http;
 pub mod link;
 pub mod live;
 mod pull;
+mod runs;
 pub mod scene;
 pub mod terminal;
 
@@ -31,9 +32,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use algo_core::{DataTree, Value};
+use algo_graph::stop::{Run, Step, Wanted};
 use algo_graph::{
     Endpoint, EvalCache, EvalOutput, GraphDoc, GraphError, InspectionReport, NodeRegistry, OutputSummary,
-    evaluate_cached, evaluate_rough,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -43,6 +44,7 @@ use serde_json::{Value as JsonValue, json};
 use self::http::{Request, Response};
 use self::link::{SessionFile, SessionInfo, TOKEN_HEADER};
 use self::live::{Live, Working};
+use self::runs::Runs;
 use self::scene::{Detail, SceneBuilder, SceneCache, encode_binary};
 use self::terminal::{Spawn, Terminals};
 use crate::export_io::{ExportKind, StepRequirement, after_download, export_eval_output_bytes};
@@ -111,6 +113,8 @@ pub struct PreviewState {
     drag_node_time: Duration,
     /// Something after a rough mesh failed in this drag, so the rest of it runs in full.
     rough_fails: AtomicBool,
+    /// The page's runs under way, for `/api/stop`.
+    runs: Runs,
 }
 
 impl PreviewState {
@@ -131,33 +135,40 @@ impl PreviewState {
             summaries: Mutex::new(BTreeMap::new()),
             drag_node_time: DRAG_NODE_TIME,
             rough_fails: AtomicBool::new(false),
+            runs: Runs::default(),
         }
     }
 
     /// Evaluate with the kept node results. Two runs at once each get a share: the second starts
     /// from an empty cache (it is only slower), and the last to finish is kept.
     /// A draft makes lattices and pipes that take long rough, as solids are in its layers.
-    fn evaluate(&self, doc: &GraphDoc, detail: Detail) -> (Result<EvalOutput, GraphError>, EvalCache) {
+    fn evaluate(&self, doc: &GraphDoc, detail: Detail, run: &Run) -> (Result<EvalOutput, GraphError>, EvalCache) {
         let mut cache = std::mem::take(&mut *self.eval_cache.lock().unwrap_or_else(PoisonError::into_inner));
-        let result = self.evaluate_at(doc, detail, &mut cache);
+        let result = self.evaluate_at(doc, detail, &mut cache, run);
         (result, cache)
     }
 
-    fn evaluate_at(&self, doc: &GraphDoc, detail: Detail, cache: &mut EvalCache) -> Result<EvalOutput, GraphError> {
+    fn evaluate_at(
+        &self,
+        doc: &GraphDoc,
+        detail: Detail,
+        cache: &mut EvalCache,
+        run: &Run,
+    ) -> Result<EvalOutput, GraphError> {
         let failed = match detail {
             Detail::Full => {
                 self.rough_fails.store(false, Ordering::SeqCst);
                 false
             }
             Detail::Draft if self.rough_fails.load(Ordering::SeqCst) => false,
-            Detail::Draft => match evaluate_rough(doc, &self.registry, cache, self.drag_node_time) {
+            Detail::Draft => match run.evaluate(doc, &self.registry, cache, Some(self.drag_node_time)) {
                 Ok(out) => return Ok(out),
                 // The graph may be at fault, or only the rough mesh.
                 Err(GraphError::Eval { .. }) => true,
                 Err(err) => return Err(err),
             },
         };
-        let result = evaluate_cached(doc, &self.registry, cache);
+        let result = run.evaluate(doc, &self.registry, cache, None);
         if failed && result.is_ok() {
             self.rough_fails.store(true, Ordering::SeqCst);
         }
@@ -167,15 +178,24 @@ impl PreviewState {
     /// [`Self::evaluate`] for one frame of a drag that pulls points of `node`: a few iterations on
     /// from its last shape (see [`pull`]), or the graph as sent where that can't run. The flag
     /// tells whether the shape has settled.
-    fn evaluate_frame(&self, doc: &GraphDoc, node: &str) -> (Result<EvalOutput, GraphError>, EvalCache, bool) {
+    fn evaluate_frame(
+        &self,
+        doc: &GraphDoc,
+        node: &str,
+        run: &Run,
+    ) -> (Result<EvalOutput, GraphError>, EvalCache, bool) {
         let mut cache = std::mem::take(&mut *self.eval_cache.lock().unwrap_or_else(PoisonError::into_inner));
-        if let Some(frame) = pull::frame(doc, node, &cache)
-            && let Ok(out) = self.evaluate_at(&frame, Detail::Draft, &mut cache)
-        {
-            let settled = pull::converged(&out, node);
-            return (Ok(out), cache, settled);
+        if let Some(frame) = pull::frame(doc, node, &cache) {
+            match self.evaluate_at(&frame, Detail::Draft, &mut cache, run) {
+                Ok(out) => {
+                    let settled = pull::converged(&out, node);
+                    return (Ok(out), cache, settled);
+                }
+                Err(GraphError::Stopped) => return (Err(GraphError::Stopped), cache, false),
+                Err(_) => {}
+            }
         }
-        let result = self.evaluate_at(doc, Detail::Draft, &mut cache);
+        let result = self.evaluate_at(doc, Detail::Draft, &mut cache, run);
         (result, cache, true)
     }
 
@@ -193,9 +213,11 @@ impl PreviewState {
         format!("http://127.0.0.1:{}/", self.port)
     }
 
-    /// End the terminals' programs and let [`serve`] return, which frees the port.
+    /// End the terminals' programs and the page's runs, and let [`serve`] return, which frees the
+    /// port.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        self.runs.end_all();
         if let Some(terminals) = &self.terminals {
             terminals.close_all();
         }
@@ -455,7 +477,7 @@ pub fn handle(state: &PreviewState, req: Request) -> Response {
         ("GET", "/api/term/read") => api_term_read(state, &req),
         (
             "POST",
-            path @ ("/api/eval" | "/api/checks" | "/api/save" | "/api/export" | "/api/push" | "/api/working" | "/api/file"
+            path @ ("/api/eval" | "/api/stop" | "/api/checks" | "/api/save" | "/api/export" | "/api/push" | "/api/working" | "/api/file"
             | "/api/groups/save" | "/api/term/new" | "/api/term/input" | "/api/term/resize" | "/api/term/close"),
         ) => {
             if let Err(resp) = check_post(state, &req) {
@@ -463,6 +485,7 @@ pub fn handle(state: &PreviewState, req: Request) -> Response {
             }
             match path {
                 "/api/eval" => api_eval(state, &req),
+                "/api/stop" => api_stop(state, &req),
                 "/api/checks" => api_checks(state, &req),
                 "/api/save" => api_save(state, &req),
                 "/api/export" => api_export(state, &req),
@@ -484,7 +507,7 @@ pub fn handle(state: &PreviewState, req: Request) -> Response {
         ) => Response::error(405, "method not allowed"),
         (
             _,
-            "/api/eval" | "/api/checks" | "/api/save" | "/api/export" | "/api/push" | "/api/working" | "/api/file" | "/api/groups/save"
+            "/api/eval" | "/api/stop" | "/api/checks" | "/api/save" | "/api/export" | "/api/push" | "/api/working" | "/api/file" | "/api/groups/save"
             | "/api/term/new" | "/api/term/input" | "/api/term/resize" | "/api/term/close",
         ) => Response::error(405, "method not allowed"),
         _ => Response::error(404, "not found"),
@@ -947,6 +970,9 @@ struct EvalRequest {
     /// The one whose points are being dragged: this run is a frame of the drag.
     #[serde(default)]
     pulling: Option<String>,
+    /// A name for this run, by which `/api/stop` can end it.
+    #[serde(default)]
+    run: Option<String>,
 }
 
 /// Parse a graph sent by the page and load the `--text` files into it.
@@ -977,25 +1003,28 @@ fn eval_error_json(err: &GraphError) -> JsonValue {
     }
 }
 
-fn api_eval(state: &PreviewState, req: &Request) -> Response {
-    let body: EvalRequest = match serde_json::from_slice(&req.body) {
-        Ok(b) => b,
-        Err(e) => return Response::error(400, &format!("bad request: {e}")),
-    };
-    let mut doc = match parse_graph(state, body.graph) {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
+/// A graph as the window runs it.
+struct Shown {
+    /// With what the window shows among its outputs.
+    doc: GraphDoc,
+    /// The graph's own outputs.
+    declared: Vec<String>,
+    /// Node outputs the user turned on in the window, on top of those.
+    previews: Vec<String>,
+    /// Outputs inside a group node, as `group_node/inner_node.port`: read back after the run.
+    inside: Vec<Endpoint>,
+    notes: Vec<String>,
+}
 
-    // Node outputs the user turned on in the window, on top of the declared outputs.
+fn graph_to_show(state: &PreviewState, graph: JsonValue, preview: Vec<String>) -> Result<Shown, Response> {
+    let mut doc = parse_graph(state, graph)?;
     let mut notes = Vec::new();
     let mut previews: Vec<String> = Vec::new();
-    // Outputs inside a group node, as `group_node/inner_node.port`: read back after the run.
     let mut inside: Vec<Endpoint> = Vec::new();
     let mut group_outputs: BTreeSet<String> = BTreeSet::new();
     // With the graph's groups, whose outputs can be shown like any node's.
     let registry = algo_graph::groups::scoped_registry(&doc, &state.registry);
-    for raw in body.preview.into_iter().take(MAX_PREVIEW_ENDPOINTS) {
+    for raw in preview.into_iter().take(MAX_PREVIEW_ENDPOINTS) {
         // The port is checked too: once previewed endpoints join the declared outputs, one the
         // node no longer has (its op changed on disk) would fail the whole graph's validation.
         let known = Endpoint::parse(&raw).is_some_and(|ep| {
@@ -1037,13 +1066,36 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
         group_outputs.retain(|ep| !doc.outputs.contains(ep));
         doc.outputs.extend(group_outputs);
     }
+    Ok(Shown { doc, declared, previews, inside, notes })
+}
 
+fn api_eval(state: &PreviewState, req: &Request) -> Response {
+    let mut body: EvalRequest = match serde_json::from_slice(&req.body) {
+        Ok(b) => b,
+        Err(e) => return Response::error(400, &format!("bad request: {e}")),
+    };
+    let under_way = state.runs.begin(body.run.take());
+    match eval_and_show(state, body, &under_way.run) {
+        Ok(response) => response,
+        // Nothing is wrong, and nothing came of it: the page runs its newer graph.
+        Err(Ended) => Response::json(200, &json!({ "ok": false, "stopped": true })),
+    }
+}
+
+/// A run was ended by `/api/stop`. Whatever was done by then is kept for the next.
+struct Ended;
+
+fn eval_and_show(state: &PreviewState, body: EvalRequest, run: &Run) -> Result<Response, Ended> {
+    let Shown { doc, declared, previews, inside, mut notes } = match graph_to_show(state, body.graph, body.preview) {
+        Ok(shown) => shown,
+        Err(resp) => return Ok(resp),
+    };
     let detail = if body.draft { Detail::Draft } else { Detail::Full };
     let started = Instant::now();
     let (result, eval_cache, settled) = match &body.pulling {
-        Some(node) => state.evaluate_frame(&doc, node),
+        Some(node) => state.evaluate_frame(&doc, node, run),
         None => {
-            let (result, cache) = state.evaluate(&doc, detail);
+            let (result, cache) = state.evaluate(&doc, detail, run);
             (result, cache, true)
         }
     };
@@ -1053,9 +1105,12 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
         Ok(out) => out,
         Err(err) => {
             state.keep_eval_cache(eval_cache);
+            if matches!(err, GraphError::Stopped) {
+                return Err(Ended);
+            }
             let mut payload = eval_error_json(&err);
             payload["eval_ms"] = json!(eval_ms);
-            return Response::json(200, &payload);
+            return Ok(Response::json(200, &payload));
         }
     };
 
@@ -1096,20 +1151,34 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
             .copied()
             .or_else(|| Endpoint::parse(ep).and_then(|e| eval_cache.signature(&e.node_id)))
     };
-    for (ep, tree) in &declared_outputs {
-        scene.add(ep, "output", tree, signature(ep));
-    }
-    for (ep, tree) in &preview_outputs {
-        scene.add(ep, "preview", tree, signature(ep));
-    }
-    let (layers, origin, budget, layers_reused) = scene.finish();
+    // What is shown of an output is work on its node, and ends with the run too.
+    let step = |ep: &str, sig: Option<u64>| {
+        let sig = sig.unwrap_or_default();
+        Step { node: Endpoint::parse(ep).map(|e| e.node_id).unwrap_or_default(), signature: sig, in_full: sig }
+    };
+    let outputs = declared_outputs.iter().map(|o| (o, "output"));
+    let added = outputs.chain(preview_outputs.iter().map(|o| (o, "preview"))).try_for_each(|((ep, tree), source)| {
+        let sig = signature(ep);
+        run.work(step(ep, sig), || scene.add(ep, source, tree, sig))
+    });
+    let built_scene = match added {
+        Ok(()) => Some(scene.finish()),
+        Err(_) => {
+            scene.give_up();
+            None
+        }
+    };
     *state.scene_cache.lock().unwrap_or_else(PoisonError::into_inner) = scene_cache;
+    let Some((layers, origin, budget, layers_reused)) = built_scene else {
+        state.keep_eval_cache(eval_cache);
+        return Err(Ended);
+    };
     let layers_ms = built.elapsed().as_secs_f64() * 1000.0;
 
     // The Outputs summaries. A solid's statistics take a full tessellation, so each is kept for
     // as long as its node is unchanged; while dragging, changed ones get a quick summary. So do
     // big ones when the page asks for their checks later.
-    let summarized = Instant::now();
+    let reported = Instant::now();
     let mut kept = std::mem::take(&mut *state.summaries.lock().unwrap_or_else(PoisonError::into_inner));
     let mut next_kept = BTreeMap::new();
     let mut unchecked = Vec::new();
@@ -1119,7 +1188,7 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
             && layers.iter().any(|l| l.endpoint == ep && (l.cut || triangles(l) > CHECK_AT_ONCE))
     };
     let at_hand = |ep: &str, sig: u64| Endpoint::parse(ep).is_some_and(|e| eval_cache.output_at(&e, sig).is_some());
-    let mut summarize = |outputs: &[(String, DataTree<Value>)]| -> Vec<OutputSummary> {
+    let mut summarize = |outputs: &[(String, DataTree<Value>)]| -> Result<Vec<OutputSummary>, GraphError> {
         outputs
             .iter()
             .map(|(ep, tree)| match signature(ep).map(|sig| (ep.clone(), sig)) {
@@ -1127,22 +1196,37 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
                     let found = kept.remove(&key).or_else(|| next_kept.get(&key).cloned());
                     let s = match found {
                         Some(s) => s,
-                        None if body.draft => return OutputSummary::of(ep, tree, false),
+                        None if body.draft => return Ok(OutputSummary::of(ep, tree, false)),
                         None if body.checks_later && big(ep, tree) && at_hand(ep, key.1) => {
                             unchecked.push(Check { endpoint: key.0, signature: format!("{:016x}", key.1) });
-                            return OutputSummary::of(ep, tree, false);
+                            return Ok(OutputSummary::of(ep, tree, false));
                         }
-                        None => OutputSummary::of(ep, tree, true),
+                        None => run.work(step(ep, Some(key.1)), || OutputSummary::of(ep, tree, true))?,
                     };
                     next_kept.insert(key, s.clone());
-                    s
+                    Ok(s)
                 }
-                None => OutputSummary::of(ep, tree, !body.draft),
+                None => run.work(step(ep, None), || OutputSummary::of(ep, tree, !body.draft)),
             })
             .collect()
     };
+    let summarized = summarize(&declared_outputs).and_then(|d| Ok((d, summarize(&preview_outputs)?)));
     // The page shows its own list of notes, which these go in too.
     notes.extend(out.notes());
+    if summarized.is_err() {
+        // The next run may still need those this one had not come to.
+        next_kept.append(&mut kept);
+    }
+    {
+        // What is there now was checked for another request in the meantime.
+        let mut summaries = state.summaries.lock().unwrap_or_else(PoisonError::into_inner);
+        next_kept.append(&mut summaries);
+        *summaries = next_kept;
+    }
+    let Ok((outputs, preview_report)) = summarized else {
+        state.keep_eval_cache(eval_cache);
+        return Err(Ended);
+    };
     let report = InspectionReport {
         graph_name: doc.name.clone(),
         node_count: doc.nodes.len(),
@@ -1150,18 +1234,11 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
         eval_order: out.eval_order.clone(),
         skipped_nodes: out.skipped_nodes.clone(),
         notes: Vec::new(),
-        outputs: summarize(&declared_outputs),
+        outputs,
     };
-    let preview_report = summarize(&preview_outputs);
-    {
-        // What is there now was checked for another request in the meantime.
-        let mut summaries = state.summaries.lock().unwrap_or_else(PoisonError::into_inner);
-        next_kept.append(&mut summaries);
-        *summaries = next_kept;
-    }
     let particles: Vec<_> = body.points_of.iter().filter_map(|node| pull::particles(&doc, node, &out, &eval_cache)).collect();
     state.keep_eval_cache(eval_cache);
-    let report_ms = summarized.elapsed().as_secs_f64() * 1000.0;
+    let report_ms = reported.elapsed().as_secs_f64() * 1000.0;
 
     let mut payload = json!({
         "ok": true,
@@ -1183,7 +1260,7 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
             "layers_reused": layers_reused,
         },
     });
-    if body.format.as_deref() == Some("binary") {
+    Ok(if body.format.as_deref() == Some("binary") {
         let have: BTreeSet<String> = body.have.into_iter().collect();
         Response::new(
             200,
@@ -1193,7 +1270,35 @@ fn api_eval(state: &PreviewState, req: &Request) -> Response {
     } else {
         payload["layers"] = json!(layers);
         Response::json(200, &payload)
-    }
+    })
+}
+
+#[derive(Deserialize)]
+struct StopRequest {
+    /// The run that is outdated, by the name its request gave it.
+    run: String,
+    /// The graph that replaces its graph, if any, with what the window shows of it.
+    #[serde(default)]
+    graph: Option<JsonValue>,
+    #[serde(default)]
+    preview: Vec<String>,
+    /// The next run is for a quick look.
+    #[serde(default)]
+    draft: bool,
+}
+
+/// The page's graph changed while a run or a check of the last one is under way. That ends, but for
+/// what the newer graph needs as well, so an edit at the end of a graph doesn't undo slow work at
+/// its start.
+fn api_stop(state: &PreviewState, req: &Request) -> Response {
+    let body: StopRequest = match serde_json::from_slice(&req.body) {
+        Ok(b) => b,
+        Err(e) => return Response::error(400, &format!("bad request: {e}")),
+    };
+    let newer = body.graph.and_then(|graph| graph_to_show(state, graph, body.preview).ok());
+    let wanted = newer.map(|shown| Wanted::by(&shown.doc, &state.registry, body.draft));
+    state.runs.outdated(&body.run, wanted.unwrap_or_default());
+    Response::json(200, &json!({ "ok": true }))
 }
 
 /// An output whose mesh is still to be checked, as `/api/eval` names it and `/api/checks` takes it.
@@ -1207,15 +1312,20 @@ struct Check {
 #[derive(Deserialize)]
 struct ChecksRequest {
     outputs: Vec<Check>,
+    /// A name for these checks, as for a run.
+    #[serde(default)]
+    run: Option<String>,
 }
 
 /// The full summaries of outputs that an evaluation left unchecked. One whose node ran again since
-/// gets none: the summary of another model is never given in its place.
+/// gets none: the summary of another model is never given in its place. Nor does one that `/api/stop`
+/// ended.
 fn api_checks(state: &PreviewState, req: &Request) -> Response {
     let body: ChecksRequest = match serde_json::from_slice(&req.body) {
         Ok(b) => b,
         Err(e) => return Response::error(400, &format!("bad request: {e}")),
     };
+    let under_way = state.runs.begin(body.run);
     let check = |Check { endpoint, signature }: &Check| -> Option<OutputSummary> {
         let at = Endpoint::parse(endpoint)?;
         let key = (endpoint.clone(), u64::from_str_radix(signature, 16).ok()?);
@@ -1224,7 +1334,8 @@ fn api_checks(state: &PreviewState, req: &Request) -> Response {
         }
         // Copied, so that the next evaluation doesn't wait for the check.
         let tree = state.eval_cache.lock().unwrap_or_else(PoisonError::into_inner).output_at(&at, key.1)?.clone();
-        let summary = OutputSummary::of(endpoint, &tree, true);
+        let step = Step { node: at.node_id, signature: key.1, in_full: key.1 };
+        let summary = under_way.run.work(step, || OutputSummary::of(endpoint, &tree, true)).ok()?;
         state.summaries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, summary.clone());
         Some(summary)
     };
@@ -1338,7 +1449,7 @@ fn api_export(state: &PreviewState, req: &Request) -> Response {
         Ok(d) => d,
         Err(resp) => return resp.with_status(422),
     };
-    let (result, cache) = state.evaluate(&doc, Detail::Full);
+    let (result, cache) = state.evaluate(&doc, Detail::Full, &Run::new());
     state.keep_eval_cache(cache);
     let out = match result {
         Ok(out) => out,

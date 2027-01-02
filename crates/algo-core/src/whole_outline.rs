@@ -28,6 +28,7 @@ use truck_modeling::{InnerSpace, MetricSpace, Point3, Shell};
 
 use crate::brep::MeshedShell;
 use crate::ruled_face::mesh_in_outline;
+use crate::stop;
 
 /// Points this near each other are one point once the faces are welded.
 const SAME_POINT: f64 = 3e-6;
@@ -55,6 +56,7 @@ type MeshedFace = truck_topology::Face<Point3, PolylineCurve<Point3>, Option<Pol
 /// without width that a boolean left between them, and are better off without it.
 pub(crate) fn mesh_whole_outlines(shell: &Shell, meshed: &MeshedShell, tol: f64) {
     for (face, meshed_face) in shell.face_iter().zip(meshed.face_iter()) {
+        stop::check();
         let Some(mut mesh) = meshed_face.surface() else {
             continue;
         };

@@ -24,6 +24,7 @@ use truck_modeling::{
 };
 
 use crate::brep::MeshedShell;
+use crate::stop;
 use crate::surface_search::{search_nearest_parameter, search_parameter};
 
 /// Points per edge of the boundary whose turn decides whether a face is real or a hole.
@@ -38,6 +39,7 @@ const HAIR_WIDTH: f64 = 1e-6;
 /// ends in other points than their boundary's where a strip is as near the surface as `tol`.
 pub(crate) fn mesh_thin_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) {
     for (face, meshed_face) in shell.face_iter().zip(meshed.face_iter()) {
+        stop::check();
         let surface = face.surface();
         let (Some(urange), Some(vrange)) = surface.try_range_tuple() else {
             continue;

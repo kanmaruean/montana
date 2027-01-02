@@ -15,7 +15,6 @@
 //! type the file was saved with has shapes in it: Revit builds the others when it needs them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use glam::DVec3;
 use rvt::RevitFile;
@@ -30,6 +29,7 @@ use rvt::research::{native_family_types, native_form_geometry, native_saved_scen
 use crate::csg::stitch_t_junctions;
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
+use crate::stop::catch_failure;
 
 /// Revit's own length unit, in mm.
 const FOOT: f64 = 304.8;
@@ -102,7 +102,7 @@ pub fn read_rfa(bytes: &[u8], scale: f64, leave_out: &[String]) -> Result<RevitF
     }
     // The file is someone else's, and the reader is a large one: a slip in it should fail this
     // node, not the program.
-    catch_unwind(AssertUnwindSafe(|| read(bytes, scale, leave_out)))
+    catch_failure(|| read(bytes, scale, leave_out))
         .unwrap_or_else(|_| Err(bad("the reader stopped on data it does not know")))
 }
 

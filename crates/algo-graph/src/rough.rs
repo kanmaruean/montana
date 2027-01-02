@@ -64,7 +64,7 @@ pub fn evaluate_rough(
     cache: &mut EvalCache,
     time: Duration,
 ) -> Result<EvalOutput> {
-    evaluate_inner(doc, registry, Some(cache), Some(time))
+    evaluate_inner(doc, registry, Some(cache), Some(time), None)
 }
 
 /// How much bigger cells have to be for a node that takes `full` to take about `time`: its time

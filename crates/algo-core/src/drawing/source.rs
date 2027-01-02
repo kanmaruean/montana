@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::finish::model::{Model, Use, curve_points, dv, dvec};
 use crate::finish::offset::shortest_step;
 use crate::geometry::{Mesh, Polyline};
+use crate::stop;
 use crate::value::Value;
 
 use super::bad;
@@ -247,6 +248,7 @@ impl Source {
         let mut vertices: Vec<DVec3> = Vec::with_capacity(mesh.vertices().len());
         let mut map = Vec::with_capacity(mesh.vertices().len());
         for &p in mesh.vertices() {
+            stop::check();
             let c = cell(p);
             let found = (0..27).find_map(|code| {
                 let k = [c[0] + code % 3 - 1, c[1] + code / 3 % 3 - 1, c[2] + code / 9 - 1];
@@ -285,6 +287,7 @@ impl Source {
         let mut sharp = BTreeSet::new();
         let mut smooth = BTreeSet::new();
         for (e, uses) in uses.iter().enumerate() {
+            stop::check();
             let samples: Vec<DVec3> =
                 curve_points(&model.edges[e].curve, EDGE_SAMPLES).into_iter().map(|p| p + origin).collect();
             let [a, b] = uses[..] else { continue };

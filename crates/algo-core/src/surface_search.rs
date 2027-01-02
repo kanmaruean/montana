@@ -26,6 +26,7 @@ use truck_modeling::{
 use truck_topology::Shell;
 
 use crate::brep::MeshedShell;
+use crate::stop::{self, StopSign};
 
 /// How far past the rim of a spline surface a point may be, as a part of the surface. Its formula
 /// goes on there, and booleans close in on a point at the rim from either side.
@@ -38,6 +39,7 @@ pub(crate) fn search_parameter(
     hint: Option<(f64, f64)>,
     trials: usize,
 ) -> Option<(f64, f64)> {
+    stop::check();
     let Surface::RevolutedCurve(turned) = surface else {
         return match Spline::of(surface).filter(Spline::comes_to_a_point) {
             Some(spline) => spline
@@ -96,6 +98,7 @@ pub(crate) fn search_nearest_parameter(
     hint: Option<(f64, f64)>,
     trials: usize,
 ) -> Option<(f64, f64)> {
+    stop::check();
     let by_truck = |hint| surface.search_nearest_parameter(point, hint, trials);
     let Surface::RevolutedCurve(turned) = surface else {
         return match Spline::of(surface) {
@@ -139,6 +142,7 @@ pub(crate) fn nearest_within_rim(
     point: Point3,
     hint: Option<(f64, f64)>,
 ) -> Option<(f64, f64)> {
+    stop::check();
     let spline = Spline::of(surface)?;
     // Edges mostly run along the rim, and near a tip only the rim tells where they are.
     let at_rim = spline.nearest_on_rim(surface, point);
@@ -535,69 +539,102 @@ pub(crate) fn comes_to_a_point<C>(shell: &Shell<Point3, C, Surface>) -> bool {
 
 /// truck's mesh of a shell. Where a spline surface comes to a point, truck's own search gives
 /// parameters far off the surface, and its mesher then divides all that lies between, so shells
-/// with such a face are meshed by the searches here.
+/// with such a face are meshed by the searches here. Truck shares the faces out to threads of its
+/// own, which only see a [`stop`] through the surfaces.
 pub(crate) fn mesh_by_truck<C>(shell: &Shell<Point3, C, Surface>, tol: f64) -> MeshedShell
 where
     C: PolylineableCurve,
 {
     if comes_to_a_point(shell) {
         shell
-            .mapped(|p| *p, C::clone, |s| Searched(s.clone()))
+            .mapped(|p| *p, C::clone, |s| Searched::here(s.clone()))
+            .triangulation(tol)
+    } else if stop::current().is_some() {
+        shell
+            .mapped(|p| *p, C::clone, |s| Searched::by_truck(s.clone()))
             .triangulation(tol)
     } else {
         shell.triangulation(tol)
     }
 }
 
-/// A surface that truck's mesher searches by [`search_parameter`] and
-/// [`search_nearest_parameter`] here.
+/// A surface for truck's mesher.
 #[derive(Clone)]
-pub(crate) struct Searched(pub(crate) Surface);
+pub(crate) struct Searched {
+    surface: Surface,
+    /// It is searched by [`search_parameter`] and [`search_nearest_parameter`] here, and otherwise
+    /// as truck does.
+    here: bool,
+    sign: Option<StopSign>,
+}
+
+impl Searched {
+    pub(crate) fn here(surface: Surface) -> Self {
+        Self {
+            surface,
+            here: true,
+            sign: stop::current(),
+        }
+    }
+
+    fn by_truck(surface: Surface) -> Self {
+        Self {
+            here: false,
+            ..Self::here(surface)
+        }
+    }
+
+    fn check(&self) {
+        if let Some(sign) = &self.sign {
+            sign.check();
+        }
+    }
+}
 
 impl ParametricSurface for Searched {
     type Point = Point3;
     type Vector = Vector3;
 
     fn subs(&self, u: f64, v: f64) -> Point3 {
-        self.0.subs(u, v)
+        self.surface.subs(u, v)
     }
 
     fn uder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.uder(u, v)
+        self.surface.uder(u, v)
     }
 
     fn vder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.vder(u, v)
+        self.surface.vder(u, v)
     }
 
     fn uuder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.uuder(u, v)
+        self.surface.uuder(u, v)
     }
 
     fn uvder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.uvder(u, v)
+        self.surface.uvder(u, v)
     }
 
     fn vvder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.vvder(u, v)
+        self.surface.vvder(u, v)
     }
 
     fn parameter_range(&self) -> (ParameterRange, ParameterRange) {
-        self.0.parameter_range()
+        self.surface.parameter_range()
     }
 
     fn u_period(&self) -> Option<f64> {
-        self.0.u_period()
+        self.surface.u_period()
     }
 
     fn v_period(&self) -> Option<f64> {
-        self.0.v_period()
+        self.surface.v_period()
     }
 }
 
 impl ParametricSurface3D for Searched {
     fn normal(&self, u: f64, v: f64) -> Vector3 {
-        self.0.normal(u, v)
+        self.surface.normal(u, v)
     }
 }
 
@@ -607,7 +644,8 @@ impl ParameterDivision2D for Searched {
         range: ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
-        self.0.parameter_division(range, tol)
+        self.check();
+        self.surface.parameter_division(range, tol)
     }
 }
 
@@ -628,7 +666,11 @@ impl SearchParameter<D2> for Searched {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        search_parameter(&self.0, point, as_pair(hint.into()), trials)
+        self.check();
+        if !self.here {
+            return self.surface.search_parameter(point, hint, trials);
+        }
+        search_parameter(&self.surface, point, as_pair(hint.into()), trials)
     }
 }
 
@@ -641,7 +683,11 @@ impl SearchNearestParameter<D2> for Searched {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        search_nearest_parameter(&self.0, point, as_pair(hint.into()), trials)
+        self.check();
+        if !self.here {
+            return self.surface.search_nearest_parameter(point, hint, trials);
+        }
+        search_nearest_parameter(&self.surface, point, as_pair(hint.into()), trials)
     }
 }
 

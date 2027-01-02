@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::parallel::{fill, map, parts, threads_for};
+use crate::stop;
 
 fn check_finite(v: DVec3, context: &'static str) -> Result<()> {
     if !v.is_finite() {
@@ -973,6 +974,7 @@ impl Mesh {
         }
         let mut current = self.clone();
         for _ in 0..iterations {
+            stop::check();
             current = loop_subdivide_once(&current)?;
         }
         Ok(current)
@@ -1031,6 +1033,7 @@ impl Mesh {
         let threads = threads_for(n, VERTICES_EACH);
 
         for _ in 0..iterations {
+            stop::check();
             for factor in [lambda, mu] {
                 fill(&mut next, 1, threads, |part, next| {
                     for (i, next) in part.zip(next) {
@@ -1187,6 +1190,7 @@ fn loop_subdivide_once(mesh: &Mesh) -> Result<Mesh> {
     // Map undirected edge (u < v) -> list of opposite vertices in adjacent triangles (deterministic order).
     let mut edge_opposites: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
     for &[a, b, c] in &mesh.faces {
+        stop::check();
         for (u, v, opp) in [(a, b, c), (b, c, a), (c, a, b)] {
             let key = if u < v { (u, v) } else { (v, u) };
             edge_opposites.entry(key).or_default().push(opp);
@@ -1197,6 +1201,7 @@ fn loop_subdivide_once(mesh: &Mesh) -> Result<Mesh> {
     let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); old_n];
     let mut boundary_neighbors: Vec<Vec<usize>> = vec![Vec::new(); old_n];
     for (&(u, v), opps) in &edge_opposites {
+        stop::check();
         let ui = u as usize;
         let vi = v as usize;
         neighbors[ui].push(vi);
@@ -1210,6 +1215,7 @@ fn loop_subdivide_once(mesh: &Mesh) -> Result<Mesh> {
     let mut new_verts = Vec::with_capacity(old_n + edge_opposites.len());
     // 1. Reposition existing (even) vertices.
     for i in 0..old_n {
+        stop::check();
         let p = mesh.vertices[i];
         let b_ring = &boundary_neighbors[i];
         if b_ring.len() == 2 {
@@ -1258,6 +1264,7 @@ fn loop_subdivide_once(mesh: &Mesh) -> Result<Mesh> {
     };
 
     for &[a, b, c] in &mesh.faces {
+        stop::check();
         let ab = get_or_create_mid(a, b)?;
         let bc = get_or_create_mid(b, c)?;
         let ca = get_or_create_mid(c, a)?;

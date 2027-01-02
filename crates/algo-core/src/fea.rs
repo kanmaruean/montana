@@ -17,6 +17,7 @@ use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
+use crate::stop;
 
 /// Standard gravity used for self-weight, in m/s².
 pub const GRAVITY_M_S2: f64 = 9.81;
@@ -400,6 +401,7 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
             }
         }
         for j in 0..nf {
+            stop::check();
             let mut diag = l[j * nf + j];
             for p in 0..j {
                 diag -= l[j * nf + p] * l[j * nf + p];

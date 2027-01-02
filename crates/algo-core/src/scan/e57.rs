@@ -3,13 +3,13 @@
 //! come out as one cloud in the file's coordinates. E57 is always in metres.
 
 use std::io::Cursor;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use e57::{CartesianCoordinate, E57Reader, PointCloud as Scan, RecordName};
 use glam::DVec3;
 
 use super::{Collector, ReadSpec, ScanFile, bad, greys};
 use crate::error::{CoreError, Result};
+use crate::stop::{self, catch_failure};
 
 const MM_PER_M: f64 = 1000.0;
 /// Most scans listed one by one in the notes.
@@ -50,7 +50,7 @@ fn check_header(bytes: &[u8]) -> Result<()> {
 pub(super) fn read(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
     check_header(bytes)?;
     // The file is untrusted, and a mistake in the reader must not end the program.
-    match catch_unwind(AssertUnwindSafe(|| read_checked(bytes, spec))) {
+    match catch_failure(|| read_checked(bytes, spec)) {
         Ok(result) => result,
         Err(_) => Err(wrong(
             "it is damaged, or made in a way that isn't understood",
@@ -99,6 +99,7 @@ fn read_checked(bytes: &[u8], spec: ReadSpec) -> Result<ScanFile> {
         let mut intensities: Vec<f32> = Vec::new();
         let mut colored = false;
         for point in points {
+            stop::check();
             let point = point.map_err(|e| wrong(format!("{name}: {e}")))?;
             let CartesianCoordinate::Valid { x, y, z } = point.cartesian else {
                 without_distance += 1;

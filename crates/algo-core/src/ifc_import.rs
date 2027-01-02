@@ -8,7 +8,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -19,6 +18,7 @@ use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
 use crate::import::MAX_IMPORT_TRIANGLES;
 use crate::plane::{Plane, RigidMove};
+use crate::stop::{self, catch_failure};
 
 mod about;
 mod booleans;
@@ -565,10 +565,9 @@ impl Reader<'_> {
         let mut triangles = 0usize;
         let mut failed: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (id, items) in found {
+            stop::check();
             let Ok(e) = self.file.get(id) else { continue };
-            let read = catch_unwind(AssertUnwindSafe(|| {
-                self.object(&e, &items, &links, options)
-            }));
+            let read = catch_failure(|| self.object(&e, &items, &links, options));
             self.depth.set(0);
             match read.unwrap_or_else(|_| Err("its shape could not be worked out".into())) {
                 Ok(object) => {

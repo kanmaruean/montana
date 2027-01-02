@@ -17,6 +17,7 @@ use crate::brep::{Brep, triangulate_shell_robust, vertex_bounds};
 use crate::error::Result;
 use crate::finish::model::{dv, dvec};
 use crate::geometry::{Mesh, Polyline};
+use crate::stop;
 
 /// How to divide a surface.
 #[derive(Debug, Clone, PartialEq)]
@@ -371,6 +372,7 @@ impl Sheet {
         let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
         let mut points: Vec<DVec3> = Vec::new();
         let mut weld = |p: DVec3| -> usize {
+            stop::check();
             let k = ((p - lo) / cell).floor().to_array().map(|x| x as i64);
             for code in 0..27 {
                 let q = [k[0] + code % 3 - 1, k[1] + code / 3 % 3 - 1, k[2] + code / 9 - 1];

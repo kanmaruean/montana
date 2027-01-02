@@ -1418,3 +1418,153 @@ fn a_drag_goes_on_in_full_when_a_later_node_fails_on_the_rough_mesh() {
     eval_json(&state, &graph(0.302), json!({}));
     assert!(!state.rough_fails.load(Ordering::SeqCst), "the next one does");
 }
+
+/// Gives its input back once it may, and looks for a stop until then.
+#[derive(Clone, Default)]
+struct SlowOp {
+    begun: Arc<AtomicUsize>,
+    may_end: Arc<AtomicBool>,
+}
+
+impl algo_graph::NodeOp for SlowOp {
+    fn meta(&self) -> algo_graph::NodeMeta {
+        algo_graph::NodeMeta {
+            op: "test_slow".into(),
+            category: "test".into(),
+            description: String::new(),
+            inputs: vec![algo_graph::registry::port("x", algo_core::ValueType::Number, algo_graph::ParamAccess::Item, None, "")],
+            outputs: vec![algo_graph::OutputPortSpec {
+                name: "x".into(),
+                value_type: algo_core::ValueType::Number,
+                description: String::new(),
+            }],
+        }
+    }
+
+    fn eval(
+        &self,
+        inputs: &BTreeMap<String, algo_core::DataTree<algo_core::Value>>,
+    ) -> Result<BTreeMap<String, algo_core::DataTree<algo_core::Value>>, algo_core::CoreError> {
+        self.begun.fetch_add(1, Ordering::SeqCst);
+        while !self.may_end.load(Ordering::SeqCst) {
+            algo_core::stop::check();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(BTreeMap::from([("x".to_string(), inputs["x"].clone())]))
+    }
+}
+
+/// A box as high as a slow node says.
+fn slow_box(height: f64) -> JsonValue {
+    json!({
+        "nodes": [
+            { "id": "slow", "op": "test_slow", "inputs": { "x": height } },
+            { "id": "solid", "op": "brep_box" }
+        ],
+        "wires": [{ "from": "slow.x", "to": "solid.size_z" }],
+        "outputs": ["solid.brep"]
+    })
+}
+
+fn slow_state(tag: &str) -> (TempDir, PreviewState, SlowOp) {
+    let (dir, mut state) = state_with(GRAPH, tag);
+    let slow = SlowOp::default();
+    state.registry.register(slow.clone());
+    (dir, state, slow)
+}
+
+fn height(answer: &JsonValue) -> f64 {
+    let bbox = &answer["layers"][0]["bbox"];
+    bbox[1][2].as_f64().unwrap() - bbox[0][2].as_f64().unwrap()
+}
+
+#[test]
+fn a_newer_graph_ends_the_run_it_replaces() {
+    let (_dir, state, slow) = slow_state("stop");
+    let eval = |height: f64, run: &str| body_json(&handle(&state, post("/api/eval", json!({ "graph": slow_box(height), "run": run }))));
+    let stop = |run: &str, body: JsonValue| {
+        let mut body = body;
+        body["run"] = json!(run);
+        assert_eq!(handle(&state, post("/api/stop", body)).status, 200);
+    };
+    let begun = |n: usize| {
+        while slow.begun.load(Ordering::SeqCst) < n {
+            std::thread::yield_now();
+        }
+    };
+    std::thread::scope(|scope| {
+        let old = scope.spawn(|| eval(2.0, "a-1"));
+        begun(1);
+        // Another window's run, and one with the same node still to do, go on.
+        stop("b-1", json!({ "graph": slow_box(3.0) }));
+        let mut moved = slow_box(2.0);
+        moved["nodes"][0]["pos"] = json!([3, 4]);
+        stop("a-1", json!({ "graph": moved }));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!old.is_finished());
+        stop("a-1", json!({ "graph": slow_box(3.0) }));
+        let old = old.join().unwrap();
+        assert_eq!((&old["ok"], &old["stopped"]), (&json!(false), &json!(true)), "{old}");
+        assert!(old["error"].is_null());
+    });
+
+    // Word of the newer graph may come before the run itself, as it takes another connection.
+    stop("a-2", json!({ "graph": slow_box(4.0), "draft": true }));
+    assert_eq!(eval(3.0, "a-2")["stopped"], true);
+    assert_eq!(slow.begun.load(Ordering::SeqCst), 1);
+    // A page that goes away has no newer graph. A graph that is no graph needs nothing.
+    stop("a-3", json!({}));
+    assert_eq!(eval(3.0, "a-3")["stopped"], true);
+    stop("a-4", json!({ "graph": 5 }));
+    assert_eq!(eval(3.0, "a-4")["stopped"], true);
+
+    // None of it is in the way of the run that counts, nor of an export.
+    slow.may_end.store(true, Ordering::SeqCst);
+    let newest = eval(4.0, "a-5");
+    assert_eq!((height(&newest), &newest["stopped"]), (4.0, &JsonValue::Null));
+    let again = eval(4.0, "a-5");
+    assert_eq!(again["timing"]["nodes_run"], 0);
+    let stl = |state: &PreviewState| handle(state, post("/api/export?format=stl", json!({ "graph": slow_box(5.0) }))).body;
+    let (_dir, other, slow) = slow_state("stop-export");
+    slow.may_end.store(true, Ordering::SeqCst);
+    assert_eq!(stl(&state), stl(&other));
+}
+
+#[test]
+fn a_stopped_run_keeps_the_layers_and_summaries_of_others() {
+    let (_dir, state, slow) = slow_state("stop-layers");
+    slow.may_end.store(true, Ordering::SeqCst);
+    // Two solids; the second changes.
+    let two = |radius: f64| {
+        let mut graph = slow_box(2.0);
+        graph["nodes"].as_array_mut().unwrap().push(json!({ "id": "ball", "op": "brep_sphere", "inputs": { "radius": radius } }));
+        graph["outputs"] = json!(["ball.brep", "solid.brep"]);
+        graph
+    };
+    let eval = |radius: f64, run: &str| body_json(&handle(&state, post("/api/eval", json!({ "graph": two(radius), "run": run }))));
+    eval(1.0, "first");
+    // It may finish the ball, which both graphs have, and nothing of the box.
+    let mut newer = two(2.0);
+    newer["nodes"][0]["inputs"]["x"] = json!(9.0);
+    handle(&state, post("/api/stop", json!({ "run": "second", "graph": newer })));
+    assert_eq!(eval(2.0, "second")["stopped"], true);
+    let back = eval(2.0, "third");
+    assert_eq!((&back["ok"], &back["timing"]["layers_reused"]), (&json!(true), &json!(2)), "{}", back["timing"]);
+    let (_dir, other, slow) = slow_state("stop-layers-alone");
+    slow.may_end.store(true, Ordering::SeqCst);
+    let alone = body_json(&handle(&other, post("/api/eval", json!({ "graph": two(2.0) }))));
+    assert_eq!((&back["layers"], &back["report"]["outputs"]), (&alone["layers"], &alone["report"]["outputs"]));
+}
+
+#[test]
+fn checks_end_with_the_model_they_are_for() {
+    let (_dir, state) = state_with(GRAPH, "stop-checks");
+    let ball = |radius: f64| json!({ "nodes": [{ "id": "ball", "op": "sphere", "inputs": { "radius": radius, "u_segments": 200, "v_segments": 100 } }], "outputs": ["ball.mesh"] });
+    let r = body_json(&handle(&state, post("/api/eval", json!({ "graph": ball(1.0), "checks_later": true }))));
+    assert_eq!(r["unchecked"].as_array().unwrap().len(), 1, "{r}");
+    let checks = |run: &str| body_json(&handle(&state, post("/api/checks", json!({ "outputs": r["unchecked"], "run": run }))));
+    handle(&state, post("/api/stop", json!({ "run": "c-1", "graph": ball(2.0) })));
+    assert!(checks("c-1")["outputs"][0]["summary"].is_null());
+    handle(&state, post("/api/stop", json!({ "run": "c-2", "graph": ball(1.0) })));
+    assert_eq!(checks("c-2")["outputs"][0]["summary"]["combined_mesh_stats"]["is_watertight"], true);
+}

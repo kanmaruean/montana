@@ -4,6 +4,7 @@ use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
+use crate::stop;
 
 /// Distance within which a point counts as on a plane (near the origin; see `ROUNDING`).
 const EPSILON: f64 = 1e-7;
@@ -224,6 +225,7 @@ impl Bsp {
             let mut front = Vec::new();
             let mut back = Vec::new();
             for poly in polygons {
+                stop::check();
                 match plane.split_polygon(poly, ctx)? {
                     SplitResult::CoplanarFront(p) | SplitResult::Front(p) => front.push(p),
                     SplitResult::CoplanarBack(p) | SplitResult::Back(p) => back.push(p),
@@ -289,6 +291,7 @@ impl Bsp {
             let mut front = Vec::new();
             let mut back = Vec::new();
             for poly in polygons {
+                stop::check();
                 match plane.split_polygon(poly, ctx)? {
                     SplitResult::CoplanarFront(p) | SplitResult::CoplanarBack(p) => {
                         self.nodes[index].polygons.push(p)

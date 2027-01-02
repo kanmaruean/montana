@@ -15,6 +15,7 @@ use glam::{DVec2, DVec3};
 use crate::error::{CoreError, Result};
 use crate::geometry::Polyline;
 use crate::plane::Plane;
+use crate::stop;
 
 /// How an offset turns an outside corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,7 @@ impl<'a> Bands<'a> {
             let mut by_x: Vec<(u32, DVec2, DVec2)> = row.iter().map(|&i| (i, span(i).0, span(i).1)).collect();
             by_x.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
             for (k, (i, lo, hi)) in by_x.iter().enumerate() {
+                stop::check();
                 for (j, lo2, hi2) in by_x[k + 1..].iter().take_while(|e| e.1.x <= hi.x) {
                     if lo.y > hi2.y || lo2.y > hi.y {
                         continue;

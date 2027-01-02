@@ -17,6 +17,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::DVec2;
 
+use crate::stop;
+
 /// Which ways a part may be turned on the sheet. Parts are never turned over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Turning {
@@ -691,6 +693,7 @@ pub(super) fn pack(outlines: &[&[DVec2]], stock: &Stock, turning: Turning) -> Ve
         // How far the last sheet is filled.
         let mut reach = 0.0;
         for i in order {
+            stop::check();
             let size = sizes[i];
             let mut found = None;
             for (s, filled) in sheets.iter_mut().enumerate() {

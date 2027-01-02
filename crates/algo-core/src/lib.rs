@@ -41,6 +41,7 @@ pub mod scan;
 pub mod section;
 pub mod step_import;
 mod step_revolution;
+pub mod stop;
 mod surface_search;
 mod thin_face;
 pub mod tree;

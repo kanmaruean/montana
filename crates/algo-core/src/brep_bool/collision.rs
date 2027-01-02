@@ -13,6 +13,8 @@ use truck_geometry::base::hash::take_one_unit;
 use truck_meshalgo::prelude::PolygonMesh;
 use truck_modeling::{EuclideanSpace, InnerSpace, MetricSpace, Point3, TOLERANCE2, Vector3};
 
+use crate::stop;
+
 /// Smallest sine of a triangle's sharpest angle for it to count as a triangle at all.
 const MIN_RELATIVE_AREA: f64 = 1e-10;
 
@@ -125,6 +127,7 @@ fn for_each_overlapping_pair(ends: Vec<EndPoint>, mut pair: impl FnMut(usize, us
     {
         match kind {
             EndKind::Front => {
+                stop::check();
                 open[mesh].push(index);
                 for &other in &open[1 - mesh] {
                     if mesh == 0 {

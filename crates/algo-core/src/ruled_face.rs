@@ -41,6 +41,7 @@ use truck_modeling::{
 };
 
 use crate::brep::MeshedShell;
+use crate::stop;
 
 /// A flip has to bring the mesh nearer the surface by this part of the tolerance, so that
 /// rounding can't flip a side back and forth.
@@ -83,6 +84,7 @@ pub(crate) fn mesh_curved_faces(shell: &Shell, meshed: &MeshedShell, tol: f64) {
 
 fn bring_near(shell: &Shell, meshed: &MeshedShell, tol: f64, curved: bool) {
     for (face, meshed_face) in shell.face_iter().zip(meshed.face_iter()) {
+        stop::check();
         let surface = face.surface();
         // A spline that isn't a patch is left for the other call.
         if matches!(surface, Surface::Plane(_)) || (!curved && is_curved_spline(&surface)) {
@@ -669,6 +671,7 @@ impl<'a> FaceMesh<'a> {
     }
 
     fn add_triangle(&mut self, corners: [usize; 3]) {
+        stop::check();
         self.triangles.push(corners);
         self.set(self.triangles.len() - 1, corners);
     }
@@ -704,6 +707,7 @@ impl<'a> FaceMesh<'a> {
 
     /// How far the side from `a` to `b` lies above or below the surface, a part `at` of the way.
     fn gap(&self, (a, b): (usize, usize), at: f64) -> f64 {
+        stop::check();
         let point = self.positions[a] + (self.positions[b] - self.positions[a]) * at;
         self.off(point, self.flat[a] + (self.flat[b] - self.flat[a]) * at)
     }
@@ -941,6 +945,7 @@ impl<'a> FaceMesh<'a> {
         let most_flips = 50 * self.triangles.len();
         let mut flips = 0;
         while let Some((a, b)) = waiting.pop() {
+            stop::check();
             let Some([(left, c), (right, d)]) = self.across((a, b)) else {
                 continue;
             };

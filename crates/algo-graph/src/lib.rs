@@ -42,6 +42,7 @@ pub mod scan;
 pub mod schedules;
 pub mod schema;
 pub mod script;
+pub mod stop;
 #[cfg(test)]
 mod shop_drawing_tests;
 pub mod symbols;

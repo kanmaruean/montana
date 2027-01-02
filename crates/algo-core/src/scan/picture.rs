@@ -7,6 +7,7 @@ use super::{CellSet, PointCloud, bad, level::main_box};
 use crate::drawing::ViewFrame;
 use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
+use crate::stop;
 
 #[derive(Debug, Clone)]
 pub struct PictureSpec {
@@ -96,7 +97,10 @@ pub fn picture(cloud: &PointCloud, spec: &PictureSpec) -> Result<ScanPicture> {
     let flat: Vec<DVec3> = shown
         .points()
         .iter()
-        .map(|&p| spec.frame.project(p))
+        .map(|&p| {
+            stop::check();
+            spec.frame.project(p)
+        })
         .collect();
     let pixel = if spec.pixel > 0.0 {
         spec.pixel
@@ -219,7 +223,10 @@ fn fitting_pixel(flat: &[DVec3], side: f64) -> f64 {
         let cells: CellSet<[i64; 2]> = flat
             .iter()
             .step_by(step)
-            .map(|p| (p.truncate() / size).floor().to_array().map(|v| v as i64))
+            .map(|p| {
+                stop::check();
+                (p.truncate() / size).floor().to_array().map(|v| v as i64)
+            })
             .collect();
         cells.len() as f64
     };
@@ -247,6 +254,7 @@ fn around(x: usize, y: usize, w: usize, h: usize) -> impl Iterator<Item = usize>
 fn seen_through_cleared(image: &[Pixel], w: usize, h: usize, far: f32) -> Vec<Pixel> {
     let mut out = image.to_vec();
     for y in 0..h {
+        stop::check();
         for x in 0..w {
             let here = image[y * w + x].height;
             if here.is_finite()
@@ -266,6 +274,7 @@ fn seen_through_cleared(image: &[Pixel], w: usize, h: usize, far: f32) -> Vec<Pi
 fn holes_filled(image: &[Pixel], w: usize, h: usize) -> Vec<Pixel> {
     let mut out = image.to_vec();
     for y in 0..h {
+        stop::check();
         for x in 0..w {
             if image[y * w + x].height.is_finite() {
                 continue;

@@ -17,6 +17,7 @@ use glam::{DVec2, DVec3};
 
 use super::bad;
 use crate::error::Result;
+use crate::stop;
 
 /// A place in the mesh: a triangle and the weights of its corners.
 pub(super) type Hit = (usize, [f64; 3]);
@@ -157,6 +158,7 @@ impl Mesh2 {
             self.tris.iter().flat_map(|f| (0..3).map(|k| (f[k], f[(k + 1) % 3]))).filter(|(a, b)| a < b).collect();
         let mut left = 30 * self.tris.len();
         while let Some((a, b)) = queue.pop_front() {
+            stop::check();
             let (Some(&s), Some(&t)) = (edges.get(&(a, b)), edges.get(&(b, a))) else { continue };
             let (Some(i), Some(j)) = (self.tris[s].iter().position(|&v| v == a), self.tris[t].iter().position(|&v| v == b))
             else {
@@ -745,6 +747,7 @@ impl<'a> System<'a> {
         let (mut stretch, mut sigma) = self.stretch(mesh, &best, area);
         const ROUNDS: usize = 12;
         for _ in 0..ROUNDS {
+            stop::check();
             if !stretch.is_finite() || stretch < 1.0 + 1e-6 {
                 break;
             }
@@ -845,6 +848,7 @@ impl<'a> System<'a> {
         }
         let ilu = Ilu::new(&matrix);
         for axis in 0..2 {
+            stop::check();
             let rhs: Vec<f64> = b.iter().map(|p| p[axis]).collect();
             let mut y: Vec<f64> = x.iter().map(|p| p[axis]).collect();
             bicgstab(&matrix, &ilu, &rhs, &mut y)?;
@@ -941,6 +945,7 @@ fn bicgstab(a: &Sparse, ilu: &Ilu, b: &[f64], x: &mut [f64]) -> Result<()> {
         let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
         let (mut v, mut p) = (vec![0.0; n], vec![0.0; n]);
         for _ in 0..400 {
+            stop::check();
             let next = dot(&shadow, &r);
             if next.abs() < 1e-300 || omega == 0.0 {
                 break;

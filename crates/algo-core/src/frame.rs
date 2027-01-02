@@ -39,6 +39,7 @@ use glam::DVec3;
 
 use crate::error::{CoreError, Result};
 use crate::fea::{GRAVITY_M_S2, NodeIndex};
+use crate::stop;
 
 mod envelope;
 
@@ -1051,6 +1052,7 @@ pub fn analyze_frame_sets(input: &FrameInput, sets: &[FrameLoadSet]) -> Result<V
     // 10. Profile Cholesky factorisation.
     for i in 0..nf {
         for j in first[i]..=i {
+            stop::check();
             let k0 = first[i].max(first[j]);
             let mut s = sky[at(i, j)];
             let (ri, rj) = (at(i, k0), at(j, k0));

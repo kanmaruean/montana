@@ -17,6 +17,7 @@ use crate::geometry::{Mesh, Polyline};
 use crate::multipipe::{SdfGrid, capsule_sdf, extract_segments, multipipe_radii, point_segment_dist_sq};
 use crate::parallel::{fill, map, parts};
 use crate::random::Rng;
+use crate::stop;
 
 /// Most struts one lattice node may make, before or after trimming.
 pub const MAX_LATTICE_STRUTS: usize = 1_000_000;
@@ -328,6 +329,7 @@ impl Solid {
             let lo = t[0].min(t[1]).min(t[2]) - DVec3::splat(band);
             let hi = t[0].max(t[1]).max(t[2]) + DVec3::splat(band);
             let Some((a, b)) = grid.node_range(lo, hi) else { continue };
+                stop::check();
             for iz in a[2].max(layers.start)..(b[2] + 1).min(layers.end) {
                 for iy in a[1]..=b[1] {
                     for ix in a[0]..=b[0] {
@@ -862,6 +864,7 @@ pub fn voronoi_struts(seeds: &[DVec3], lo: DVec3, hi: DVec3, merge: f64) -> Resu
     let mut edges: Vec<(u32, u32)> = Vec::new();
     let mut seen: HashSet<(u32, u32)> = HashSet::new();
     for (i, &s) in pts.iter().enumerate() {
+        stop::check();
         let mut poly = box_polyhedron(lo, hi);
         let home = cell_of(s);
         let mut ring = 0i64;
@@ -919,6 +922,7 @@ pub fn trim_struts(raw: &[[DVec3; 2]], solid: &Solid, mode: TrimMode, min_length
     // A strut lying in the surface itself (e.g. a cell edge on a box face) is part of the fill.
     let keep = |mid: DVec3| solid.contains(mid) || solid.is_on_surface(mid, on_tol);
     for &[a, b] in raw {
+        stop::check();
         match mode {
             TrimMode::None => struts.push([a, b]),
             TrimMode::Inside => {
@@ -974,6 +978,7 @@ pub fn trim_struts(raw: &[[DVec3; 2]], solid: &Solid, mode: TrimMode, min_length
         // Lattice nodes that fall exactly on the surface (e.g. a cell face lying on a box face)
         // touch it as much as cut points do.
         for &p in &node_weld.points {
+            stop::check();
             if solid.is_on_surface(p, on_tol) {
                 surface_weld.insert(p);
             }
@@ -1019,6 +1024,7 @@ pub fn populate_solid(solid: &Solid, count: usize, seed: u64, even: bool) -> Res
                 ));
             }
             let p = rng.in_box(lo, hi);
+                stop::check();
             if solid.contains(p) {
                 return Ok(p);
             }
@@ -1423,6 +1429,7 @@ pub fn tpms_lattice(solid: &Solid, spec: TpmsSpec) -> Result<Mesh> {
     fill(&mut field, grid.layer(), grid.threads(), |layers, field| {
         let nodes = layers.flat_map(|iz| (0..grid.ny).map(move |iy| (iy, iz)));
         for ((iy, iz), row) in nodes.zip(field.chunks_mut(grid.nx)) {
+            stop::check();
             for (&x, out) in xs.iter().zip(row) {
                 let (f, g) = surface.eval(x, ys[iy], zs[iz]);
                 let gl = (g * w).length();

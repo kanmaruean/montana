@@ -183,8 +183,8 @@ const TOKEN_KEY = 'montana-preview-token';
   }
 })();
 
-async function api(method, path, body) {
-  const init = { method, headers: { 'X-Montana-Token': localStorage.getItem(TOKEN_KEY) || '' } };
+async function api(method, path, body, more) {
+  const init = { ...more, method, headers: { 'X-Montana-Token': localStorage.getItem(TOKEN_KEY) || '' } };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -226,11 +226,16 @@ const S = {
   pendingRender: false, // a rebuild that waits for that control to be let go
   hiddenLayers: new Set(),
   evalPhase: 'idle',    // 'idle', 'queued', 'running', or 'again': running, with another run to follow
+  run: '',              // the name of the run under way, or of the last one
+  runIsDraft: false,
+  runEnded: false,      // the last run was ended before it had an answer
+  changedAt: -Infinity, // when a run was last asked for
+  restTimer: 0,
   workingTimer: 0,
   toastTimer: 0,
   fittedOnce: false,
   lastResult: null,
-  checking: false,      // the big meshes of a model on show are being checked
+  checking: '',         // the big meshes of a model on show are being checked: the name of that run
   draftShown: false,    // the view shows a coarse model from a slider drag, to be redrawn in full
   sendAll: false,       // ask for every layer's arrays, not only those the viewer lacks
 };
@@ -1129,8 +1134,9 @@ const releaseField = () => {
   if (!S.fieldDown) return;
   S.fieldDown = null;
   flushRenders();
-  // A drag drew a coarse model: run again in full now that the slider is let go.
-  if (S.draftShown) scheduleEval(true);
+  // A drag drew a coarse model, or is about to: run in full now that the slider is let go.
+  S.changedAt = -Infinity;
+  if (S.draftShown || (isRunning() && S.runIsDraft)) scheduleEval(true);
 };
 document.addEventListener('pointerup', releaseField, true);
 document.addEventListener('pointercancel', releaseField, true);
@@ -1140,18 +1146,64 @@ document.addEventListener('focusout', () => setTimeout(flushRenders, 0));
 // Evaluation
 // ---------------------------------------------------------------------------------------------
 
-// One run at a time, always of the newest graph, and every answer is drawn. Edits made while a run
-// is under way go into the next one together, so a slider that keeps moving redraws as often as
-// the graph can run.
+// Changes closer together than this are one movement: a slider on its way, a number being typed, an
+// arrow key held down.
+const REST_MS = 250;
+
+// One run at a time, always of the newest graph. Edits made while a run is under way go into the
+// next one together, and the run is ended, as its answer is outdated. Not in the middle of a
+// movement though: there every run goes on to its end and is drawn, so that the view keeps up as
+// well as the graph can run, until the movement rests or ends.
 function scheduleEval(force) {
   if (!force && !$('auto').checked) return;
+  const now = performance.now();
+  const moving = dragging() || now - S.changedAt < REST_MS;
+  S.changedAt = now;
   if (S.evalPhase === 'idle') {
-    S.evalPhase = 'queued';
-    setTimeout(runEval, 0); // edits made in one go are one run
-  } else if (S.evalPhase === 'running') {
+    queueRun();
+  } else if (isRunning()) {
     S.evalPhase = 'again';
+    clearTimeout(S.restTimer);
+    if (moving) S.restTimer = setTimeout(endRun, REST_MS);
+    else endRun();
   }
 }
+
+function queueRun() {
+  S.evalPhase = 'queued';
+  setTimeout(runEval, 0); // edits made in one go are one run
+}
+
+const isRunning = () => S.evalPhase === 'running' || S.evalPhase === 'again';
+
+function endRun() {
+  if (S.evalPhase !== 'again') return;
+  // A slider that rests again and again on its way still shows something at every other stop.
+  if (dragging() && S.runEnded) return;
+  outdate(S.run);
+}
+
+const newRun = (() => {
+  const page = Date.now().toString(36) + Math.random().toString(36).slice(2);
+  let count = 0;
+  return () => `${page}-${++count}`;
+})();
+
+// What a run needs to know of the graph, for the server to work it out or to compare it.
+const graphToRun = () => ({ graph: S.root, preview: [...S.preview], draft: dragging(), ...pullTool.request() });
+
+// Tell the server that the graph as it is now replaces the one of a run. It still finishes what
+// both of them need, and answers with `stopped` when it was ended before it had everything.
+function outdate(run) {
+  api('POST', '/api/stop', { run, ...graphToRun() }).catch(() => {});
+}
+
+// Nobody waits for the runs of a page that is closed or loaded again.
+window.addEventListener('pagehide', () => {
+  for (const run of [isRunning() && S.run, S.checking]) {
+    if (run) api('POST', '/api/stop', { run }, { keepalive: true }).catch(() => {});
+  }
+});
 
 // A slider or a point of the shape is held: solids, lattices and pipes are coarse until it is let go.
 function dragging() {
@@ -1160,24 +1212,29 @@ function dragging() {
 
 async function runEval() {
   S.evalPhase = 'running';
+  S.run = newRun();
+  S.runIsDraft = dragging();
   $('busy').hidden = false;
+  if (S.checking) outdate(S.checking);
   let result;
   try {
-    const draft = dragging();
     const have = S.sendAll ? [] : viewer.keys();
-    const res = await api('POST', '/api/eval', { graph: S.root, preview: [...S.preview], format: 'binary', have, draft, checks_later: true, ...pullTool.request() });
+    const res = await api('POST', '/api/eval', { ...graphToRun(), run: S.run, format: 'binary', have, checks_later: true });
     result = (res.headers.get('Content-Type') || '').startsWith('application/octet-stream')
       ? decodeScene(await res.arrayBuffer())
       : await res.json();
   } catch (e) {
     result = { ok: false, error: `The preview server did not answer (${e.message}). Is \`montana preview\` still running?` };
   }
+  clearTimeout(S.restTimer);
+  S.runEnded = !!result.stopped;
+  if (S.runEnded) { queueRun(); return; }
   // A layer sent as "you have it" that the viewer no longer holds: ask again for all of them.
   S.sendAll = result.ok && result.layers.some((l) => l.reuse && !viewer.has(l.key));
   const unfinished = result.ok && (dragging() ? !result.settled : result.draft);
   const again = S.evalPhase === 'again' || S.sendAll || unfinished;
   S.evalPhase = 'idle';
-  if (again) scheduleEval(true);
+  if (again) queueRun();
   else $('busy').hidden = true;
   if (!S.sendAll) showResult(result);
 }
@@ -1188,13 +1245,13 @@ async function runEval() {
 async function fetchChecks() {
   const r = S.lastResult;
   if (S.checking || !r || !r.ok || r.draft || !r.unchecked.length) return;
-  S.checking = true;
+  S.checking = newRun();
   let found = new Map();
   try {
-    const answer = await (await api('POST', '/api/checks', { outputs: r.unchecked })).json();
+    const answer = await (await api('POST', '/api/checks', { outputs: r.unchecked, run: S.checking })).json();
     found = new Map((answer.outputs || []).map((o) => [o.endpoint, o.summary]));
   } catch { /* shown as not checked */ }
-  S.checking = false;
+  S.checking = '';
   if (S.lastResult !== r) { fetchChecks(); return; }
   // The server has moved on to the next run, whose answer replaces this model.
   if (S.evalPhase !== 'idle' && r.unchecked.some((c) => !found.get(c.endpoint))) return;
@@ -2166,6 +2223,7 @@ const pullTool = (() => {
     const lists = `/nodes/${S.root.nodes.findIndex((n) => n.id === node)}/inputs/pull_`;
     setRoot(Pull.put(S.root, node, start, index, to), new Set([...S.floats].filter((f) => !f.startsWith(lists))));
     S.lastEditAt = -Infinity;
+    S.changedAt = -Infinity; // the movement is over
     afterEdit(true);
     scheduleEval(true); // also with Live update off, as the view shows a frame of the drag
   }

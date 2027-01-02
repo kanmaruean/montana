@@ -14,6 +14,7 @@ use crate::brep::{
 };
 use crate::error::{CoreError, Result};
 use crate::geometry::Polyline;
+use crate::stop;
 
 use super::{BBox3, BoolOp, Found, boolean};
 
@@ -541,6 +542,7 @@ fn compute_tentative_cuts(
     let mut changed = false;
     let mut tentative_cuts = vec![(0.0_f64, 0.0_f64); edges.len()];
     for (ei, edge) in edges.iter().enumerate() {
+        stop::check();
         if state.is_internal[ei] {
             continue;
         }
@@ -577,6 +579,7 @@ fn resolve_non_adjacent_node_clearance(
     let mut changed = false;
     let req_node = cfg.radius + cfg.node_radius + cfg.margin;
     for (ei, edge) in edges.iter().enumerate() {
+        stop::check();
         if state.is_internal[ei] {
             continue;
         }
@@ -811,6 +814,7 @@ fn resolve_edge_pair_clearances(
         cfg,
     };
     for i in 0..edges.len() {
+        stop::check();
         if state.is_internal[i] {
             continue;
         }
@@ -1421,6 +1425,7 @@ fn solve_cluster(
 
     let mut last_err = None;
     for rot_idx in 0..8 {
+        stop::check();
         let mut items: Vec<(bool, Solid)> =
             Vec::with_capacity(cluster_nodes.len() + base_cyls.len());
         let mut sphere_ok = true;
