@@ -224,6 +224,7 @@ pub fn default_registry() -> NodeRegistry {
     reg.register(crate::frame::LoadCaseNode);
     reg.register(crate::building::BuildingFrameNode);
     reg.register(crate::walls_slabs::BuildingWallsNode);
+    reg.register(crate::plan_walls::PlanWallsNode);
     reg.register(crate::walls_slabs::BuildingSlabsNode);
     reg.register(crate::stairs_rooms::BuildingStairsNode);
     reg.register(crate::stairs_rooms::BuildingRoomsNode);

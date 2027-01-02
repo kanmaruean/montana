@@ -1,0 +1,41 @@
+{
+  "version": "0.1",
+  "name": "plan_to_walls_ifc",
+  "description": "A house for BIM programs from its floor plan: `plan_walls` finds the walls, doors, windows and passages on a DXF plan of a made-up guest house, and `building_walls` makes them, with a floor and named rooms. Run with `--file plan.file=examples/files/guest_house.dxf --out house.ifc`, or `--out marks.dxf` for the plan with everything found marked on it. The plan shows no door in the gap to bedroom 2, so it came out as an empty opening; `fixes` makes a door of it. The sliding door to the study stays an opening, and `unsure` says so. Heights aren't in a plan: they are inputs of `plan_walls` and `building_walls`.",
+  "nodes": [
+    { "id": "plan", "op": "import_dxf" },
+    { "id": "find", "op": "plan_walls", "inputs": { "door_height_mm": 2100.0, "window_sill_mm": 900.0, "window_height_mm": 1200.0, "fixes": ["Opening 2: door_left"] } },
+    { "id": "walls", "op": "building_walls", "inputs": { "height": 2700.0, "material": "Masonry", "material_kind": "brick", "model_unit_m": 0.001 } },
+    { "id": "outline", "op": "polyline", "inputs": { "points": [[0, 0, 0], [10800, 0, 0], [13200, 2400, 0], [13200, 8400, 0], [0, 8400, 0]], "closed": true } },
+    { "id": "floor", "op": "building_slabs", "inputs": { "kind": "base", "thickness_mm": 250.0, "names": ["Ground slab"], "material": "C25/30", "model_unit_m": 0.001 } },
+    { "id": "rooms", "op": "building_rooms", "inputs": { "points": [[2400, 4200, 0], [2400, 2000, 0], [7500, 3500, 0], [7500, 6500, 0], [10000, 6000, 0]], "height": 2700.0, "names": ["Bedroom 1", "Bath", "Living", "Study", "Bedroom 2"], "model_unit_m": 0.001 } },
+    { "id": "shell", "op": "merge_lists" },
+    { "id": "parts", "op": "merge_lists" },
+    { "id": "house", "op": "building_join", "inputs": { "project_name": "Guest house (example)", "storey_levels": [0.0], "storey_names": ["Ground floor"] } },
+    { "id": "overlay", "op": "merge_lists" },
+    { "id": "marked", "op": "drawing_sheet", "inputs": { "arrange": "overlay", "plot_scale": 100.0 } }
+  ],
+  "wires": [
+    { "from": "plan.drawing", "to": "find.drawing" },
+    { "from": "find.lines", "to": "walls.lines" },
+    { "from": "find.thickness_mm", "to": "walls.thickness_mm" },
+    { "from": "find.names", "to": "walls.names" },
+    { "from": "find.opening_points", "to": "walls.opening_points" },
+    { "from": "find.opening_width_mm", "to": "walls.opening_width_mm" },
+    { "from": "find.opening_height_mm", "to": "walls.opening_height_mm" },
+    { "from": "find.opening_kind", "to": "walls.opening_kind" },
+    { "from": "find.door_opens_to", "to": "walls.door_opens_to" },
+    { "from": "find.opening_names", "to": "walls.opening_names" },
+    { "from": "outline.curve", "to": "floor.outlines" },
+    { "from": "walls.building", "to": "shell.a" },
+    { "from": "floor.building", "to": "shell.b" },
+    { "from": "walls.building", "to": "rooms.building" },
+    { "from": "shell.list", "to": "parts.a" },
+    { "from": "rooms.building", "to": "parts.b" },
+    { "from": "parts.list", "to": "house.parts" },
+    { "from": "plan.drawing", "to": "overlay.a" },
+    { "from": "find.marks", "to": "overlay.b" },
+    { "from": "overlay.list", "to": "marked.drawings" }
+  ],
+  "outputs": ["house.building", "marked.drawing", "find.report", "find.unsure", "rooms.areas_m2"]
+}

@@ -33,6 +33,7 @@ pub mod loops;
 pub mod nodes;
 pub mod optimize;
 pub mod panel;
+pub mod plan_walls;
 pub mod planes;
 pub mod random;
 pub mod registry;

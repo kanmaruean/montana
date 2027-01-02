@@ -282,7 +282,7 @@ struct Put<'a> {
 }
 
 /// A block met while a drawing is taken apart, and where it stands.
-pub(super) struct Placed<'d> {
+pub(crate) struct Placed<'d> {
     pub insert: &'d Insert,
     /// From the block's coordinates to the drawing's.
     pub to_drawing: DAffine2,
@@ -292,7 +292,7 @@ pub(super) struct Placed<'d> {
 
 /// Where the shapes of a flat drawing come from.
 #[derive(Default)]
-pub(super) struct Origins<'d> {
+pub(crate) struct Origins<'d> {
     pub placed: Vec<Placed<'d>>,
     /// For every shape, the entity of the drawing it is a part of, and the innermost block it is in.
     pub of: Vec<(usize, Option<usize>)>,
@@ -474,7 +474,7 @@ impl Drawing {
     }
 
     /// [`Drawing::flat_without`], and where each of its shapes comes from.
-    pub(super) fn flat_with_origins(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Origins<'_>) {
+    pub(crate) fn flat_with_origins(&self, hidden: &dyn Fn(&str) -> bool, tol: Option<f64>) -> (Drawing, Origins<'_>) {
         let (flat, origins, _) = self.taken_apart(hidden, tol, Some(Origins::default()), true);
         (flat, origins.unwrap_or_default())
     }
