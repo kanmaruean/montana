@@ -243,6 +243,42 @@ fn swings_tell_hinges_and_sides() {
 }
 
 #[test]
+fn doors_on_the_layer_of_the_walls_are_doors() {
+    // Everything on one layer, as many plans have it, named like walls or not.
+    for layer in ["A-WALL", "0"] {
+        let mut sketch = Sketch::default();
+        for e in room().0.entities {
+            sketch = sketch.put(layer, e.shape);
+        }
+        let found = sketch
+            .swing(layer, v(2000.0, 0.0), v(3000.0, 0.0), v(2000.0, 1000.0))
+            .find(spec());
+        let kinds: Vec<&str> = found.openings.iter().map(|o| o.kind).collect();
+        assert_eq!(
+            (found.walls.len(), kinds),
+            (4, vec!["door_left"]),
+            "{layer}"
+        );
+        assert!(found.doubts.is_empty(), "{layer}: {:?}", found.doubts);
+    }
+    // The faces of a tight round wall are no swings, so a line to its centre is no leaf.
+    let arc = |radius: f64| Shape::Arc {
+        center: v(0.0, 0.0),
+        radius,
+        start: 0.0,
+        end: FRAC_PI_2,
+    };
+    let found = Sketch::default()
+        .put("WALL", arc(1000.0))
+        .put("WALL", arc(1200.0))
+        .lines("WALL", &[[0.0, 0.0, 1000.0, 0.0]])
+        .find(spec());
+    assert_eq!(found.walls.len(), 1);
+    assert_eq!(found.left.len(), 1);
+    assert!(found.left[0][0].distance(found.left[0][1]) > 900.0);
+}
+
+#[test]
 fn doors_are_known_as_blocks_too() {
     // A leaf 1 wide, put in 1000 times larger and mirrored.
     let mut block = Sketch::default();
