@@ -27,6 +27,7 @@ pub(super) fn middles(group: &Group, spec: &PlanSpec) -> Lined {
         all.extend(
             t.spans
                 .iter()
+                .filter(|s| s[1] - s[0] > 1.0)
                 .map(|s| (strip(i, *s), [t.v - half, t.v + half])),
         );
     }
@@ -133,7 +134,13 @@ pub(super) fn glazed(
     let known = groups.len();
     let mut rows: Vec<(usize, f64, [f64; 2])> = Vec::new();
     for (a, b) in loose {
-        let fits = |g: &Group| matches!(g.frame, Frame::Straight(d) if d.perp_dot(b - a).abs() <= tol.min(0.01 * a.distance(b)));
+        let len = a.distance(b);
+        let fits = |g: &Group| {
+            matches!(
+                g.frame,
+                Frame::Straight(d) if d.perp_dot(b - a).abs() <= tol.min(0.01 * len).max(1e-6 * len)
+            )
+        };
         let g = groups.iter().position(fits).unwrap_or_else(|| {
             let d = (b - a).normalize();
             let d = if d.x < 0.0 || d.x == 0.0 && d.y < 0.0 {
@@ -212,7 +219,7 @@ pub(super) fn glazed(
             drawn: u.map(|u| [u; 2]),
             holes: vec![window],
             solid: u[1] - u[0],
-            known: [true; 2],
+            known: [false; 2],
             layered: false,
             hollow: None,
             closed: vec![(
@@ -273,9 +280,16 @@ fn room_side(frame: &Frame, u: [f64; 2], v: f64, plan: &Plan, spec: &PlanSpec) -
 /// How far a ray goes before it meets a line of a wall.
 pub(super) fn hit(plan: &Plan, from: DVec2, way: DVec2, most: f64) -> Option<f64> {
     const STEP: f64 = 3000.0;
+    if !(from.is_finite() && way.is_finite() && most.is_finite() && most > 0.0) {
+        return None;
+    }
+    let step = STEP.max(most / 512.0);
     let mut at = 0.0;
     while at < most {
-        let to = (at + STEP).min(most);
+        let to = (at + step).min(most);
+        if to <= at {
+            break;
+        }
         let (a, b) = (from + way * at, from + way * to);
         let nearest = plan
             .near_lines

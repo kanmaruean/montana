@@ -7,8 +7,8 @@ use std::f64::consts::{PI, TAU};
 
 use glam::DVec2;
 
-use super::PlanSpec;
 use super::gather::Plan;
+use super::{DrawnAs, PlanSpec};
 use crate::error::{CoreError, Result};
 
 /// The way lines run: straight, or round a centre. Places are `u` along and `v` across to the left.
@@ -166,9 +166,12 @@ pub(super) fn groups(plan: &Plan, spec: &PlanSpec) -> Vec<Group> {
         // The mean direction of what goes with the longest line, by length and long ones most.
         let mut angle = lines[i].0;
         let near = around(angle, &taken);
-        let weight = |j: usize| lines[j].1.powi(3);
+        let longest = lines[i].1.max(1e-9);
+        let weight = |j: usize| (lines[j].1 / longest).powi(3);
         let total: f64 = near.iter().map(|&(j, _)| weight(j)).sum();
-        angle += near.iter().map(|&(j, off)| off * weight(j)).sum::<f64>() / total;
+        if total > 0.0 {
+            angle += near.iter().map(|&(j, off)| off * weight(j)).sum::<f64>() / total;
+        }
         let mut members = around(angle, &taken);
         if !members.iter().any(|m| m.0 == i) {
             members.push((i, lines[i].0 - angle));
@@ -208,7 +211,9 @@ pub(super) fn groups(plan: &Plan, spec: &PlanSpec) -> Vec<Group> {
             (b.center.x / cell).floor() as i64,
             (b.center.y / cell).floor() as i64,
         );
-        let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (key.0 + i, key.1 + j)));
+        let near = (-1..=1).flat_map(|i| {
+            (-1..=1).filter_map(move |j| Some((key.0.checked_add(i)?, key.1.checked_add(j)?)))
+        });
         let same = near
             .filter_map(|k| at.get(&k))
             .flatten()
@@ -236,7 +241,10 @@ pub(super) fn groups(plan: &Plan, spec: &PlanSpec) -> Vec<Group> {
             piece(from, to.min(TAU));
         }
     }
-    for (center, mut pieces) in round.into_iter().filter(|r| r.1.len() > 1) {
+    for (center, mut pieces) in round
+        .into_iter()
+        .filter(|r| spec.drawn_as == DrawnAs::Middles || r.1.len() > 1)
+    {
         let at = pieces.iter().map(|p| p.v.abs()).fold(0.0, f64::max);
         pieces.iter_mut().for_each(|p| p.u = p.u.map(|t| t * at));
         out.push(Group {
@@ -361,11 +369,14 @@ pub(super) fn strips(
             coming += 1;
         }
         here.retain(|&i, _| tracks[i].spans[next[i] - 1][1] >= mid);
-        *work += here.len() + 1;
-        if *work > MOST_WORK {
-            return Err(CoreError::InvalidParameter(
+        *work = work.saturating_add(here.len() + 1);
+        let too_much = || {
+            CoreError::InvalidParameter(
                 "the plan has too many lines side by side to find walls among them; choose the layers with the walls in `wall_layers`".into(),
-            ));
+            )
+        };
+        if *work > MOST_WORK {
+            return Err(too_much());
         }
         let all: Vec<(usize, usize)> = here.iter().map(|(i, c)| (*i, *c)).collect();
         let mut found: Vec<Pair> = Vec::new();
@@ -390,13 +401,22 @@ pub(super) fn strips(
                     })
                     .collect()
             };
+            let cost = 4usize
+                .saturating_mul(stack.len())
+                .saturating_mul(stack.len());
             if filled.iter().any(|f| *f) {
-                *work += 4 * stack.len() * stack.len();
+                *work = work.saturating_add(cost);
+                if *work > MOST_WORK {
+                    return Err(too_much());
+                }
                 found.extend(divide(stack, tracks, &filled, spec, &mut shared));
             } else if let Some(k) = known.get(stack) {
                 found.extend(k);
             } else {
-                *work += 4 * stack.len() * stack.len();
+                *work = work.saturating_add(cost);
+                if *work > MOST_WORK {
+                    return Err(too_much());
+                }
                 let k = divide(stack, tracks, &[], spec, &mut shared);
                 found.extend(&k);
                 known.insert(stack.to_vec(), k);
@@ -439,19 +459,34 @@ fn divide(
 ) -> Vec<Pair> {
     let even = evenly_spaced(stack, tracks);
     if even.iter().any(|e| *e) {
-        let (rest, kept): (Vec<_>, Vec<_>) = stack
+        let kept: Vec<((usize, usize), usize)> = stack
             .iter()
             .enumerate()
             .filter(|(i, _)| !even[*i])
             .map(|(i, s)| (*s, i))
-            .unzip();
-        if rest.len() < 2 || !filled.is_empty() && kept.windows(2).any(|w| w[1] != w[0] + 1) {
+            .collect();
+        if kept.len() < 2 {
             return Vec::new();
         }
-        return rest
-            .chunk_by(|a, b| tracks[b.0].v - tracks[a.0].v <= spec.max_thickness + spec.tolerance)
-            .flat_map(|s| divide(s, tracks, &[], spec, shared))
-            .collect();
+        let mut out = Vec::new();
+        for chunk in kept.chunk_by(|a, b| {
+            tracks[b.0.0].v - tracks[a.0.0].v <= spec.max_thickness + spec.tolerance
+        }) {
+            if chunk.len() < 2 {
+                continue;
+            }
+            let sub_stack: Vec<(usize, usize)> = chunk.iter().map(|c| c.0).collect();
+            let sub_filled: Vec<bool> = if filled.is_empty() {
+                Vec::new()
+            } else {
+                chunk
+                    .windows(2)
+                    .map(|w| (w[0].1..w[1].1).all(|m| filled[m]))
+                    .collect()
+            };
+            out.extend(divide(&sub_stack, tracks, &sub_filled, spec, shared));
+        }
+        return out;
     }
     let n = stack.len();
     let v = |i: usize| tracks[stack[i].0].v;

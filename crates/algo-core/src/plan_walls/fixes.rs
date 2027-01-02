@@ -125,7 +125,7 @@ pub(super) fn read(
     let near = place(who).map(|p| p - look.plan.origin);
     let on_wall = |p: DVec2| -> Option<(&Wall, f64)> {
         let off = |w: &Wall| {
-            let q = w.axis.place(p);
+            let q = w.place(p);
             let past = (w.s[0] - q.x).max(q.x - w.s[1]).max(0.0);
             (
                 past.hypot((q.y.abs() - 0.5 * w.thickness).max(0.0)),
@@ -138,7 +138,7 @@ pub(super) fn read(
             .map(|w| (off(w), w))
             .min_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
         best.filter(|(o, _)| o.0 <= REACH)
-            .map(|(_, w)| (w, w.axis.place(p).x))
+            .map(|(_, w)| (w, w.place(p).x))
     };
 
     if let Some(rest) = what.strip_prefix("add ") {
@@ -175,16 +175,16 @@ pub(super) fn read(
         })?;
         let off = |run: usize| {
             let w = look.wall(run, None);
-            let q = w.axis.place(p);
+            let q = w.place(p);
             (w.s[0] - q.x)
                 .max(q.x - w.s[1])
                 .max(0.0)
                 .hypot((q.y.abs() - 0.5 * w.thickness).max(0.0))
         };
         let best = plain
-            .dropped
+            .dropped_runs
             .iter()
-            .map(|d| (off(d.0), d.0))
+            .map(|&r| (off(r), r))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let (_, run) = best.filter(|b| b.0 <= REACH).ok_or_else(|| {
             wrong(format!(
@@ -202,7 +202,7 @@ pub(super) fn read(
                 .iter()
                 .flat_map(|w| w.holes.iter().map(move |h| (w, h)))
                 .find(|(w, h)| {
-                    let q = w.axis.place(p);
+                    let q = w.place(p);
                     q.x >= h.u[0] && q.x <= h.u[1] && q.y.abs() <= 0.5 * w.thickness + REACH
                 });
             match hole {

@@ -991,3 +991,235 @@ fn scribbles_give_the_same_twice_and_never_fail() {
         }
     }
 }
+
+#[test]
+fn openings_on_perpendicular_walls_do_not_cancel_each_other() {
+    // Vertical wall along x = 0 with a 4 m window centered at (0, 2000), and a horizontal wall
+    // along y = 2000 across a 1.3 m corridor with a 900 mm door centered at (2250, 2000).
+    let sketch = Sketch::default()
+        .lines(
+            "A-WALL",
+            &[
+                [-100.0, -1000.0, -100.0, 0.0],
+                [100.0, -1000.0, 100.0, 0.0],
+                [-100.0, 0.0, 100.0, 0.0],
+                [-100.0, 4000.0, -100.0, 5000.0],
+                [100.0, 4000.0, 100.0, 5000.0],
+                [-100.0, 4000.0, 100.0, 4000.0],
+                // Horizontal wall starting at x = 1400 (1300 mm corridor from vertical wall)
+                [1400.0, 1900.0, 1800.0, 1900.0],
+                [1400.0, 2100.0, 1800.0, 2100.0],
+                [1400.0, 1900.0, 1400.0, 2100.0],
+                [2700.0, 1900.0, 5000.0, 1900.0],
+                [2700.0, 2100.0, 5000.0, 2100.0],
+                [1800.0, 1900.0, 1800.0, 2100.0],
+                [2700.0, 1900.0, 2700.0, 2100.0],
+            ],
+        )
+        .lines(
+            "A-GLAZ",
+            &[[-20.0, 0.0, -20.0, 4000.0], [20.0, 0.0, 20.0, 4000.0]],
+        )
+        .swing(
+            "A-DOOR",
+            v(1800.0, 2100.0),
+            v(2700.0, 2100.0),
+            v(1800.0, 3000.0),
+        );
+    let found = sketch.find(spec());
+    assert_eq!(found.openings.len(), 2, "{:#?}", found.openings);
+    assert!(found.openings.iter().any(|o| o.kind == "window"));
+    assert!(found.openings.iter().any(|o| o.kind == "door_left"));
+    says_nothing_of(&found, "two openings lie on each other");
+}
+
+#[test]
+fn overlapping_double_door_leaves_in_continuous_wall_merge() {
+    // Wall drawn right through a double door whose two leaves overlap by 20 mm at the middle.
+    let sketch = Sketch::default()
+        .lines(
+            "A-WALL",
+            &[[0.0, 0.0, 6000.0, 0.0], [0.0, 200.0, 6000.0, 200.0]],
+        )
+        .swing(
+            "A-DOOR",
+            v(2000.0, 200.0),
+            v(2760.0, 200.0),
+            v(2000.0, 960.0),
+        )
+        .swing(
+            "A-DOOR",
+            v(3500.0, 200.0),
+            v(2740.0, 200.0),
+            v(3500.0, 960.0),
+        );
+    let found = sketch.find(spec());
+    assert_eq!(found.openings.len(), 1, "{:#?}", found.openings);
+    assert_eq!(found.openings[0].kind, "door_double");
+    assert!((found.openings[0].width - 1500.0).abs() < 1.0);
+}
+
+#[test]
+fn extreme_arcs_lines_and_rooms_never_panic_or_hang() {
+    // Huge-radius arc in DrawnAs::Middles (used to cancel acos(1 - 5/r) to 0 and OOM).
+    let huge_arc = Sketch::default().put(
+        "WALL",
+        Shape::Arc {
+            center: v(0.0, 0.0),
+            radius: 1e18,
+            start: 0.0,
+            end: 1e-3,
+        },
+    );
+    let found = huge_arc.find(PlanSpec {
+        drawn_as: DrawnAs::Middles,
+        line_thickness: 200.0,
+        ..spec()
+    });
+    assert!(found.walls.iter().all(|w| w.line.len() <= 2049));
+
+    // Faraway room point (used to loop forever in single::hit) and huge stray window line
+    // (used to OOM Near::add_line).
+    let single_room = Sketch::default()
+        .ring(
+            "WALL",
+            &[[0.0, 0.0], [6000.0, 0.0], [6000.0, 4000.0], [0.0, 4000.0]],
+        )
+        .lines("A-GLAZ", &[[0.0, 1e12, 1e12, 1e12]]);
+    let found = single_room.find(PlanSpec {
+        line_thickness: 150.0,
+        rooms: vec![v(1e20, 1e20)],
+        ..spec()
+    });
+    assert!(found.walls.iter().all(|w| w.thickness.is_finite()));
+
+    // Non-finite room/area inputs are rejected cleanly.
+    assert!(
+        plan_walls(
+            Some(&room().0),
+            &[],
+            &PlanSpec {
+                rooms: vec![v(f64::NAN, 0.0)],
+                ..spec()
+            },
+        )
+        .is_err()
+    );
+
+    // Huge-coordinate arc center relative to origin (debug overflow guard in strips.rs).
+    let far_arc = Sketch::default()
+        .lines(
+            "WALL",
+            &[[0.0, 0.0, 4000.0, 0.0], [0.0, 200.0, 4000.0, 200.0]],
+        )
+        .put(
+            "WALL",
+            Shape::Arc {
+                center: v(1e25, 1e25),
+                radius: 500.0,
+                start: 0.0,
+                end: 1.0,
+            },
+        );
+    assert!(plan_walls(Some(&far_arc.0), &[], &spec()).is_ok());
+
+    // Non-finite ellipse end angle does not poison the wall with NaN.
+    let nan_ellipse = Sketch::default()
+        .lines(
+            "WALL",
+            &[[0.0, 0.0, 4000.0, 0.0], [0.0, 200.0, 4000.0, 200.0]],
+        )
+        .put(
+            "WALL",
+            Shape::Ellipse {
+                center: v(0.0, 0.0),
+                major: v(1000.0, 0.0),
+                ratio: 1.0,
+                start: 0.0,
+                end: f64::NAN,
+            },
+        );
+    let found = nan_ellipse.find(spec());
+    assert_eq!(found.walls.len(), 1);
+}
+
+#[test]
+fn filled_plan_with_stairs_and_round_wall_in_middles_work() {
+    // Two filled walls with 6 evenly-spaced stair treads in the same vertical stack.
+    let mut sketch = Sketch::default()
+        .put(
+            "WALL",
+            Shape::Fill(Fill::solid(vec![path(&[
+                [0.0, 0.0],
+                [6000.0, 0.0],
+                [6000.0, 200.0],
+                [0.0, 200.0],
+            ])])),
+        )
+        .put(
+            "WALL",
+            Shape::Fill(Fill::solid(vec![path(&[
+                [0.0, 1200.0],
+                [6000.0, 1200.0],
+                [6000.0, 1400.0],
+                [0.0, 1400.0],
+            ])])),
+        );
+    for k in 0..6 {
+        let y = 300.0 + k as f64 * 150.0;
+        sketch = sketch.lines("WALL", &[[1000.0, y, 3000.0, y]]);
+    }
+    let found = sketch.find(spec());
+    has(&found, [0.0, 100.0], [6000.0, 100.0], 200.0);
+    has(&found, [0.0, 1300.0], [6000.0, 1300.0], 200.0);
+
+    // Single arc in DrawnAs::Middles becomes a round wall.
+    let round_mid = Sketch::default().put(
+        "WALL",
+        Shape::Arc {
+            center: v(0.0, 0.0),
+            radius: 3000.0,
+            start: 0.0,
+            end: FRAC_PI_2,
+        },
+    );
+    let found = round_mid.find(PlanSpec {
+        drawn_as: DrawnAs::Middles,
+        line_thickness: 200.0,
+        ..spec()
+    });
+    assert_eq!(found.walls.len(), 1);
+    assert!((found.walls[0].thickness - 200.0).abs() < 0.01);
+}
+
+#[test]
+fn glazed_wall_works_at_zero_tolerance() {
+    let sketch = Sketch::default()
+        .lines(
+            "WALLS",
+            &[
+                [0.0, 0.0, 0.0, 5000.0],
+                [300.0, 0.0, 300.0, 4700.0],
+                [0.0, 5000.0, 300.0, 5000.0],
+                [0.0, 0.0, 300.0, 0.0],
+                [4300.0, 0.0, 4300.0, 5000.0],
+                [4000.0, 0.0, 4000.0, 4700.0],
+                [4300.0, 5000.0, 4000.0, 5000.0],
+                [4300.0, 0.0, 4000.0, 0.0],
+            ],
+        )
+        .lines(
+            "WINDOWS",
+            &[
+                [300.0, 4700.0, 4000.0, 4700.0],
+                [300.0, 4850.0, 4000.0, 4850.0],
+                [300.0, 5000.0, 4000.0, 5000.0],
+            ],
+        );
+    let found = sketch.find(PlanSpec {
+        tolerance: 0.0,
+        ..spec()
+    });
+    assert_eq!((found.walls.len(), found.openings.len()), (3, 1));
+    assert_eq!(found.openings[0].kind, "window");
+}

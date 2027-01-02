@@ -194,6 +194,14 @@ impl PlanSpec {
                 "walls drawn as one line have no thickness: give it in `line_thickness_mm`",
             ));
         }
+        if !self.rooms.iter().all(|p| p.is_finite()) {
+            return Err(bad("`rooms` must have finite coordinates"));
+        }
+        if !self.area.is_empty()
+            && (self.area.len() < 3 || !self.area.iter().all(|p| p.is_finite()))
+        {
+            return Err(bad("`area` must be a closed curve around the plan"));
+        }
         Ok(())
     }
 }
@@ -263,6 +271,8 @@ struct Solved {
     walls: Vec<Wall>,
     /// Runs that became no walls, and why that is worth saying.
     dropped: Vec<(usize, String)>,
+    /// Every run left out as standing away from other walls, for `keep` in `fixes`.
+    dropped_runs: Vec<usize>,
     checked: Checked,
 }
 
@@ -578,12 +588,14 @@ impl<'a> Look<'a> {
         };
         let at = |u: f64| g.frame.point(u, center + slope * (u - mid));
         let (a, b) = (at(r.u[0]), at(r.u[1]));
+        let unit = (g.frame.point(1.0, 0.0) - g.frame.point(0.0, 0.0)).normalize();
         let along = if slope == 0.0 {
-            (g.frame.point(1.0, 0.0) - g.frame.point(0.0, 0.0)).normalize()
+            unit
         } else {
-            (b - a).normalize()
+            (b - a).normalize_or(unit)
         };
-        let s = |u: f64| u - r.u[0];
+        let scale = (1.0 + slope * slope).sqrt();
+        let s = |u: f64| (u - r.u[0]) * scale;
         Wall {
             run: i,
             part: 0,
@@ -613,6 +625,7 @@ impl<'a> Look<'a> {
         let (mut kept, weak): (Vec<usize>, Vec<usize>) =
             there.into_iter().partition(|&i| self.is_strong(i));
         let mut dropped: Vec<(usize, String)> = Vec::new();
+        let mut dropped_runs: Vec<usize> = Vec::new();
         // Short pieces are walls where they go on from one and lie in none.
         let mut walls: Vec<Wall> = kept.iter().map(|&i| wall(i)).collect();
         joints::join(&mut walls, tol);
@@ -620,7 +633,7 @@ impl<'a> Look<'a> {
         for i in weak {
             let own = wall(i);
             let covers = walls[..strong].iter().any(|w| {
-                let p = w.axis.place(own.middle());
+                let p = w.place(own.middle());
                 p.x > w.s[0] - 1.0 && p.x < w.s[1] + 1.0 && p.y.abs() < 0.5 * w.thickness + 1.0
             });
             if covers {
@@ -689,6 +702,7 @@ impl<'a> Look<'a> {
                     dropped.push((walls[k].run, format!("{what} away from all other walls: furniture, a column or a low wall? Left out; `keep` in `fixes` makes walls of them")));
                 }
             }
+            dropped_runs.extend(&out);
             kept.retain(|i| !out.contains(i));
             walls = kept.iter().map(|&i| wall(i)).collect();
         }
@@ -699,6 +713,7 @@ impl<'a> Look<'a> {
         Ok(Solved {
             walls,
             dropped,
+            dropped_runs,
             checked,
         })
     }
@@ -754,17 +769,7 @@ impl<'a> Look<'a> {
                     },
                 ));
             }
-            let line = match w.axis {
-                Axis::Line { .. } => w.s.to_vec(),
-                // Chords that stay within 5 mm of the arc.
-                Axis::Arc { radius, .. } => {
-                    let step = 2.0 * (1.0 - (5.0 / radius).min(0.5)).acos() * radius;
-                    let n = (w.length() / step).ceil().max(1.0) as usize;
-                    (0..=n)
-                        .map(|i| w.s[0] + w.length() * i as f64 / n as f64)
-                        .collect()
-                }
-            };
+            let line = w.axis.places(w.s);
             if w.axis.is_round() && line.len() > 2 {
                 doubts.push(Doubt {
                     at: w.middle() + o,
@@ -792,9 +797,10 @@ impl<'a> Look<'a> {
             });
         }
         doubts.sort_by(|a, b| {
-            ((-a.at.y / 1000.0).round(), a.at.x)
-                .partial_cmp(&((-b.at.y / 1000.0).round(), b.at.x))
-                .unwrap_or(std::cmp::Ordering::Equal)
+            (-a.at.y / 1000.0)
+                .round()
+                .total_cmp(&(-b.at.y / 1000.0).round())
+                .then(a.at.x.total_cmp(&b.at.x))
         });
         let left: Vec<[DVec2; 2]> = solved
             .checked

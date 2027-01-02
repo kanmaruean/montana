@@ -42,16 +42,7 @@ fn pieces(walls: &[Wall]) -> (Building, Vec<usize>) {
     };
     let mut of = Vec::new();
     for (i, w) in walls.iter().enumerate() {
-        let places: Vec<f64> = match w.axis {
-            Axis::Line { .. } => w.s.to_vec(),
-            Axis::Arc { radius, .. } => {
-                let step = 2.0 * (1.0 - (5.0 / radius).min(0.5)).acos() * radius;
-                let n = (w.length() / step).ceil().max(1.0) as usize;
-                (0..=n)
-                    .map(|k| w.s[0] + w.length() * k as f64 / n as f64)
-                    .collect()
-            }
-        };
+        let places = w.axis.places(w.s);
         for p in places.windows(2) {
             out.walls.push(building::Wall {
                 ends: [w.axis.at(p[0]).extend(0.0), w.axis.at(p[1]).extend(0.0)],
@@ -126,14 +117,18 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
     }
 
     // Where two walls still lie in one line, an opening could end up in either: one of the two goes.
-    let mut placed: Vec<(usize, DVec2, f64)> = Vec::new();
+    let mut placed: Vec<(usize, DVec2, DVec2, f64)> = Vec::new();
     for (i, w) in walls.iter_mut().enumerate() {
         let axis = w.axis;
         w.holes.retain(|h| {
-            let (at, half) = (axis.at(0.5 * (h.u[0] + h.u[1])), 0.5 * (h.u[1] - h.u[0]));
-            let same = |o: &(usize, DVec2, f64)| {
+            let mid = 0.5 * (h.u[0] + h.u[1]);
+            let (at, along, half) = (axis.at(mid), axis.along(mid), 0.5 * (h.u[1] - h.u[0]));
+            let same = |o: &(usize, DVec2, DVec2, f64)| {
                 let q = axis.place(o.1) - axis.place(at);
-                o.0 != i && q.y.abs() < 1.0 && q.x.abs() < half + o.2
+                o.0 != i
+                    && o.2.perp_dot(along).abs() < 0.05
+                    && q.y.abs() < 1.0
+                    && q.x.abs() < half + o.3
             };
             if placed.iter().any(same) {
                 doubts.push((
@@ -142,7 +137,7 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
                 ));
                 return false;
             }
-            placed.push((i, at, half));
+            placed.push((i, at, along, half));
             true
         });
     }
@@ -150,11 +145,12 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
     // Which parts of the lines lie on or in no wall.
     let mut near = Near::new(plan_cell(plan));
     let far = tol.max(1.0) + 1.0;
+    let round: Vec<bool> = of.iter().map(|&i| walls[i].axis.is_round()).collect();
     for (i, o) in outlines.iter().enumerate() {
         let (lo, hi) = bounds(o);
-        near.add_box(i as u32, lo - far, hi + far);
+        let pad = if round[i] { far + 6.0 } else { far };
+        near.add_box(i as u32, lo - pad, hi + pad);
     }
-    let round: Vec<bool> = of.iter().map(|&i| walls[i].axis.is_round()).collect();
     // The space a door swings through, on whichever layer its leaf is drawn.
     let doors: Vec<(Axis, [f64; 2], [f64; 2])> = walls
         .iter()
@@ -197,18 +193,14 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
     let wall_lines: Vec<(DVec2, DVec2)> = plan
         .lines
         .iter()
-        .filter(|l| l.wall && !l.hint.door && !l.hint.window)
+        .filter(|l| l.wall && !l.hint.door && !l.hint.window && !of_door(l.a, l.b))
         .map(|l| (l.a, l.b))
         .collect();
-    let mut total: f64 = wall_lines.iter().map(|(a, b)| a.distance(*b)).sum();
+    let total: f64 = wall_lines.iter().map(|(a, b)| a.distance(*b)).sum();
     let step = (total / MOST_SPOTS).max(20.0);
     let mut left: Vec<[DVec2; 2]> = Vec::new();
     for &(a, b) in &wall_lines {
         let length = a.distance(b);
-        if of_door(a, b) {
-            total -= length;
-            continue;
-        }
         let n = (length / step).ceil().max(1.0) as usize;
         let mut open: Option<f64> = None;
         for k in 0..=n {
@@ -255,7 +247,7 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
         })
         .map(|l| [l.a, l.b])
         .collect();
-    let mut seats = Near::new(1000.0);
+    let mut seats = Near::new(plan_cell(plan));
     loose
         .iter()
         .enumerate()
@@ -275,6 +267,10 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
         );
     }
     let of = super::grouped(loose.len(), &links);
+    let mut counts = vec![0usize; loose.len()];
+    for &g in &of {
+        counts[g] += 1;
+    }
     let mut said = 0;
     for (i, l) in loose
         .iter()
@@ -282,8 +278,7 @@ pub(super) fn check(walls: &mut [Wall], plan: &Plan, spec: &PlanSpec) -> Result<
         .filter(|(i, _)| of[*i] == *i)
         .map(|(i, _)| (i, loose[i]))
     {
-        let n = of.iter().filter(|g| **g == i).count();
-        if n >= 2 && said < MOST_GROUPS {
+        if counts[i] >= 2 && said < MOST_GROUPS {
             doubts.push((
                 l[0].midpoint(l[1]),
                 "a window is drawn, but no wall was found that it stands in".into(),
@@ -365,7 +360,10 @@ fn left_over(left: &[[DVec2; 2]], plan: &Plan, spec: &PlanSpec) -> Vec<(DVec2, S
             });
         if let Some((j, apart)) = partner {
             (paired[i], paired[j]) = (true, true);
-            out.push((left[i][0].midpoint(left[j][1]), format!(
+            let at = left[i][0]
+                .midpoint(left[i][1])
+                .midpoint(left[j][0].midpoint(left[j][1]));
+            out.push((at, format!(
                 "two lines {apart:.0} mm apart that became no wall: if it is one, `max_thickness_mm` has to be {:.0} or more", apart.ceil()
             )));
         }

@@ -148,7 +148,16 @@ impl Near {
 
     pub fn add_line(&mut self, id: u32, a: DVec2, b: DVec2) {
         let (a, b) = if a.x <= b.x { (a, b) } else { (b, a) };
-        let (first, last) = (self.cell_of(a).0, self.cell_of(b).0);
+        let (across, up, _) = self.over(a.min(b), a.max(b));
+        let span = across[1]
+            .saturating_sub(across[0])
+            .saturating_add(up[1].saturating_sub(up[0]))
+            .saturating_add(2);
+        if span > MOST_CELLS {
+            self.large.push(id);
+            return;
+        }
+        let (first, last) = (across[0], across[1]);
         for i in first..=last {
             // The part of the line over this column of cells.
             let at = |x: f64| {
@@ -161,7 +170,7 @@ impl Near {
             let ys = if first == last {
                 [a.y, b.y]
             } else {
-                [at(i as f64 * self.cell), at((i + 1) as f64 * self.cell)]
+                [at(i as f64 * self.cell), at((i as f64 + 1.0) * self.cell)]
             };
             let rows = ys.map(|y| (y / self.cell).floor() as i64);
             for j in rows[0].min(rows[1])..=rows[0].max(rows[1]) {
@@ -486,22 +495,26 @@ impl Plan {
             let dashed = linetype.pattern().iter().any(|d| *d < 0.0);
             // What a block for a door or window draws is no wall, whatever layer it is on.
             let wall = part == Part::Walls && !block.door && !block.window;
-            if wall && dashed && !matches!(e.shape, Shape::Fill(_) | Shape::Hatch(_)) {
+            if wall
+                && dashed
+                && !matches!(e.shape, Shape::Fill(_) | Shape::Hatch(_) | Shape::Solid(_))
+            {
                 plan.dashed += 1;
             }
-            let before = (plan.lines.len(), plan.bows.len(), plan.fills.len());
-            plan.add(
-                &e.shape,
-                wall && !dashed,
-                wall || part == Part::Fills,
-                hint,
-                spec,
+            let before = (
+                plan.lines.len(),
+                plan.bows.len(),
+                plan.fills.len(),
+                plan.triangles.len(),
             );
+            let fills = (wall || part == Part::Fills) && !block.door && !block.window;
+            plan.add(&e.shape, wall && !dashed, fills, hint, spec);
             let grown = plan.lines[before.0..].iter().any(|l| l.wall)
                 || plan.bows[before.1..].iter().any(|b| b.wall)
-                || plan.fills.len() > before.2;
+                || plan.fills.len() > before.2
+                || plan.triangles.len() > before.3;
             used[e.layer] |= grown;
-            if plan.lines.len() + plan.bows.len() > MOST_LINES {
+            if plan.lines.len() + plan.bows.len() + plan.triangles.len() > MOST_LINES {
                 return Err(CoreError::InvalidParameter(format!(
                     "the plan has more than {MOST_LINES} lines; choose the layers with the walls in `wall_layers`, or read fewer layers with `import_dxf`"
                 )));
@@ -520,19 +533,31 @@ impl Plan {
                 closed: c.is_closed(),
             };
             plan.add_path(&path, true, Hint::default());
+            if plan.lines.len() + plan.bows.len() > MOST_LINES {
+                return Err(CoreError::InvalidParameter(format!(
+                    "the plan has more than {MOST_LINES} lines; choose the layers with the walls in `wall_layers`, or read fewer layers with `import_dxf`"
+                )));
+            }
         }
         plan.settle(&spec.area);
         Ok(plan)
     }
 
     fn line(&mut self, a: DVec2, b: DVec2, wall: bool, hint: Hint) {
-        if a.is_finite() && b.is_finite() && a.distance_squared(b) > 1e-6 {
+        let d2 = a.distance_squared(b);
+        if a.is_finite() && b.is_finite() && d2.is_finite() && d2 > 1e-6 {
             self.lines.push(Line { a, b, wall, hint });
         }
     }
 
     fn bow(&mut self, center: DVec2, radius: f64, start: f64, sweep: f64, wall: bool, hint: Hint) {
-        if center.is_finite() && radius.is_finite() && radius > 1.0 && sweep.abs() > 1e-6 {
+        if center.is_finite()
+            && radius.is_finite()
+            && start.is_finite()
+            && sweep.is_finite()
+            && radius > 1.0
+            && sweep.abs() > 1e-6
+        {
             let (start, sweep) = if sweep < 0.0 {
                 (start + sweep, -sweep)
             } else {
@@ -551,7 +576,7 @@ impl Plan {
 
     fn add_path(&mut self, path: &Path, wall: bool, hint: Hint) {
         for (a, b, bulge) in path.segments() {
-            if bulge == 0.0 {
+            if bulge.abs() < 1e-6 {
                 self.line(a, b, wall, hint);
             } else if a != b {
                 let sweep = 4.0 * bulge.atan();
@@ -650,7 +675,12 @@ impl Plan {
             area(l).abs() * if depth % 2 == 1 { -1.0 } else { 1.0 }
         };
         let filled: f64 = loops.iter().enumerate().map(signed).sum();
-        if filled <= 0.0 || 2.0 * filled / around > spec.max_thickness || filled < 400.0 {
+        if !filled.is_finite()
+            || !around.is_finite()
+            || filled <= 0.0
+            || 2.0 * filled / around > spec.max_thickness
+            || filled < 400.0
+        {
             return;
         }
         let key = |p: DVec2| ((p.x * 100.0).round() as i64, (p.y * 100.0).round() as i64);
@@ -767,7 +797,8 @@ impl Plan {
         let key = |p: DVec2| ((p.x * 100.0).round() as i64, (p.y * 100.0).round() as i64);
         let mut sides: BTreeMap<_, (usize, DVec2, DVec2, Hint)> = BTreeMap::new();
         for (t, hint) in std::mem::take(&mut self.triangles) {
-            if area(&t).abs() < 400.0 || !t.iter().all(|p| p.is_finite()) {
+            let a = area(&t).abs();
+            if !t.iter().all(|p| p.is_finite()) || !a.is_finite() || a < 400.0 {
                 continue;
             }
             for i in 0..3 {
@@ -814,13 +845,21 @@ impl Plan {
         if !lo.is_finite() || !hi.is_finite() {
             return;
         }
-        let o = (0.5 * (lo + hi)).round();
+        let o = (0.5 * lo + 0.5 * hi).round();
+        if !o.is_finite() {
+            return;
+        }
         self.origin = o;
         for l in &mut self.lines {
             (l.a, l.b) = (l.a - o, l.b - o);
         }
         self.bows.iter_mut().for_each(|b| b.center -= o);
-        let cell = ((hi - lo).max_element() / 2000.0).max(500.0);
+        let span = (hi - lo).max_element();
+        let cell = if span.is_finite() {
+            (span / 2000.0).max(500.0)
+        } else {
+            500.0
+        };
         self.near_lines = Near::new(cell);
         for (i, l) in self.lines.iter().enumerate() {
             self.near_lines.add_line(i as u32, l.a, l.b);
@@ -854,7 +893,7 @@ impl Plan {
     /// whatever layer they are on.
     fn find_leaves(&mut self) {
         let mut leaves = Vec::new();
-        for b in self.bows.iter().filter(|b| b.could_be_door()) {
+        for b in self.bows.iter().filter(|b| !b.wall && b.could_be_door()) {
             for end in b.ends() {
                 let way = (end - b.center) / b.radius;
                 let (lo, hi) = (b.center.min(end) - OFF_LEAF, b.center.max(end) + OFF_LEAF);

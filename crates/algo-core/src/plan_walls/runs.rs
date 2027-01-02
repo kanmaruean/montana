@@ -365,7 +365,11 @@ impl Finder<'_> {
                     }
                     inside.into_iter().for_each(|i| used[i] = true);
                     used[k] = true;
-                    run.u[end] = strips[k].u[end];
+                    run.u[end] = if end == 1 {
+                        run.u[1].max(strips[k].u[1])
+                    } else {
+                        run.u[0].min(strips[k].u[0])
+                    };
                     run.solid += length(k);
                     run.layered |= strips[k].layered;
                     run.hollow = run.hollow.or(strips[k].hollow);
@@ -796,6 +800,15 @@ impl Finder<'_> {
                 let meets = (other.u[0] - u[1]).abs() < 100.0 || (other.u[1] - u[0]).abs() < 100.0;
                 if other.said == Said::Swing && meets {
                     self.swings[i].used = true;
+                    if other.what == What::Door
+                        && other.hinge_low != h.hinge_low
+                        && other.left == h.left
+                        && ((other.u[1] - u[0]).abs() < 100.0 && other.hinge_low
+                            || (other.u[0] - u[1]).abs() < 100.0 && !other.hinge_low)
+                    {
+                        other.what = What::Doors;
+                        other.u = [other.u[0].min(u[0]), other.u[1].max(u[1])];
+                    }
                 }
                 continue;
             }
@@ -877,23 +890,27 @@ impl Finder<'_> {
                 .map(|w| ([w[0], w[1]], set([w[0], w[1]])))
                 .collect();
             let alike = |a: &BTreeSet<i64>, b: &BTreeSet<i64>| {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1)
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 1)
             };
             let (first, last) = (&parts[0].1, &parts[parts.len() - 1].1);
             let usual = if alike(first, last) {
                 first.clone()
             } else {
-                let length = |p: &BTreeSet<i64>| -> f64 {
-                    parts
-                        .iter()
-                        .filter(|q| alike(&q.1, p))
-                        .map(|q| q.0[1] - q.0[0])
-                        .sum()
-                };
+                let lengths: Vec<f64> = parts
+                    .iter()
+                    .map(|p| {
+                        parts
+                            .iter()
+                            .filter(|q| alike(&q.1, &p.1))
+                            .map(|q| q.0[1] - q.0[0])
+                            .sum()
+                    })
+                    .collect();
                 parts
                     .iter()
-                    .max_by(|a, b| length(&a.1).total_cmp(&length(&b.1)))
-                    .map(|p| p.1.clone())
+                    .zip(lengths)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(p, _)| p.1.clone())
                     .unwrap_or_default()
             };
             if parts.len() > 1 {
@@ -987,14 +1004,12 @@ impl Finder<'_> {
             gap
         };
         let hole = self.unhung(&around, of, v);
-        if hole.is_none()
-            && plain
-            && gap[1] - gap[0] <= PLAIN_AT_END
-            && self.spec.plain_gaps == PlainGaps::Opening
-        {
+        let allow_plain =
+            plain && gap[1] - gap[0] <= PLAIN_AT_END && self.spec.plain_gaps == PlainGaps::Opening;
+        if hole.is_none() && allow_plain {
             return Some(vec![Hole::new(gap, What::Passage, Said::Nothing)]);
         }
-        hole.filter(|h| h.what != What::Passage || h.said == Said::Name)
+        hole.filter(|h| h.what != What::Passage || h.said == Said::Name || allow_plain)
             .map(|h| vec![h])
     }
 }

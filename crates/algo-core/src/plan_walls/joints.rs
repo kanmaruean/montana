@@ -74,6 +74,26 @@ impl Axis {
         matches!(self, Self::Arc { .. })
     }
 
+    /// Places along the axis over `s`, with round walls cut into chords within 5 mm of the arc.
+    pub fn places(&self, s: [f64; 2]) -> Vec<f64> {
+        const MAX_CHORDS: usize = 2048;
+        match *self {
+            Self::Line { .. } => s.to_vec(),
+            Self::Arc { radius, .. } => {
+                let length = (s[1] - s[0]).max(0.0);
+                let step = 4.0 * (2.5 / radius).min(0.25).sqrt().asin() * radius;
+                let n = if step > 0.0 && length.is_finite() {
+                    (length / step).ceil().clamp(1.0, MAX_CHORDS as f64) as usize
+                } else {
+                    1
+                };
+                (0..=n)
+                    .map(|i| s[0] + length * i as f64 / n as f64)
+                    .collect()
+            }
+        }
+    }
+
     /// Where two cross, as places on both.
     fn meets(&self, other: &Self) -> Vec<(f64, f64)> {
         match (*self, *other) {
@@ -127,6 +147,18 @@ impl Wall {
         self.axis.at(0.5 * (self.s[0] + self.s[1]))
     }
 
+    /// Where `p` lies along and across this wall, wrapping round arcs wider than 315 degrees.
+    pub fn place(&self, p: DVec2) -> DVec2 {
+        let mut q = self.axis.place(p);
+        if let Axis::Arc { radius, .. } = self.axis
+            && q.x < self.s[0]
+            && q.x + TAU * radius <= self.s[1] + 1e-6
+        {
+            q.x += TAU * radius;
+        }
+        q
+    }
+
     fn sign(end: usize) -> f64 {
         if end == 1 { 1.0 } else { -1.0 }
     }
@@ -154,7 +186,13 @@ pub(super) fn meetings(walls: &[Wall], i: usize, end: usize, tol: f64, reach: f6
         if j == i || w.run == o.run {
             continue;
         }
-        for (s, on_other) in w.axis.meets(&o.axis) {
+        for (s, mut on_other) in w.axis.meets(&o.axis) {
+            if let Axis::Arc { radius, .. } = o.axis
+                && on_other < o.s[0]
+                && on_other + TAU * radius <= o.s[1] + 1e-6
+            {
+                on_other += TAU * radius;
+            }
             let (d, e) = (w.axis.along(s), o.axis.along(on_other));
             let (sin, cos) = (d.perp_dot(e).abs(), d.dot(e).abs());
             if sin < MIN_SIN {
@@ -273,7 +311,8 @@ pub(super) fn part_crossings(walls: &mut Vec<Wall>) {
             if i != j && !walls[i].axis.is_round() && !walls[j].axis.is_round() {
                 let (w, o) = (&walls[i], &walls[j]);
                 let through = |w: &Wall, s: f64, other: f64| {
-                    s > w.s[0] + 0.6 * other && s < w.s[1] - 0.6 * other
+                    let margin = (0.6 * other).max(1.1);
+                    s > w.s[0] + margin && s < w.s[1] - margin
                 };
                 let crossing = w
                     .axis
