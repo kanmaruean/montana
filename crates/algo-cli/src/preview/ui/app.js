@@ -230,6 +230,7 @@ const S = {
   toastTimer: 0,
   fittedOnce: false,
   lastResult: null,
+  checking: false,      // the big meshes of a model on show are being checked
   draftShown: false,    // the view shows a coarse model from a slider drag, to be redrawn in full
   sendAll: false,       // ask for every layer's arrays, not only those the viewer lacks
 };
@@ -1128,7 +1129,7 @@ const releaseField = () => {
   if (!S.fieldDown) return;
   S.fieldDown = null;
   flushRenders();
-  // A drag drew coarse solids: run again in full now that the slider is let go.
+  // A drag drew a coarse model: run again in full now that the slider is let go.
   if (S.draftShown) scheduleEval(true);
 };
 document.addEventListener('pointerup', releaseField, true);
@@ -1152,7 +1153,7 @@ function scheduleEval(force) {
   }
 }
 
-// A slider or a point of the shape is held: solids are drawn coarse until it is let go.
+// A slider or a point of the shape is held: solids, lattices and pipes are coarse until it is let go.
 function dragging() {
   return !!(S.fieldDown && S.fieldDown.matches && S.fieldDown.matches('input[type=range]')) || pullTool.pulling();
 }
@@ -1164,7 +1165,7 @@ async function runEval() {
   try {
     const draft = dragging();
     const have = S.sendAll ? [] : viewer.keys();
-    const res = await api('POST', '/api/eval', { graph: S.root, preview: [...S.preview], format: 'binary', have, draft, ...pullTool.request() });
+    const res = await api('POST', '/api/eval', { graph: S.root, preview: [...S.preview], format: 'binary', have, draft, checks_later: true, ...pullTool.request() });
     result = (res.headers.get('Content-Type') || '').startsWith('application/octet-stream')
       ? decodeScene(await res.arrayBuffer())
       : await res.json();
@@ -1179,6 +1180,30 @@ async function runEval() {
   if (again) scheduleEval(true);
   else $('busy').hidden = true;
   if (!S.sendAll) showResult(result);
+}
+
+// The model is shown before its big meshes are checked (closed or not, area). The checks are
+// asked for here, one request at a time and always for the newest model. An answer that comes
+// when another model is on show is dropped.
+async function fetchChecks() {
+  const r = S.lastResult;
+  if (S.checking || !r || !r.ok || r.draft || !r.unchecked.length) return;
+  S.checking = true;
+  let found = new Map();
+  try {
+    const answer = await (await api('POST', '/api/checks', { outputs: r.unchecked })).json();
+    found = new Map((answer.outputs || []).map((o) => [o.endpoint, o.summary]));
+  } catch { /* shown as not checked */ }
+  S.checking = false;
+  if (S.lastResult !== r) { fetchChecks(); return; }
+  // The server has moved on to the next run, whose answer replaces this model.
+  if (S.evalPhase !== 'idle' && r.unchecked.some((c) => !found.get(c.endpoint))) return;
+  const fill = (o) => found.get(o.endpoint) || o;
+  r.report.outputs = r.report.outputs.map(fill);
+  r.preview_report = (r.preview_report || []).map(fill);
+  r.notChecked = r.unchecked.filter((c) => !found.get(c.endpoint));
+  r.unchecked = [];
+  renderOutputs(r);
 }
 
 // The binary answer of /api/eval: "LCS1", the JSON part's length (u32), the JSON, padding to 4
@@ -1238,6 +1263,7 @@ function showResult(r) {
   renderOutputs(r);
   renderMessages(r);
   renderStatus(r);
+  fetchChecks();
   const msg = $('view-msg');
   if (r.ok && !r.layers.some((l) => l.bbox)) {
     msg.hidden = false;
@@ -1307,6 +1333,9 @@ function renderOutputs(r) {
       if (m.size) add('size', m.size.map((x) => fmt(x, 3)).join(' × '));
       if (typeof m.surface_area === 'number') add('area', fmt(m.surface_area, 3));
     }
+    const open = (list) => (list || []).some((c) => c.endpoint === o.endpoint);
+    if (open(r.unchecked)) for (const k of ['mesh', 'closed', 'size', 'area']) add(k, k === 'mesh' ? 'checking…' : '…');
+    if (open(r.notChecked)) add('mesh', 'not checked; press Run to try again');
     const b = o.brep_stats;
     if (b) add('solid', `${b.shell_count} shell(s), ${b.face_count} faces, ${b.edge_count} edges`);
     if (o.number_range) add('range', `${fmt(o.number_range[0])} … ${fmt(o.number_range[1])}`);

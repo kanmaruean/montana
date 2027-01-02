@@ -1278,3 +1278,143 @@ fn nodes_that_cannot_be_pulled_say_why() {
     let r = handle(&state, post("/api/eval", json!({ "graph": vault(4), "format": "binary" })));
     assert!(decode_binary(&r).0.get("particles").is_none());
 }
+
+/// Pipes along the edges of a box, 20,000 triangles of them.
+fn cage(radius: f64) -> JsonValue {
+    let corner = |k: usize| json!([(k & 1) * 4, (k >> 1 & 1) * 4, (k >> 2) * 4]);
+    let ends: Vec<(usize, usize)> =
+        (0..8).flat_map(|a| [1, 2, 4].map(|bit| (a, a | bit))).filter(|(a, b)| a != b).collect();
+    json!({
+        "nodes": [
+            { "id": "edges", "op": "line", "inputs": {
+                "start": ends.iter().map(|e| corner(e.0)).collect::<Vec<_>>(),
+                "end": ends.iter().map(|e| corner(e.1)).collect::<Vec<_>>() } },
+            { "id": "pipes", "op": "multipipe", "inputs": { "radius": radius, "voxel_size": 0.1 } }
+        ],
+        "wires": [{ "from": "edges.curve", "to": "pipes.curves" }],
+        "outputs": ["pipes.mesh"]
+    })
+}
+
+fn eval_json(state: &PreviewState, graph: &JsonValue, options: JsonValue) -> JsonValue {
+    let mut body = json!({ "graph": graph });
+    body.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+    let r = body_json(&handle(state, post("/api/eval", body)));
+    assert_eq!(r["ok"], true, "{r}");
+    r
+}
+
+fn triangles(r: &JsonValue) -> u64 {
+    r["triangles"].as_u64().unwrap()
+}
+
+#[test]
+fn big_meshes_are_checked_after_the_model_is_sent() {
+    let (_dir, state) = state_with(GRAPH, "checks");
+    let later = json!({ "checks_later": true });
+    let checks = |r: &JsonValue| {
+        body_json(&handle(&state, post("/api/checks", json!({ "outputs": r["unchecked"] }))))["outputs"].clone()
+    };
+    let first = eval_json(&state, &cage(0.3), later.clone());
+    assert!(triangles(&first) as usize > CHECK_AT_ONCE);
+    assert!(first["report"]["outputs"][0]["combined_mesh_stats"].is_null());
+    assert_eq!(first["report"]["outputs"][0]["items"], 1);
+    assert_eq!(first["unchecked"][0]["endpoint"], "pipes.mesh");
+
+    // The same as an answer that waits for the check.
+    let found = checks(&first);
+    let (_other, fresh) = state_with(GRAPH, "checks_fresh");
+    let waited = eval_json(&fresh, &cage(0.3), json!({}));
+    assert_eq!(waited["unchecked"], json!([]));
+    assert_eq!(waited["report"]["outputs"][0]["combined_mesh_stats"]["is_watertight"], true);
+    assert_eq!(found[0]["summary"], waited["report"]["outputs"][0]);
+
+    // Once checked, it is known, and a mesh that changed has to be checked again.
+    let again = eval_json(&state, &cage(0.3), later.clone());
+    assert_eq!(again["unchecked"], json!([]));
+    assert_eq!(again["report"]["outputs"][0], found[0]["summary"]);
+    let moved = eval_json(&state, &cage(0.31), later.clone());
+    assert_ne!(moved["unchecked"][0]["signature"], first["unchecked"][0]["signature"]);
+    // The model the first check was for is gone, and its check isn't given for this one.
+    eval_json(&state, &cage(0.32), later.clone());
+    assert_eq!(checks(&moved), json!([{ "endpoint": "pipes.mesh", "summary": null }]));
+
+    // A small mesh is checked at once, and while dragging none is.
+    let graph: JsonValue = serde_json::from_str(GRAPH).unwrap();
+    let small = eval_json(&state, &graph, later);
+    assert_eq!(small["unchecked"], json!([]));
+    assert!(small["report"]["outputs"][0]["combined_mesh_stats"].is_object());
+    let drag = eval_json(&state, &cage(0.33), json!({ "checks_later": true, "draft": true }));
+    assert_eq!(drag["unchecked"], json!([]));
+    let bad = handle(&state, post("/api/checks", json!({ "outputs": [{ "endpoint": "x", "signature": "zz" }] })));
+    assert_eq!(body_json(&bad)["outputs"][0]["summary"], JsonValue::Null);
+}
+
+#[test]
+fn a_drag_makes_slow_pipes_rough_and_nothing_else_gets_them() {
+    let (_dir, mut state) = state_with(GRAPH, "rough");
+    state.drag_node_time = Duration::ZERO;
+    let whole = eval_json(&state, &cage(0.3), json!({}));
+    let drag = eval_json(&state, &cage(0.31), json!({ "draft": true }));
+    assert!(triangles(&drag) * 2 < triangles(&whole));
+
+    // An export in the middle of a drag, and the run that follows it, are those of a new preview.
+    let (_other, fresh) = state_with(GRAPH, "rough_fresh");
+    let export = |state: &PreviewState| handle(state, post("/api/export?format=stl", json!({ "graph": cage(0.31) })));
+    let (one, other) = (export(&state), export(&fresh));
+    assert_eq!(one.status, 200);
+    assert!(one.body == other.body);
+    eval_json(&state, &cage(0.315), json!({ "draft": true }));
+    let released = eval_json(&state, &cage(0.31), json!({}));
+    let alone = eval_json(&fresh, &cage(0.31), json!({}));
+    assert!(released["layers"] == alone["layers"]);
+    assert_eq!(released["report"], alone["report"]);
+    // Let go where it was: a drag that changes nothing keeps the full mesh.
+    let still = eval_json(&state, &cage(0.31), json!({ "draft": true }));
+    assert_eq!(still["layers"][0]["key"], released["layers"][0]["key"]);
+}
+
+/// Gives back a mesh, but fails on one with few triangles.
+struct FussyOp;
+
+impl algo_graph::NodeOp for FussyOp {
+    fn meta(&self) -> algo_graph::NodeMeta {
+        let mut meta = algo_graph::default_registry().get("move_mesh").unwrap().meta();
+        meta.op = "test_fussy".into();
+        meta.inputs.retain(|p| p.name == "mesh");
+        meta
+    }
+
+    fn eval(
+        &self,
+        inputs: &BTreeMap<String, DataTree<Value>>,
+    ) -> Result<BTreeMap<String, DataTree<Value>>, algo_core::CoreError> {
+        let mesh = inputs["mesh"].iter_items().next().unwrap().as_mesh()?;
+        if mesh.faces().len() < 10_000 {
+            return Err(algo_core::CoreError::InvalidParameter("too rough".into()));
+        }
+        Ok(BTreeMap::from([("mesh".into(), inputs["mesh"].clone())]))
+    }
+}
+
+#[test]
+fn a_drag_goes_on_in_full_when_a_later_node_fails_on_the_rough_mesh() {
+    let (_dir, mut state) = state_with(GRAPH, "fussy");
+    state.registry.register(FussyOp);
+    state.drag_node_time = Duration::ZERO;
+    let graph = |r: f64| {
+        let mut g = cage(r);
+        g["nodes"].as_array_mut().unwrap().push(json!({ "id": "f", "op": "test_fussy" }));
+        g["wires"].as_array_mut().unwrap().push(json!({ "from": "pipes.mesh", "to": "f.mesh" }));
+        g["outputs"] = json!(["f.mesh"]);
+        g
+    };
+    let whole = eval_json(&state, &graph(0.3), json!({}));
+    for r in [0.301, 0.302] {
+        let drag = eval_json(&state, &graph(r), json!({ "draft": true }));
+        assert!(triangles(&drag) * 10 > triangles(&whole) * 9);
+        assert!(state.rough_fails.load(Ordering::SeqCst), "the rest of the drag doesn't try again");
+    }
+    eval_json(&state, &graph(0.302), json!({}));
+    assert!(!state.rough_fails.load(Ordering::SeqCst), "the next one does");
+}

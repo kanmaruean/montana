@@ -37,6 +37,7 @@ pub mod plan_walls;
 pub mod planes;
 pub mod random;
 pub mod registry;
+pub mod rough;
 pub mod scan;
 pub mod schedules;
 pub mod schema;
@@ -56,4 +57,5 @@ pub use eval::{
 pub use nodes::default_registry;
 pub use optimize::{OptimizeOutcome, OptimizeReport, OptimizeSpec, ParetoOutcome, ParetoReport, optimize, optimize_pareto};
 pub use registry::{NodeMeta, NodeOp, NodeRegistry, OutputPortSpec, ParamAccess, PortSpec};
+pub use rough::evaluate_rough;
 pub use schema::{Endpoint, GraphDoc, GroupDef, GroupInput, GroupOutput, NodeSpecDoc, WireDoc};

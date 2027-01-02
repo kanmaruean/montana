@@ -12,6 +12,7 @@ use glam::DVec3;
 use serde_json::json;
 
 use crate::nodes::require_input;
+use crate::rough::{ACROSS_STRUT, ACROSS_WALL, coarser_cells, smallest};
 use crate::registry::{
     NodeMeta, NodeOp, ParamAccess, eval_generator_node, eval_generator_node_multi, eval_item_node, optional_port,
     out_port, port,
@@ -226,6 +227,11 @@ impl NodeOp for LatticeMeshNode {
         }
         Ok(BTreeMap::from([("mesh".to_string(), out_tree)]))
     }
+
+    fn coarser(&self, inputs: &Outputs, times: f64) -> Option<Outputs> {
+        let struts = 2.0 * smallest(inputs, "radius") / ACROSS_STRUT;
+        coarser_cells(inputs, times, struts.min(smallest(inputs, "skin") / ACROSS_WALL))
+    }
 }
 
 pub(crate) struct TpmsLatticeNode;
@@ -284,6 +290,21 @@ impl NodeOp for TpmsLatticeNode {
                 Ok(Value::Mesh(tpms_lattice(&solid, spec)?))
             },
         )
+    }
+
+    fn coarser(&self, inputs: &Outputs, times: f64) -> Option<Outputs> {
+        // The walls of a sheet, and the gaps between them: two to a cell at the most. A network's
+        // struts and gaps are thicker than a fifth of a cell unless `offset` makes them thinner.
+        let cell = ["cell_x", "cell_y", "cell_z"].map(|p| smallest(inputs, p)).into_iter().fold(f64::INFINITY, f64::min);
+        let offset = inputs.get("offset")?.iter_items().filter_map(|v| v.as_number().ok()).fold(0.0, |a: f64, v| a.max(v.abs()));
+        let thickness = smallest(inputs, "thickness");
+        let sheet = thickness.min(cell / 2.0 - thickness);
+        let network = cell / 5.0 - 2.0 * offset;
+        let modes = inputs.get("mode")?;
+        let thinnest = modes.iter_items().filter_map(|v| v.as_text().ok()).fold(smallest(inputs, "skin"), |t, mode| {
+            t.min(if mode.trim().eq_ignore_ascii_case("sheet") { sheet } else { network })
+        });
+        coarser_cells(inputs, times, thinnest / ACROSS_WALL)
     }
 }
 
