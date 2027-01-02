@@ -245,6 +245,8 @@ pub(super) enum Chosen {
     All,
 }
 
+/// How thick round walls with the radius of a door's swing are; the two lines of a leaf lie closer.
+const ROUND_WALL: std::ops::RangeInclusive<f64> = 70.0..=600.0;
 /// Most lines a plan may have.
 const MOST_LINES: usize = 400_000;
 
@@ -893,7 +895,29 @@ impl Plan {
     /// whatever layer they are on.
     fn find_leaves(&mut self) {
         let mut leaves = Vec::new();
-        for b in self.bows.iter().filter(|b| !b.wall && b.could_be_door()) {
+        // Arcs on wall layers by centre: two of them a wall's thickness apart are a round wall.
+        let cell = |p: DVec2| (p.x.div_euclid(10.0) as i64, p.y.div_euclid(10.0) as i64);
+        let mut round: HashMap<(i64, i64), Vec<(DVec2, f64)>> = HashMap::new();
+        for b in self.bows.iter().filter(|b| b.wall) {
+            round
+                .entry(cell(b.center))
+                .or_default()
+                .push((b.center, b.radius));
+        }
+        let is_round_wall = |b: &Bow| {
+            let (i, j) = cell(b.center);
+            b.wall
+                && (-1..=1)
+                    .flat_map(|x| (-1..=1).map(move |y| (x, y)))
+                    .filter_map(|(x, y)| round.get(&(i.saturating_add(x), j.saturating_add(y))))
+                    .flatten()
+                    .any(|(center, radius)| {
+                        center.distance(b.center) <= 10.0
+                            && ROUND_WALL.contains(&(radius - b.radius).abs())
+                    })
+        };
+        let could_hang = |b: &&Bow| b.could_be_door() && !is_round_wall(b);
+        for b in self.bows.iter().filter(could_hang) {
             for end in b.ends() {
                 let way = (end - b.center) / b.radius;
                 let (lo, hi) = (b.center.min(end) - OFF_LEAF, b.center.max(end) + OFF_LEAF);
