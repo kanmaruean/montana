@@ -6,8 +6,8 @@
 //! Pipeline: merge segment end points into nodes (within `tolerance`), split any member that
 //! passes through another node, map supports and point loads onto nodes, restrain directions
 //! that no member stiffens, in any orientation (and that carry no load, e.g. the out-of-plane
-//! direction of a planar truss), assemble the stiffness matrix of the free degrees of freedom, solve
-//! `K u = F` by Cholesky factorisation, then recover axial forces, stresses, utilisation and
+//! direction of a planar truss), solve `K u = F` for the free degrees of freedom by a sparse
+//! Cholesky factorisation (`fronts.rs`), then recover axial forces, stresses, utilisation and
 //! support reactions.
 
 use std::collections::HashMap;
@@ -19,12 +19,12 @@ use crate::error::{CoreError, Result};
 use crate::geometry::Mesh;
 use crate::stop;
 
+mod fronts;
+
+use fronts::{Stiffness, Trouble};
+
 /// Standard gravity used for self-weight, in m/s².
 pub const GRAVITY_M_S2: f64 = 9.81;
-
-/// Largest number of free degrees of freedom the dense solver accepts (a 3000 x 3000 matrix is
-/// about 72 MB).
-pub const MAX_FREE_DOFS: usize = 3000;
 
 /// Cross-section and material of one member, in SI units.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -151,6 +151,49 @@ impl NodeIndex {
     }
 }
 
+/// Nodes by the box of space they lie in, for finding those near a member.
+struct NodeBoxes {
+    tol: f64,
+    /// Side of the boxes: the usual length of a member, so that one passes through few of them.
+    side: f64,
+    boxes: HashMap<[i64; 3], Vec<usize>>,
+    count: usize,
+}
+
+impl NodeBoxes {
+    fn new(nodes: &[DVec3], members: &[([usize; 2], usize)], tol: f64) -> Self {
+        let mut lengths: Vec<f64> = members.iter().map(|&([a, b], _)| nodes[a].distance(nodes[b])).collect();
+        let middle = lengths.len() / 2;
+        let side = lengths.select_nth_unstable_by(middle, f64::total_cmp).1.max(2.0 * tol);
+        let mut boxes: HashMap<_, Vec<usize>> = HashMap::new();
+        for (k, &p) in nodes.iter().enumerate() {
+            boxes.entry((p / side).floor().to_array().map(|c| c as i64)).or_default().push(k);
+        }
+        Self { tol, side, boxes, count: nodes.len() }
+    }
+
+    /// Calls `f` for every node within the tolerance of the line from `a` to `b`, and some others.
+    fn each_around(&self, a: DVec3, b: DVec3, mut f: impl FnMut(usize)) {
+        // Twice the tolerance, so that rounding leaves none out.
+        let margin = DVec3::splat(2.0 * self.tol);
+        let lo = ((a.min(b) - margin) / self.side).floor();
+        let hi = ((a.max(b) + margin) / self.side).floor();
+        let size = hi - lo + 1.0;
+        if size.x * size.y * size.z < self.count as f64 {
+            let ([x0, y0, z0], [x1, y1, z1]) = (lo.to_array().map(|c| c as i64), hi.to_array().map(|c| c as i64));
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    for z in z0..=z1 {
+                        self.boxes.get(&[x, y, z]).into_iter().flatten().for_each(|&k| f(k));
+                    }
+                }
+            }
+        } else {
+            (0..self.count).for_each(f);
+        }
+    }
+}
+
 fn check_positive(x: f64, label: &str, idx: usize) -> Result<()> {
     if !(x.is_finite() && x > 0.0) {
         return Err(invalid(format!("{label} must be > 0 for member {idx}, got {x}")));
@@ -194,6 +237,7 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
     let mut index = NodeIndex::new(tol);
     let mut raw: Vec<([usize; 2], usize)> = Vec::with_capacity(input.segments.len());
     for (si, [a, b]) in input.segments.iter().enumerate() {
+        stop::check();
         if !a.is_finite() || !b.is_finite() {
             return Err(CoreError::NonFiniteCoordinate { context: "truss member end point" });
         }
@@ -209,6 +253,7 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
 
     // 2. Split members at nodes lying on their interior.
     let nodes = index.nodes.clone();
+    let near = input.split_at_nodes.then(|| NodeBoxes::new(&nodes, &raw, tol));
     let mut members: Vec<[usize; 2]> = Vec::new();
     let mut member_source: Vec<usize> = Vec::new();
     for ([ia, ib], si) in raw {
@@ -216,20 +261,19 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
         let axis = pb - pa;
         let len2 = axis.length_squared();
         let mut stops: Vec<(f64, usize)> = Vec::new();
-        if input.split_at_nodes {
-            for (k, &p) in nodes.iter().enumerate() {
+        if let Some(near) = &near {
+            stop::check();
+            near.each_around(pa, pb, |k| {
                 if k == ia || k == ib {
-                    continue;
+                    return;
                 }
+                let p = nodes[k];
                 let t = (p - pa).dot(axis) / len2;
-                if t <= 0.0 || t >= 1.0 {
-                    continue;
-                }
-                if (pa + axis * t).distance(p) <= tol {
+                if t > 0.0 && t < 1.0 && (pa + axis * t).distance(p) <= tol {
                     stops.push((t, k));
                 }
-            }
-            stops.sort_by(|x, y| x.0.total_cmp(&y.0));
+            });
+            stops.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         }
         let mut prev = ia;
         for (_, k) in stops.into_iter().chain(std::iter::once((1.0, ib))) {
@@ -260,6 +304,7 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
 
     // 3. Supports.
     let mut restrained = vec![false; n_dof];
+    let mut supported = vec![false; n_nodes];
     let mut support_nodes = Vec::with_capacity(input.supports.len());
     for (si, (p, fix)) in input.supports.iter().enumerate() {
         let node = index.find(*p).ok_or_else(|| {
@@ -267,7 +312,7 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
                 "support {si} at {p} is not at any member end within the tolerance ({tol} m)"
             ))
         })?;
-        if support_nodes.contains(&node) {
+        if std::mem::replace(&mut supported[node], true) {
             return Err(invalid(format!("support {si} at {p} repeats a node that already has a support")));
         }
         support_nodes.push(node);
@@ -327,7 +372,6 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
     // 6. Restrain directions no member stiffens (unless loaded).
     let max_diag = blocks.iter().flat_map(|b| [b[0][0], b[1][1], b[2][2]]).fold(0.0, f64::max);
     let mut auto_restrained = 0;
-    let mut springs = Vec::new();
     for node in 0..n_nodes {
         let mut block = blocks[node];
         for a in 0..3 {
@@ -354,97 +398,37 @@ pub fn analyze_truss(input: &TrussInput) -> Result<TrussResult> {
                         blocks[node][i][j] += max_diag * dir[i] * dir[j];
                     }
                 }
-                springs.push((node, dir));
             }
             auto_restrained += 1;
         }
     }
 
     // 7. Solve the reduced system by Cholesky factorisation.
-    let free: Vec<usize> = (0..n_dof).filter(|&i| !restrained[i]).collect();
-    let nf = free.len();
-    if nf > MAX_FREE_DOFS {
-        return Err(invalid(format!(
-            "truss has {nf} free degrees of freedom; the solver handles at most {MAX_FREE_DOFS}"
-        )));
-    }
-    let mut slot = vec![None; n_dof];
-    for (r, &g) in free.iter().enumerate() {
-        slot[g] = Some(r);
-    }
-    let mut u = vec![0.0f64; n_dof];
-    if nf > 0 {
-        let mut l = vec![0.0f64; nf * nf];
-        for (mi, &[a, b]) in members.iter().enumerate() {
-            let (c, ea_l, _) = member_k[mi];
-            let dofs = [3 * a, 3 * a + 1, 3 * a + 2, 3 * b, 3 * b + 1, 3 * b + 2];
-            for i in 0..6 {
-                for j in 0..6 {
-                    if let (Some(r), Some(col)) = (slot[dofs[i]], slot[dofs[j]])
-                        && r >= col
-                    {
-                        let sign = if (i < 3) == (j < 3) { 1.0 } else { -1.0 };
-                        l[r * nf + col] += sign * ea_l * c[i % 3] * c[j % 3];
-                    }
-                }
+    let stiffness = Stiffness {
+        nodes: &nodes,
+        members: &members,
+        member_k: &member_k,
+        blocks: &blocks,
+        restrained: &restrained,
+    };
+    let u = stiffness.solve(&force, 1e-10 * max_diag).map_err(|trouble| match trouble {
+        Trouble::TooLarge => invalid(format!(
+            "truss is too large for the solver: with {n_nodes} nodes and {} members it needs more than {:.1} GB of memory; analyse a part of it, or use fewer and longer members",
+            members.len(),
+            (fronts::MOST_NUMBERS * size_of::<f64>()) as f64 * 1e-9
+        )),
+        Trouble::Loose(g) => {
+            let node = g / 3;
+            match local_mechanism(blocks[node], &restrained[3 * node..3 * node + 3], max_diag) {
+                Some(dir) => planar_node_mechanism(nodes[node], dir),
+                None => invalid(format!(
+                    "the truss is a mechanism: it can move without stretching any member (first found at node {} in {}); add a brace or a support",
+                    nodes[node],
+                    axis_name(g % 3)
+                )),
             }
         }
-        for &(node, dir) in &springs {
-            for i in 0..3 {
-                for j in 0..3 {
-                    if let (Some(r), Some(col)) = (slot[3 * node + i], slot[3 * node + j])
-                        && r >= col
-                    {
-                        l[r * nf + col] += max_diag * dir[i] * dir[j];
-                    }
-                }
-            }
-        }
-        for j in 0..nf {
-            stop::check();
-            let mut diag = l[j * nf + j];
-            for p in 0..j {
-                diag -= l[j * nf + p] * l[j * nf + p];
-            }
-            if diag <= 1e-10 * max_diag {
-                let g = free[j];
-                let node = g / 3;
-                let node_restrained = &restrained[3 * node..3 * node + 3];
-                return Err(match local_mechanism(blocks[node], node_restrained, max_diag) {
-                    Some(dir) => planar_node_mechanism(nodes[node], dir),
-                    None => invalid(format!(
-                        "the truss is a mechanism: it can move without stretching any member (first found at node {} in {}); add a brace or a support",
-                        nodes[node],
-                        axis_name(g % 3)
-                    )),
-                });
-            }
-            let diag = diag.sqrt();
-            l[j * nf + j] = diag;
-            for i in (j + 1)..nf {
-                let mut v = l[i * nf + j];
-                for p in 0..j {
-                    v -= l[i * nf + p] * l[j * nf + p];
-                }
-                l[i * nf + j] = v / diag;
-            }
-        }
-        let mut y = vec![0.0f64; nf];
-        for i in 0..nf {
-            let mut v = force[free[i]];
-            for p in 0..i {
-                v -= l[i * nf + p] * y[p];
-            }
-            y[i] = v / l[i * nf + i];
-        }
-        for i in (0..nf).rev() {
-            let mut v = y[i];
-            for p in (i + 1)..nf {
-                v -= l[p * nf + i] * u[free[p]];
-            }
-            u[free[i]] = v / l[i * nf + i];
-        }
-    }
+    })?;
 
     let displacements: Vec<DVec3> = (0..n_nodes)
         .map(|n| DVec3::new(u[3 * n], u[3 * n + 1], u[3 * n + 2]))
@@ -837,17 +821,80 @@ mod tests {
         assert!((DVec3::from_array(vecs[i]).dot(n).abs() - 1.0).abs() < 1e-12);
     }
 
+    /// A mast of `bays` cubes of 1 m, with a diagonal in every side and across.
+    fn mast(bays: usize) -> TrussInput {
+        let corner = |k: usize, z: usize| DVec3::new((k % 2) as f64, (k / 2) as f64, z as f64);
+        let mut segments = Vec::new();
+        for z in 0..=bays {
+            segments.extend([(0, 1), (1, 3), (3, 2), (2, 0), (0, 3)].map(|(a, b)| [corner(a, z), corner(b, z)]));
+            if z < bays {
+                let up = [(0, 0), (1, 1), (2, 2), (3, 3), (0, 1), (1, 3), (3, 2), (2, 0)];
+                segments.extend(up.map(|(a, b)| [corner(a, z), corner(b, z + 1)]));
+            }
+        }
+        let mut inp = input(segments);
+        inp.supports.extend((0..4).map(|k| (corner(k, 0), [true; 3])));
+        inp.loads.extend((0..4).map(|k| (corner(k, bays), DVec3::new(0.0, 0.0, -1_000.0))));
+        inp.self_weight = true;
+        inp
+    }
+
     #[test]
-    fn truss_beyond_the_solver_limit_is_rejected() {
-        // Sized so that any n_dof² buffer (600 003² f64, about 2.9 TB) cannot be allocated.
-        let bars = (0..200_000)
-            .map(|i| [DVec3::new(i as f64, 0.0, 0.0), DVec3::new((i + 1) as f64, 0.0, 0.0)])
-            .collect();
-        let mut inp = input(bars);
-        inp.split_at_nodes = false;
-        inp.supports.push((DVec3::ZERO, [true; 3]));
+    fn thousands_of_nodes_are_in_balance() {
+        // 6,004 nodes: six times as many as a dense matrix had room for.
+        let inp = mast(1_500);
+        let r = analyze_truss(&inp).unwrap();
+        assert_eq!(r.nodes.len(), 6_004);
+        let weight: f64 = r.members.iter().map(|&[a, b]| r.nodes[a].distance(r.nodes[b])).sum::<f64>()
+            * STEEL.area_m2
+            * STEEL.density_kg_m3
+            * GRAVITY_M_S2;
+        let held = r.reactions_n.iter().copied().sum::<DVec3>();
+        let total = weight + 4_000.0;
+        assert!(held.distance(DVec3::Z * total) < 1e-6 * total, "{held} for {total}");
+        // Every node above the ground is in balance under its members, its load and its weight.
+        let mut left = vec![DVec3::ZERO; r.nodes.len()];
+        for (&[a, b], n) in r.members.iter().zip(&r.axial_forces_n) {
+            let along = r.nodes[b] - r.nodes[a];
+            let own = DVec3::Z * (0.5 * along.length() * STEEL.area_m2 * STEEL.density_kg_m3 * GRAVITY_M_S2);
+            left[a] += along.normalize() * *n - own;
+            left[b] -= along.normalize() * *n + own;
+        }
+        for (p, left) in r.nodes.iter().zip(left).filter(|(p, _)| p.z > 0.0) {
+            let load = if p.z == 1_500.0 { 1_000.0 } else { 0.0 };
+            assert!((left.z - load).abs() + left.x.abs() + left.y.abs() < 1e-5 * total, "{left} at {p}");
+        }
+    }
+
+    #[test]
+    fn a_missing_brace_is_found_among_thousands_of_nodes() {
+        let mut inp = mast(1_000);
+        // All four diagonals up from one level: what stands on it can sway.
+        inp.segments.retain(|[a, b]| !(a.z == 700.0 && b.z == 701.0 && (a.x, a.y) != (b.x, b.y)));
+        inp.sections.truncate(inp.segments.len());
         let err = analyze_truss(&inp).unwrap_err().to_string();
-        assert!(err.contains("free degrees of freedom"), "{err}");
+        assert!(err.contains("mechanism") && err.contains("1000]"), "{err}");
+    }
+
+    #[test]
+    fn members_are_split_at_nodes_wherever_they_lie() {
+        // 400 m across, far from the origin, with a side member every metre: of three, one meets it,
+        // one is off by less than the tolerance and one by more.
+        let (from, along) = (DVec3::new(-3e3, 2e3, 50.0), DVec3::new(2.0, -3.0, 6.0) / 7.0);
+        let side = along.any_orthonormal_vector();
+        let mut inp = input(vec![[from, from + along * 400.0]]);
+        inp.supports.push((from, [true; 3]));
+        for k in 1..400 {
+            let on = from + along * k as f64 + side * [0.0, 0.9e-6, 1.1e-5][k % 3];
+            inp.segments.push([on, on + side * 0.5]);
+            inp.supports.push((on + side * 0.5, [true; 3]));
+        }
+        inp.sections = vec![STEEL; 400];
+        let r = analyze_truss(&inp).unwrap();
+        let pieces: Vec<_> = r.members.iter().zip(&r.member_source).filter(|(_, s)| **s == 0).collect();
+        assert_eq!(pieces.len(), 1 + 266);
+        let in_order = |&(&[a, b], _): &(&[usize; 2], _)| (r.nodes[b] - r.nodes[a]).dot(along) > 0.9;
+        assert!(pieces.iter().all(in_order));
     }
 
     #[test]

@@ -201,6 +201,7 @@ These replace most small `script_list` nodes. Every list operator works branch b
 - **Reading results**: `eval --json` lists number, point and vector outputs inline under each output's `values` (up to 200 items) with a `number_range`.
 - **Stability**: a pin-jointed node whose members all lie in one plane can move out of that plane. That direction is restrained automatically when it carries no load, in any orientation (e.g. out of plane for a flat or tilted truss). A load along it fails the evaluation, naming the node and direction. Add a member out of that plane or a support.
 - Supports and loads must sit on member end points (within `tolerance`). Members are split where another node lies on them (`split_at_nodes`), so braces that end mid-span connect.
+- **Size**: tens of thousands of nodes are fine. A dense lattice of about 30,000 nodes takes some 7 s and 1 GB on four cores; flat grids and towers, where few nodes hold the parts together, take far less. A truss that would need more than 1.2 GB fails with an error at once.
 
 ### Frame Analysis (`frame_analysis`, `frame_section`)
 
